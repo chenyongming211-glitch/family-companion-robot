@@ -674,3 +674,98 @@ func TestTransportCloseSuppressesLateSessionFailure(t *testing.T) {
 		t.Fatalf("late failure after transport close = %q, want empty", got)
 	}
 }
+
+// The final transcript must wait for an already-requested speaker verdict, so a
+// bystander is rejected instead of failing open, while a slow observer cannot
+// hold the turn forever.
+func TestSpeakerVerdictGateOnFinalTranscript(t *testing.T) {
+	rig := func(t *testing.T) (*admissionRig, *liveTurn) {
+		t.Helper()
+		r := newAdmissionRig(t, func(s *Session) {
+			s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+			s.cfg.Speaker = &speakerlive.Config{}
+			s.speaker = &speakerCaptureObserver{accept: true}
+			s.speakerAnchor = "guest_1"
+			s.providerEnd = 64000
+		})
+		old := echoOutput(t, r, "西湖边上有一座雷峰塔，风景特别好。", 15)
+		if err := r.s.receiveReceipt(echoReceipt(old, 12960)); err != nil {
+			t.Fatal(err)
+		}
+		return r, old
+	}
+	startOverlapping := func(t *testing.T, r *admissionRig) {
+		t.Helper()
+		r.event(t, "input_audio_buffer.speech_started", "guest", map[string]any{"audio_start_ms": 2400})
+		r.preview(t, "guest", "text", "旁边手机视频里的人在讲广告")
+		r.event(t, "input_audio_buffer.speech_stopped", "guest", map[string]any{"audio_end_ms": 4000})
+		r.sync(t)
+	}
+
+	t.Run("bystander_verdict_waited_and_rejected", func(t *testing.T) {
+		r, old := rig(t)
+		startOverlapping(t, r)
+		id := r.inputID(t)
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			r.s.speakerResult(speakerlive.Result{ID: id, Start: 38400, End: 64000, State: "temporary", Label: "guest_2", Reason: "candidate", AudioMS: 1600})
+		}()
+		begin := time.Now()
+		r.final(t, "guest", "旁边手机视频里的人在讲广告")
+		r.sync(t)
+		elapsed := time.Since(begin)
+		if elapsed < 80*time.Millisecond || elapsed > 300*time.Millisecond {
+			t.Fatalf("final waited %v, want the verdict at about 100ms", elapsed)
+		}
+		r.s.mu.Lock()
+		defer r.s.mu.Unlock()
+		if old.turn.Cut || r.s.output != old || r.primary.Load() != 0 {
+			t.Fatalf("bystander cut or generated: cut=%v primary=%d", old.turn.Cut, r.primary.Load())
+		}
+	})
+
+	t.Run("primary_verdict_waited_then_interrupts", func(t *testing.T) {
+		r, old := rig(t)
+		startOverlapping(t, r)
+		id := r.inputID(t)
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			r.s.speakerResult(speakerlive.Result{ID: id, Start: 38400, End: 64000, State: "temporary", Label: "guest_1", Reason: "candidate", AudioMS: 1600})
+		}()
+		begin := time.Now()
+		r.final(t, "guest", "等等，换个故事吧")
+		r.sync(t)
+		elapsed := time.Since(begin)
+		if elapsed < 80*time.Millisecond || elapsed > 300*time.Millisecond {
+			t.Fatalf("final waited %v, want the verdict at about 100ms", elapsed)
+		}
+		r.s.mu.Lock()
+		cut := old.turn.Cut
+		old.turn.MarkDrainDone()
+		r.s.mu.Unlock()
+		if !cut {
+			t.Fatal("anchored speaker failed to interrupt after its verdict")
+		}
+		_ = r.expectGenerated(t)
+	})
+
+	t.Run("missing_verdict_fails_open_after_the_bound", func(t *testing.T) {
+		r, old := rig(t)
+		startOverlapping(t, r)
+		begin := time.Now()
+		r.final(t, "guest", "等等，换个故事吧")
+		r.sync(t)
+		elapsed := time.Since(begin)
+		if elapsed < speakerVerdictWait-50*time.Millisecond {
+			t.Fatalf("final waited %v, want fail-open after about %v", elapsed, speakerVerdictWait)
+		}
+		r.s.mu.Lock()
+		cut := old.turn.Cut
+		old.turn.MarkDrainDone()
+		r.s.mu.Unlock()
+		if !cut {
+			t.Fatal("missing verdict did not fail open to an interrupt")
+		}
+		_ = r.expectGenerated(t)
+	})
+}
