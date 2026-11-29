@@ -44,6 +44,25 @@
 
 注意：`ubuntu` 用户默认 umask 为 `0002`，`t.TempDir()` 目录变成 0775，会被 `internal/deviceprofile` 的路径安全校验以 `device_profiles_path_unsafe` 正确拒绝，导致 `internal/realtimelive` 三个用例假红。跑测试前先 `umask 022`。
 
-## 5. 未执行
+## 5. 第二次部署：r2（2026-11-29 23:48）
+
+真实通话暴露两处问题，修复后重新部署：
+
+| 提交 | 内容 |
+| --- | --- |
+| `06e7982` | 播放期流式预览在声纹判定未出时不再切音（`awaiting_speaker_check`）；`finishInput` 最多等 400ms 拿判定，超时 fail-open |
+| `b0f9495` | 传输关闭后不再让拆场竞态把正常断开改写成 `session_error` |
+
+| 项 | 值 |
+| --- | --- |
+| 发布目录 | `/opt/family-robot-livekit-runtime/releases/speaker-phase1-20261129-r2` |
+| 源码 | `main@b0f9495` |
+| `realtime-output-live` | SHA256 `aba4a730a10c09616e59bedc9ae4995569cbab8ea795b694430b41a0e2823211` |
+| `speaker-lab` | SHA256 `392e156c5694df59ec4a5f259cca4e1e5b2d31f03e6a7c631468d9a22be314d6` |
+| 回滚 | 备份 `/opt/family-robot-livekit-runtime/backups/dropin-20261129-pre-r2/` |
+
+部署后云端测试：`internal/realtimelive` 与 `internal/speakerlive` 在 `umask 022` 下全绿。
+
+## 6. 未执行
 
 `docs/verification/2026-11-26-speaker-lifecycle-acceptance.md` 中的实机项 A、B、C、E、F、G、H、I、J 需要真实设备会话与真人说话，本轮未跑，保持待验收状态。

@@ -51,7 +51,7 @@ flowchart LR
   2. **异步推理 40~80ms 时序差**：`speech_stopped` 触发 `speaker-lab` ONNX 推理是异步的（约 40~80ms），若最终 ASR（`finishInput`）比声纹结果早到 30ms，`finishInput` 会因 `p.speakerState` 尚为空而漏放 `guest_2`。
 - **只加“一点点复杂度”的最小化修补方案（`session_input.go` & `speaker_observation.go`）**：
   1. **播报期预览暂缓切音**：当已锁定主说话人（`s.speakerAnchor != ""`）且小满正在播报（`p.overlapped`）时，只要流式预览不是显式叫停（`decision.reason != "stop_request"`）且声纹结果未出（`p.speakerState == ""`），在 `previewInput` 暂缓切音（返回 `awaiting_speaker_check`，完全复用现有 `awaiting_echo_check` 机制）；用户喊“停 / 别说了”依然 0 延迟立刻打断。
-  2. **终态最多等待 120ms**：在 `finishInput` 中，若已锁定 `s.speakerAnchor` 且本句已送入 `speaker-lab` 队列但结果未回，最多等待 **120ms**；一旦拿到 `guest_2` 立即丢弃且不打断播报，若超时或失败则立即 fail-open 放行，绝不卡死对话。
+  2. **终态最多等待 400ms**：在 `finishInput` 中，若已锁定 `s.speakerAnchor` 且本句已送入 `speaker-lab` 队列但结果未回，最多等待 **400ms**（`speakerVerdictWait`，2026-11-29 按暖态推理约 140~200ms 取值）；一旦拿到 `guest_2` 立即丢弃且不打断播报，若超时或失败则立即 fail-open 放行，绝不卡死对话。等待发生在 `Run` 读循环内，超时上限即单条事件的最坏阻塞；等待结局写入 `input_decision.speaker_verdict`（`waited` / `timeout`），便于线上区分「声纹太慢导致漏拦」和「确实判成旁人」。
 
 ---
 
