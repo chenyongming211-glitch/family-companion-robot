@@ -2,7 +2,9 @@
 
 本轮改造把 helper 从「每句 fork 一个推理 worker」改成「会话内常驻复用」，并修掉三处会让声纹过滤整场失效的缺陷。Mac 上只能编译根 module、跑不了 `//go:build linux` 的测试与真实 helper，**下面所有结论必须在云端 Linux 上跑出来才算数**。
 
-已推 main、尚未部署的提交：
+状态（2026-11-29）：已构建并部署到生产，版本 `speaker-phase1-20261129-r1`（源码 `main@59ed051`），见[部署记录](2026-11-29-speaker-phase1-deploy.md)。第 2 节两条模块测试已在云端跑通；第 3 节 A～J 实机项仍待真实设备会话执行。
+
+涉及提交：
 
 | 提交 | 内容 |
 | --- | --- |
@@ -36,6 +38,8 @@ cd /path/to/repo/tools/speaker-lab && GOCACHE="$TMPDIR/gocache-dsh" go test ./..
 ```
 
 只看这两条是否 PASS，先确认测试门禁本身是绿的，再做下面的实机验收。`TestSessionReusesOneWorkerForConsecutiveClips` 需要 `SPEAKER_LAB_TEST_BINARY`（已构建的 helper），不设即 skip，属预期。
+
+在云端以 `ubuntu` 用户跑时先 `umask 022`：默认 umask `0002` 会让 `t.TempDir()` 目录变成 0775，被 `internal/deviceprofile` 的路径安全校验以 `device_profiles_path_unsafe` 正确拒绝，`internal/realtimelive` 会出现三个假红。
 
 ## 3. 实机验收项
 
