@@ -157,6 +157,14 @@ func (s *Session) speakerResult(r speakerlive.Result) {
 	if logReason != "" {
 		_ = s.record("speaker_observer_unavailable", map[string]any{"reason": logReason})
 	}
+	// Observation outcomes are anonymous labels and bounded reasons, so the
+	// production record keeps them too; without them a session whose anchor
+	// never locked is invisible after the fact.
+	if !s.cfg.MemoryOnly {
+		_ = s.record("speaker_observation", map[string]any{
+			"id": r.ID, "state": r.State, "label": r.Label, "reason": r.Reason, "elapsed_ms": r.ElapsedMS,
+		})
+	}
 }
 
 func (s *Session) observeSpeaker(id, start, end int64, pcm []byte, complete bool) {
