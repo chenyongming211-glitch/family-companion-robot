@@ -769,3 +769,33 @@ func TestSpeakerVerdictGateOnFinalTranscript(t *testing.T) {
 		_ = r.expectGenerated(t)
 	})
 }
+
+// The session's first turn must consume its own verdict before the next speech
+// item starts: a lose here moves speakerLatest and the late label is dropped,
+// leaving the whole session without an anchor and therefore unfiltered.
+func TestSpeakerFirstTurnConsumesItsVerdictBeforeTheNextItem(t *testing.T) {
+	r := newAdmissionRig(t, func(s *Session) {
+		s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+		s.cfg.Speaker = &speakerlive.Config{}
+		s.speaker = &speakerCaptureObserver{accept: true}
+		s.providerEnd = 64000
+	})
+	r.event(t, "input_audio_buffer.speech_started", "first", map[string]any{"audio_start_ms": 0})
+	r.preview(t, "first", "text", "给我讲个西湖的故事")
+	r.event(t, "input_audio_buffer.speech_stopped", "first", map[string]any{"audio_end_ms": 2400})
+	r.sync(t)
+	id := r.inputID(t)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		r.s.speakerResult(speakerlive.Result{ID: id, Start: 0, End: 38400, State: "temporary", Label: "guest_1", Reason: "candidate", AudioMS: 2400})
+	}()
+	r.final(t, "first", "给我讲个西湖的故事")
+	// The next item opens while the label is still in flight.
+	r.event(t, "input_audio_buffer.speech_started", "second", map[string]any{"audio_start_ms": 2400})
+	r.sync(t)
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if r.s.speakerAnchor != "guest_1" {
+		t.Fatalf("speakerAnchor=%q, want guest_1: the first verdict was dropped", r.s.speakerAnchor)
+	}
+}

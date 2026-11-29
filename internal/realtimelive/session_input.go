@@ -404,8 +404,11 @@ func (s *Session) finishInput(event map[string]any) error {
 		// The preview was held for a verdict that has not landed yet. Wait a
 		// bounded time so a bystander is rejected instead of failing open; the
 		// observer callback takes s.mu, so the lock is released while waiting.
-		if p.overlapped && s.cfg.Speaker != nil && !s.speakerFailed && s.speakerAnchor != "" &&
-			p.speakerState == "" && p.speakerDone != nil {
+		// Before the first anchor exists, a non-overlapping turn waits too: its
+		// own verdict is what locks the session's speaker, and a lost race here
+		// leaves the whole session unfiltered.
+		if s.cfg.Speaker != nil && !s.speakerFailed && p.speakerState == "" && p.speakerDone != nil &&
+			(p.overlapped || s.speakerAnchor == "") {
 			done := p.speakerDone
 			s.mu.Unlock()
 			select {
