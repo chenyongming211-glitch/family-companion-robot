@@ -399,6 +399,7 @@ func (s *Session) finishInput(event map[string]any) error {
 	}
 	now := time.Now()
 	decision := s.playbackInputLocked(p, text, text, true, now)
+	verdict := ""
 	if decision.allow {
 		// The preview was held for a verdict that has not landed yet. Wait a
 		// bounded time so a bystander is rejected instead of failing open; the
@@ -413,6 +414,13 @@ func (s *Session) finishInput(event map[string]any) error {
 			case <-s.ctx.Done():
 			}
 			s.mu.Lock()
+			// Fail-open is invisible to the audio path: say so in the record so a
+			// slow verdict that let a bystander through can be found later.
+			if p.speakerState == "" {
+				verdict = "timeout"
+			} else {
+				verdict = "waited"
+			}
 			stillValid := s.lastInput == p || (carrying && s.lastInput != nil && s.lastInput.carryFrom == p)
 			if s.ctx.Err() != nil || !stillValid || p.retired {
 				s.mu.Unlock()
@@ -458,6 +466,9 @@ func (s *Session) finishInput(event map[string]any) error {
 	}
 	fields["samples"] = len(p.pcm) / 2
 	fields["had_preview"] = p.hadPreview
+	if verdict != "" {
+		fields["speaker_verdict"] = verdict
+	}
 	if !decision.allow {
 		if carrying {
 			if s.lastInput != nil && s.lastInput.carryFrom == p {
