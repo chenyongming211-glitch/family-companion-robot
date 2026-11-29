@@ -622,3 +622,55 @@ func TestSpeakerPhase1BystanderFilteringAndSessionAnchor(t *testing.T) {
 		}
 	})
 }
+
+// A bystander's streamed preview must not cut playback before the speaker
+// verdict lands. The provider pushes preview text as soon as it hears speech,
+// while VAD seals the sentence and the observer reports a label seconds later.
+func TestSpeakerBystanderPreviewDoesNotCutPlayback(t *testing.T) {
+	r := newAdmissionRig(t, func(s *Session) {
+		s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+		s.cfg.Speaker = &speakerlive.Config{}
+		s.speaker = &speakerCaptureObserver{accept: true}
+		s.speakerAnchor = "guest_1"
+	})
+	old := echoOutput(t, r, "西湖边上有一座雷峰塔，风景特别好。", 15)
+	if err := r.s.receiveReceipt(echoReceipt(old, 12960)); err != nil {
+		t.Fatal(err)
+	}
+	// The nearby phone video starts talking and the provider streams a preview
+	// while the robot is still playing.
+	r.event(t, "input_audio_buffer.speech_started", "guest2", map[string]any{"audio_start_ms": 2400})
+	r.preview(t, "guest2", "text", "旁边手机视频里的人在讲广告")
+	r.sync(t)
+	r.s.mu.Lock()
+	cut := old.turn.Cut
+	r.s.mu.Unlock()
+	if cut {
+		t.Fatal("bystander preview cut playback before the speaker verdict")
+	}
+	// VAD seals the sentence, the observer reports guest_2, and the final
+	// transcript must be rejected without ever cutting the playing turn.
+	r.event(t, "input_audio_buffer.speech_stopped", "guest2", map[string]any{"audio_end_ms": 6400})
+	r.sync(t)
+	r.s.speakerResult(speakerlive.Result{ID: r.inputID(t), Start: 38400, End: 102400, State: "temporary", Label: "guest_2", Reason: "candidate", AudioMS: 4000})
+	before := r.primary.Load()
+	r.final(t, "guest2", "旁边手机视频里的人在讲广告")
+	r.sync(t)
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if old.turn.Cut || r.s.output != old || r.primary.Load() != before {
+		t.Fatalf("bystander cut or generated: cut=%v primary=%d", old.turn.Cut, r.primary.Load())
+	}
+}
+
+// A client-initiated transport close ends the session. Teardown races from
+// generation, interrupt and device-control goroutines must not relabel it as a
+// session error, which is what produced a misleading session_error record.
+func TestTransportCloseSuppressesLateSessionFailure(t *testing.T) {
+	r := newAdmissionRig(t)
+	r.s.closeTransport()
+	r.s.fail()
+	if got := r.s.terminalFailure(); got != "" {
+		t.Fatalf("late failure after transport close = %q, want empty", got)
+	}
+}

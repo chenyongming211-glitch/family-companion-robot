@@ -4,9 +4,14 @@ import (
 	"encoding/binary"
 	"familyrobot/internal/speakerlive"
 	"math"
+	"time"
 )
 
 const minSpeakerRMS = 0.005
+
+// speakerVerdictWait bounds how long a final transcript waits for the label of
+// an already-requested observation before falling back to fail-open.
+const speakerVerdictWait = 400 * time.Millisecond
 
 type speakerObserver interface {
 	Offer(speakerlive.Job) bool
@@ -137,6 +142,12 @@ func (s *Session) speakerResult(r speakerlive.Result) {
 			}
 		}
 	}
+	// Release a final transcript that is waiting for this verdict, including
+	// the permanent-failure branch above which records no per-input state.
+	if s.lastInput != nil && s.lastInput.id == r.ID && s.lastInput.speakerDone != nil {
+		close(s.lastInput.speakerDone)
+		s.lastInput.speakerDone = nil
+	}
 	// A slow/closed observer cannot cancel the normal speech/model pipeline.
 	if s.cfg.MemoryOnly {
 		_ = s.sendLocked(speakerEvent(r))
@@ -154,6 +165,11 @@ func (s *Session) observeSpeaker(id, start, end int64, pcm []byte, complete bool
 	}
 	s.mu.Lock()
 	observer, failed := s.speaker, s.speakerFailed
+	// Arm the release signal before offering so a fast callback cannot close
+	// nothing, and keep it only for the input this observation belongs to.
+	if p := s.lastInput; p != nil && p.id == id && p.speakerState == "" && p.speakerDone == nil {
+		p.speakerDone = make(chan struct{})
+	}
 	s.mu.Unlock()
 	if failed {
 		s.speakerResult(speakerlive.Result{ID: id, State: "unavailable"})

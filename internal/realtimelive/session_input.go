@@ -32,6 +32,7 @@ type pendingInput struct {
 	speakerState                          string
 	speakerLabel                          string
 	speakerReason                         string
+	speakerDone                           chan struct{} // Closed with the first verdict for this input.
 	carryFrom                             *pendingInput
 	carryText                             string
 	carryPCM                              []byte
@@ -318,6 +319,13 @@ func (s *Session) previewInput(event map[string]any) error {
 		s.output == p.outputAtStart && s.speechPlayingLocked() && len(echoOpeningRunes(preview)) <= 8 {
 		decision = inputDecision{reason: "awaiting_echo_check"}
 	}
+	// A locked anchor must not let a bystander cut playback on a streamed
+	// preview: the label arrives with the final capture, seconds later. Hold
+	// the cut until the verdict lands; explicit stop words keep zero latency.
+	if decision.allow && decision.reason != "stop_request" && p.overlapped &&
+		s.cfg.Speaker != nil && !s.speakerFailed && s.speakerAnchor != "" && p.speakerState == "" {
+		decision = inputDecision{reason: "awaiting_speaker_check"}
+	}
 	fields := s.inputDecisionFieldsLocked(p, decision, "provider_asr_preview", chars, now)
 	if !decision.allow {
 		record := p.lastHeldReason != decision.reason
@@ -392,6 +400,26 @@ func (s *Session) finishInput(event map[string]any) error {
 	now := time.Now()
 	decision := s.playbackInputLocked(p, text, text, true, now)
 	if decision.allow {
+		// The preview was held for a verdict that has not landed yet. Wait a
+		// bounded time so a bystander is rejected instead of failing open; the
+		// observer callback takes s.mu, so the lock is released while waiting.
+		if p.overlapped && s.cfg.Speaker != nil && !s.speakerFailed && s.speakerAnchor != "" &&
+			p.speakerState == "" && p.speakerDone != nil {
+			done := p.speakerDone
+			s.mu.Unlock()
+			select {
+			case <-done:
+			case <-time.After(speakerVerdictWait):
+			case <-s.ctx.Done():
+			}
+			s.mu.Lock()
+			stillValid := s.lastInput == p || (carrying && s.lastInput != nil && s.lastInput.carryFrom == p)
+			if s.ctx.Err() != nil || !stillValid || p.retired {
+				s.mu.Unlock()
+				return nil
+			}
+			now = time.Now()
+		}
 		if reason := s.bystanderRejectionLocked(p, p.pcm); reason != "" {
 			decision = inputDecision{reason: reason}
 		}
