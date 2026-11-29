@@ -78,6 +78,7 @@ type Session struct {
 	serverStopping   func() bool
 	failureMu        sync.Mutex
 	failureReason    string
+	transportClosed  bool
 	generate         func(context.Context, int64, string, []byte, func(string, []byte) error) error
 	selectExpression func(context.Context, ExpressionInput) ExpressionResult
 }
@@ -122,12 +123,24 @@ func (s *Session) record(event string, m map[string]any) error {
 func (s *Session) fail() { s.failReason("session_error") }
 func (s *Session) failReason(reason string) {
 	s.failureMu.Lock()
-	if s.failureReason == "" {
+	// A transport that already closed ends the session. Teardown races in
+	// generation, interrupt and device-control goroutines must not relabel a
+	// client-initiated close as a session error.
+	if !s.transportClosed && s.failureReason == "" {
 		s.failureReason = reason
 	}
+	closed := s.transportClosed
 	s.failureMu.Unlock()
+	if closed {
+		return
+	}
 	s.cancel()
 	s.ws.Close()
+}
+func (s *Session) closeTransport() {
+	s.failureMu.Lock()
+	s.transportClosed = true
+	s.failureMu.Unlock()
 }
 func (s *Session) terminalFailure() string {
 	s.failureMu.Lock()
@@ -508,6 +521,10 @@ func (s *Session) Run() (err error) {
 		if e != nil {
 			// aiohttp's client iterator ends on transport close/error. Preserve
 			// that boundary; parsing/codec/receipt failures still return errors.
+			// The close is the session's end: teardown races from generation,
+			// interrupt and device-control goroutines must not turn a
+			// client-initiated disconnect into a session error.
+			s.closeTransport()
 			fields := map[string]any{}
 			var closeError *websocket.CloseError
 			if errors.As(e, &closeError) {
