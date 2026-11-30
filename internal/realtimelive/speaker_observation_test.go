@@ -3,11 +3,15 @@ package realtimelive
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"familyrobot/internal/realtimeaudio"
 	"familyrobot/internal/realtimestate"
 	"familyrobot/internal/speakerlive"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -344,7 +348,9 @@ func TestSpeakerPhase1BystanderFilteringAndSessionAnchor(t *testing.T) {
 			s.cfg.Speaker = &speakerlive.Config{}
 			s.speaker = &speakerCaptureObserver{accept: true}
 		})
-		// 1. Short (<1.5s) first turn with normal energy must be allowed and must not lock anchor.
+		// 1. A turn with no provider span is incomplete: it is still answered, but
+		// it must not lock the anchor. Length-based anchoring is covered by
+		// TestSpeakerShortFirstTurnStillLocksTheAnchor, which supplies the span.
 		r.event(t, "input_audio_buffer.speech_started", "short-hi", map[string]any{"audio_start_ms": 0})
 		r.preview(t, "short-hi", "text", "你好")
 		r.event(t, "input_audio_buffer.speech_stopped", "short-hi", map[string]any{"audio_end_ms": 800})
@@ -826,4 +832,121 @@ func TestSpeakerShortFirstTurnStillLocksTheAnchor(t *testing.T) {
 	if r.s.speakerAnchor != "guest_1" {
 		t.Fatalf("speakerAnchor=%q, want guest_1", r.s.speakerAnchor)
 	}
+}
+
+// A short capture that overlaps robot playback is never an anchor candidate:
+// it may contain the robot's own voice, and locking it would reject the real
+// user for the rest of the session.
+func TestShortOverlappedFirstTurnIsNotOffered(t *testing.T) {
+	observer := &speakerCaptureObserver{accept: true}
+	r := newAdmissionRig(t, func(s *Session) {
+		s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+		s.cfg.Speaker = &speakerlive.Config{}
+		s.speaker = observer
+		s.providerEnd = 64000
+	})
+	old := echoOutput(t, r, "我正在给你讲一个故事，内容很长。", 15)
+	if err := r.s.receiveReceipt(echoReceipt(old, 12960)); err != nil {
+		t.Fatal(err)
+	}
+	// 1.2 s while the robot is still playing: long enough for a 0.8 s anchor
+	// allowance, but overlapping, so it must not be offered at all.
+	r.event(t, "input_audio_buffer.speech_started", "short-barge", map[string]any{"audio_start_ms": 2400})
+	r.event(t, "input_audio_buffer.speech_stopped", "short-barge", map[string]any{"audio_end_ms": 3600})
+	r.sync(t)
+	if len(observer.jobs) != 0 {
+		t.Fatalf("overlapping short capture offered %d observations, want 0", len(observer.jobs))
+	}
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if r.s.speakerAnchor != "" {
+		t.Fatalf("speakerAnchor=%q, want empty", r.s.speakerAnchor)
+	}
+}
+
+// A failed observer must never become an anchor candidate path.
+func TestFailedObserverIsNeverAnAnchorCandidate(t *testing.T) {
+	observer := &speakerCaptureObserver{accept: true}
+	r := newAdmissionRig(t, func(s *Session) {
+		s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+		s.cfg.Speaker = &speakerlive.Config{}
+		s.speaker = observer
+		s.speakerFailed = true
+		s.providerEnd = 64000
+	})
+	r.event(t, "input_audio_buffer.speech_started", "first", map[string]any{"audio_start_ms": 0})
+	r.event(t, "input_audio_buffer.speech_stopped", "first", map[string]any{"audio_end_ms": 1200})
+	r.sync(t)
+	if len(observer.jobs) != 0 {
+		t.Fatalf("failed observer offered %d jobs, want 0", len(observer.jobs))
+	}
+}
+
+// Production records keep the anonymous observation and the anchor lock so a
+// session that never filtered anyone can be diagnosed afterwards.
+func TestProductionRecordKeepsSpeakerObservations(t *testing.T) {
+	observer := &speakerCaptureObserver{accept: true}
+	r := newAdmissionRig(t, func(s *Session) {
+		s.rec.memoryOnly = false
+		s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+		s.cfg.Speaker = &speakerlive.Config{}
+		s.speaker = observer
+		s.providerEnd = 64000
+	})
+	r.event(t, "input_audio_buffer.speech_started", "first", map[string]any{"audio_start_ms": 0})
+	r.event(t, "input_audio_buffer.speech_stopped", "first", map[string]any{"audio_end_ms": 1200})
+	r.sync(t)
+	id := r.inputID(t)
+	r.s.speakerResult(speakerlive.Result{ID: id, Start: 0, End: 19200, State: "temporary", Label: "guest_1", Reason: "candidate", AudioMS: 1200})
+	r.final(t, "first", "介绍一下你自己")
+	_ = r.expectGenerated(t)
+
+	raw, err := os.ReadFile(filepath.Join(r.s.rec.dir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]map[string]any{}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var e map[string]any
+		if json.Unmarshal([]byte(line), &e) != nil {
+			continue
+		}
+		if name, _ := e["event"].(string); name == "speaker_observation" || name == "speaker_anchor_locked" {
+			found[name] = e
+		}
+	}
+	obs, ok := found["speaker_observation"]
+	if !ok {
+		t.Fatal("speaker_observation missing from the production record")
+	}
+	assertKeys(t, obs, "at", "event", "id", "state", "label", "reason", "elapsed_ms")
+	lock, ok := found["speaker_anchor_locked"]
+	if !ok {
+		t.Fatal("speaker_anchor_locked missing from the production record")
+	}
+	assertKeys(t, lock, "at", "event", "id", "label", "audio_ms")
+	if lock["label"] != "guest_1" {
+		t.Fatalf("anchor label=%v, want guest_1", lock["label"])
+	}
+}
+
+func assertKeys(t *testing.T, event map[string]any, want ...string) {
+	t.Helper()
+	if len(event) != len(want) {
+		t.Fatalf("record keys %v, want %v", keysOf(event), want)
+	}
+	for _, k := range want {
+		if _, ok := event[k]; !ok {
+			t.Fatalf("record keys %v, want %v", keysOf(event), want)
+		}
+	}
+}
+
+func keysOf(event map[string]any) []string {
+	out := make([]string, 0, len(event))
+	for k := range event {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
