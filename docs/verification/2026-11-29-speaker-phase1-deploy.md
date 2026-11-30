@@ -63,6 +63,18 @@
 
 部署后云端测试：`internal/realtimelive` 与 `internal/speakerlive` 在 `umask 022` 下全绿。
 
-## 6. 未执行
+## 6. 后续修复：r3 / r4 / r5（2026-11-30）
+
+真实通话逐轮暴露三个问题，均已在生产修复：
+
+| 版本 | 提交 | 内容 |
+| --- | --- | --- |
+| r3 | `a2e19d3` | 等待结局写入 `input_decision.speaker_verdict`；补测 verdict 等待与传输关闭路径 |
+| r4 | `ab35dde` | 首句等自己的判定再开下一句，避免 `speakerLatest` 滚动丢弃判定、锚点永远为空；生产记录 `speaker_observation`（仅 state/label/reason/elapsed_ms） |
+| r5 | `e5d2c65` | 未锁锚点时，非播放期的短句（≥0.8s）也送去推理用于锁锚点；短句仍绝不用于判旁人 |
+
+r5 暴露的现场：用户前两句 <1.5s 被判 `too_short`，锚点为空，随后手机视频那句反而成为 `guest_1` 并被当成用户回答。修法是放宽「锁锚点」的最小片段，而不是放宽「判旁人」的门限。
+
+## 7. 未执行
 
 `docs/verification/2026-11-26-speaker-lifecycle-acceptance.md` 中的实机项 A、B、C、E、F、G、H、I、J 需要真实设备会话与真人说话，本轮未跑，保持待验收状态。
