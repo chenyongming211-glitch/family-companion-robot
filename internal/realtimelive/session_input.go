@@ -254,7 +254,7 @@ func (s *Session) stopInput(event map[string]any) error {
 	// the user introducing themselves. Offer it so the anchor can lock; short
 	// clips are never used to reject anyone, so this cannot misfire as a
 	// bystander rule.
-	anchorCandidate := !p.overlapped && !s.speakerFailed && s.speakerAnchor == ""
+	anchorCandidate := !p.overlapped && !p.playbackSeen && !s.speakerFailed && s.speakerAnchor == ""
 	s.mu.Unlock()
 	s.observeSpeakerFor(p.id, p.start, end, pcm, complete, anchorCandidate)
 	if !accepted {
@@ -558,16 +558,27 @@ func (s *Session) finishInput(event map[string]any) error {
 	pcm := p.pcm
 	p.pcm = nil
 	overlapped := p.overlapped
+	playbackSeen := p.playbackSeen
 	speakerState, speakerLabel := p.speakerState, p.speakerLabel
 	s.discardInputLocked()
 	rt := s.activateTurnLocked(p.id, p.stoppedAt)
 	rt.overlapped = overlapped
+	rt.playbackSeen = playbackSeen
 	rt.turn.User = text
-	if !overlapped && !s.speakerFailed && s.speakerAnchor == "" && speakerState == "temporary" && speakerLabel != "" {
+	anchorLocked := ""
+	if !overlapped && !playbackSeen && !s.speakerFailed && s.speakerAnchor == "" && speakerState == "temporary" && speakerLabel != "" {
 		s.speakerAnchor = speakerLabel
+		anchorLocked = speakerLabel
 	}
 	rt.transcriptOnce.Do(func() { close(rt.transcriptReady) })
 	s.mu.Unlock()
+	if anchorLocked != "" {
+		// The anchor decides who may interrupt for the rest of the session, so
+		// record which label claimed it and from which input.
+		if err := s.record("speaker_anchor_locked", map[string]any{"id": rt.turn.ID, "label": anchorLocked, "audio_ms": len(pcm) / 32}); err != nil {
+			return err
+		}
+	}
 	if err := s.record("user_text", map[string]any{"id": rt.turn.ID, "text": text, "input_decision": fields}); err != nil {
 		clear(pcm)
 		close(rt.done)

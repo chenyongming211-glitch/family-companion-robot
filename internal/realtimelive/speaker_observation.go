@@ -98,7 +98,7 @@ func (s *Session) speakerResult(r speakerlive.Result) {
 	if s.cfg.Speaker == nil {
 		return
 	}
-	var logReason string
+	var logReason, anchorLocked string
 	s.mu.Lock()
 	if s.ctx.Err() != nil {
 		s.mu.Unlock()
@@ -134,8 +134,13 @@ func (s *Session) speakerResult(r speakerlive.Result) {
 			for i := len(s.history) - 1; i >= 0; i-- {
 				rt := s.history[i]
 				if rt.turn.ID == r.ID {
-					if !rt.overlapped && !rt.turn.Cut {
+					// The anchor must never come from a capture that could
+					// contain the robot's own voice: those turns are filtered
+					// as bystanders, so locking them would reject the user for
+					// the rest of the session.
+					if !rt.overlapped && !rt.playbackSeen && !rt.turn.Cut {
 						s.speakerAnchor = r.Label
+						anchorLocked = r.Label
 					}
 					break
 				}
@@ -160,6 +165,9 @@ func (s *Session) speakerResult(r speakerlive.Result) {
 	// Observation outcomes are anonymous labels and bounded reasons, so the
 	// production record keeps them too; without them a session whose anchor
 	// never locked is invisible after the fact.
+	if anchorLocked != "" {
+		_ = s.record("speaker_anchor_locked", map[string]any{"id": r.ID, "label": anchorLocked, "audio_ms": r.AudioMS})
+	}
 	if !s.cfg.MemoryOnly {
 		_ = s.record("speaker_observation", map[string]any{
 			"id": r.ID, "state": r.State, "label": r.Label, "reason": r.Reason, "elapsed_ms": r.ElapsedMS,
