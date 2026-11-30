@@ -168,6 +168,12 @@ func (s *Session) speakerResult(r speakerlive.Result) {
 }
 
 func (s *Session) observeSpeaker(id, start, end int64, pcm []byte, complete bool) {
+	s.observeSpeakerFor(id, start, end, pcm, complete, false)
+}
+
+// observeSpeakerFor keeps the anchor-candidate allowance explicit: only the
+// session's own capture path can relax the minimum clip for a first anchor.
+func (s *Session) observeSpeakerFor(id, start, end int64, pcm []byte, complete bool, anchorCandidate bool) {
 	if s.cfg.Speaker == nil || s.ctx.Err() != nil {
 		return
 	}
@@ -195,7 +201,13 @@ func (s *Session) observeSpeaker(id, start, end int64, pcm []byte, complete bool
 		reject("uncertain", "low_energy")
 		return
 	}
-	if end-start < 24000 {
+	minSamples := int64(24000) // 1.5 s: enough audio to call a speaker reliably
+	if anchorCandidate {
+		// 0.8 s is enough to identify the first speaker. This path only ever
+		// locks an anchor from a non-overlapping turn; it never rejects.
+		minSamples = 12800
+	}
+	if end-start < minSamples {
 		reject("uncertain", "too_short")
 		return
 	}

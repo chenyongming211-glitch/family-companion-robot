@@ -799,3 +799,31 @@ func TestSpeakerFirstTurnConsumesItsVerdictBeforeTheNextItem(t *testing.T) {
 		t.Fatalf("speakerAnchor=%q, want guest_1: the first verdict was dropped", r.s.speakerAnchor)
 	}
 }
+
+// A short first turn is still the user introducing themselves: without an
+// anchor, the session never filters anyone. It must reach the observer, and a
+// short clip must never be used to reject someone.
+func TestSpeakerShortFirstTurnStillLocksTheAnchor(t *testing.T) {
+	observer := &speakerCaptureObserver{accept: true}
+	r := newAdmissionRig(t, func(s *Session) {
+		s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+		s.cfg.Speaker = &speakerlive.Config{}
+		s.speaker = observer
+		s.providerEnd = 64000
+	})
+	// 1.2 s, below the 1.5 s rejection threshold but long enough to identify.
+	r.event(t, "input_audio_buffer.speech_started", "short", map[string]any{"audio_start_ms": 0})
+	r.event(t, "input_audio_buffer.speech_stopped", "short", map[string]any{"audio_end_ms": 1200})
+	r.sync(t)
+	if len(observer.jobs) != 1 {
+		t.Fatalf("short first turn offered %d observations, want 1", len(observer.jobs))
+	}
+	r.s.speakerResult(speakerlive.Result{ID: r.inputID(t), Start: 0, End: 19200, State: "temporary", Label: "guest_1", Reason: "candidate", AudioMS: 1200})
+	r.final(t, "short", "介绍一下你自己")
+	_ = r.expectGenerated(t)
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if r.s.speakerAnchor != "guest_1" {
+		t.Fatalf("speakerAnchor=%q, want guest_1", r.s.speakerAnchor)
+	}
+}

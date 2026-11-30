@@ -250,8 +250,13 @@ func (s *Session) stopInput(event map[string]any) error {
 		s.discardInputLocked()
 	}
 	idle := !s.activeOutputLocked()
+	// Before the session has an anchor, a short non-overlapping turn is still
+	// the user introducing themselves. Offer it so the anchor can lock; short
+	// clips are never used to reject anyone, so this cannot misfire as a
+	// bystander rule.
+	anchorCandidate := !p.overlapped && !s.speakerFailed && s.speakerAnchor == ""
 	s.mu.Unlock()
-	s.observeSpeaker(p.id, p.start, end, pcm, complete)
+	s.observeSpeakerFor(p.id, p.start, end, pcm, complete, anchorCandidate)
 	if !accepted {
 		if err := s.record("input_rejected", map[string]any{"id": p.id, "reason": "input_too_long_or_incomplete", "had_preview": p.hadPreview, "samples": len(pcm) / 2, "item_scope": "current"}); err != nil {
 			return err
