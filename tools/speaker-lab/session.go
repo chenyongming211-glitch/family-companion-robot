@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"time"
 
 	"familyrobot/internal/speaker"
@@ -138,7 +139,7 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 	if opt.realtime {
 		scope, evidence, maxClipSamples = "realtime-test", "turn_taking_test", 8*sampleRate
 	}
-	encode := func(event string, id uint64, label string, duration int64, reason string) error {
+	encode := func(event string, id uint64, label string, duration int64, reason string, score float64) error {
 		fields := map[string]any{"event": event, "evidence": evidence}
 		if event == "observation" {
 			fields["id"] = id
@@ -146,6 +147,10 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 			fields["duration_ms"] = duration
 			if opt.realtime {
 				fields["reason"] = reason
+				// The best cosine against existing templates, rounded so the
+				// frame stays bounded. It is diagnostic only: no vector, no
+				// audio, no identity crosses this boundary.
+				fields["score"] = math.Round(score*1000) / 1000
 			}
 		}
 		return json.NewEncoder(out).Encode(fields)
@@ -171,7 +176,7 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 			return errWorker
 		}
 	}
-	if err := encode("ready", 0, "", 0, ""); err != nil {
+	if err := encode("ready", 0, "", 0, "", 0); err != nil {
 		return err
 	}
 	var tracker *speaker.Tracker
@@ -179,7 +184,7 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 		if tracker != nil {
 			tracker.Close()
 		}
-		_ = encode("closed", 0, "", 0, "")
+		_ = encode("closed", 0, "", 0, "", 0)
 	}()
 	reader := bufio.NewReaderSize(input, maxHeaderBytes+4)
 	var first requestHeader
@@ -208,7 +213,7 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 			first = h
 		}
 		lastID, end = h.ID, h.End
-		label, reason := "uncertain", "match_uncertain"
+		label, reason, score := "uncertain", "match_uncertain", float64(0)
 		quality := qualityReason(pcm)
 		if quality == "qualified" {
 			v, err := opt.extract(ctx, h, pcm)
@@ -243,6 +248,7 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 				if err != nil {
 					return errProtocol
 				}
+				score = result.BestScore
 				if result.State == speaker.StateTemporary {
 					label = result.Label
 					reason = "candidate"
@@ -263,7 +269,7 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 		if ctx.Err() != nil {
 			return errWorker
 		}
-		if err := encode("observation", h.ID, label, int64((h.End-h.Start)*1000/sampleRate), reason); err != nil {
+		if err := encode("observation", h.ID, label, int64((h.End-h.Start)*1000/sampleRate), reason, score); err != nil {
 			return err
 		}
 	}

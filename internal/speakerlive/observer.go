@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +55,7 @@ type Job struct {
 // Result contains no audio, feature vectors, paths, or user text. ElapsedMS is
 // wall time spent transporting and observing this request.
 type Result struct {
+	Score                float64
 	ID, Start, End       int64
 	State, Label, Reason string
 	ElapsedMS            int64
@@ -75,12 +77,13 @@ func limitsFor(cfg Config) observerLimits {
 }
 
 type helperEvent struct {
-	Event      string `json:"event"`
-	ID         int64  `json:"id"`
-	Label      string `json:"label"`
-	DurationMS int64  `json:"duration_ms"`
-	Evidence   string `json:"evidence"`
-	Reason     string `json:"reason,omitempty"`
+	Event      string  `json:"event"`
+	ID         int64   `json:"id"`
+	Label      string  `json:"label"`
+	DurationMS int64   `json:"duration_ms"`
+	Evidence   string  `json:"evidence"`
+	Reason     string  `json:"reason,omitempty"`
+	Score      float64 `json:"score,omitempty"`
 }
 type helperOutput struct {
 	event helperEvent
@@ -346,7 +349,7 @@ func (o *Observer) request(parent context.Context, job Job) (Result, error) {
 		if e.Event != "observation" || e.ID != job.ID || e.DurationMS != (job.End-job.Start)*1000/sampleRate {
 			return Result{}, errUnavailable
 		}
-		result := Result{ID: job.ID, Start: job.Start, End: job.End, State: e.Label, Reason: e.Reason, AudioMS: e.DurationMS, ElapsedMS: time.Since(started).Milliseconds()}
+		result := Result{ID: job.ID, Start: job.Start, End: job.End, State: e.Label, Reason: e.Reason, AudioMS: e.DurationMS, ElapsedMS: time.Since(started).Milliseconds(), Score: e.Score}
 		if len(e.Label) == 7 && e.Label[:6] == "guest_" {
 			result.State = "temporary"
 			result.Label = e.Label
@@ -442,6 +445,13 @@ func decodeEvent(line []byte) (helperEvent, error) {
 	}
 	required := []string{"event", "evidence"}
 	unsanctioned := ""
+	optional := 0
+	if _, present := fields["score"]; present {
+		optional = 1
+		if event.Score < -1 || event.Score > 1 || math.IsNaN(event.Score) || math.IsInf(event.Score, 0) {
+			return event, errUnavailable
+		}
+	}
 	switch event.Event {
 	case "ready", "closed":
 	case "observation":
@@ -470,7 +480,7 @@ func decodeEvent(line []byte) (helperEvent, error) {
 	default:
 		return event, errUnavailable
 	}
-	if len(fields) != len(required) {
+	if len(fields) != len(required)+optional {
 		return event, errUnavailable
 	}
 	for _, key := range required {

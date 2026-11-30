@@ -170,7 +170,7 @@ func (s *Session) speakerResult(r speakerlive.Result) {
 	}
 	if !s.cfg.MemoryOnly {
 		_ = s.record("speaker_observation", map[string]any{
-			"id": r.ID, "state": r.State, "label": r.Label, "reason": r.Reason, "elapsed_ms": r.ElapsedMS,
+			"id": r.ID, "state": r.State, "label": r.Label, "reason": r.Reason, "elapsed_ms": r.ElapsedMS, "score": r.Score,
 		})
 	}
 }

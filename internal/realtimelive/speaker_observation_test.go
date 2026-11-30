@@ -919,7 +919,7 @@ func TestProductionRecordKeepsSpeakerObservations(t *testing.T) {
 	if !ok {
 		t.Fatal("speaker_observation missing from the production record")
 	}
-	assertKeys(t, obs, "at", "event", "id", "state", "label", "reason", "elapsed_ms")
+	assertKeys(t, obs, "at", "event", "id", "state", "label", "reason", "elapsed_ms", "score")
 	lock, ok := found["speaker_anchor_locked"]
 	if !ok {
 		t.Fatal("speaker_anchor_locked missing from the production record")

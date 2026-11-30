@@ -62,6 +62,10 @@ type Result struct {
 	Revision    uint64
 	StartSample int64
 	EndSample   int64
+	// BestScore is the best cosine score against the existing templates for
+	// this observation. It carries no identity and exists only so a caller can
+	// diagnose threshold behaviour; zero means no template was compared.
+	BestScore float64
 }
 
 // Tracker is owned serially by its caller; it is not safe for concurrent use.
@@ -107,13 +111,13 @@ func (t *Tracker) Observe(obs Observation) (Result, error) {
 	result := Result{State: StateUncertain, Revision: t.last.Revision + 1,
 		StartSample: obs.StartSample, EndSample: obs.EndSample}
 	if obs.EndSample-obs.StartSample >= t.config.MinSamples && obs.SingleSpeaker && obs.Complete {
-		result.State, result.Label = t.classify(vector)
+		result.State, result.Label, result.BestScore = t.classify(vector)
 	}
 	t.last = result
 	return result, nil
 }
 
-func (t *Tracker) classify(vector []float64) (State, string) {
+func (t *Tracker) classify(vector []float64) (State, string, float64) {
 	best, second, bestIndex := math.Inf(-1), math.Inf(-1), -1
 	for i, template := range t.templates {
 		score := cosine(vector, template)
@@ -125,17 +129,17 @@ func (t *Tracker) classify(vector []float64) (State, string) {
 	}
 	if bestIndex >= 0 && best >= t.config.MatchThreshold &&
 		(len(t.templates) == 1 || (best > second && best-second >= t.config.Margin)) {
-		return StateTemporary, guestLabel(bestIndex)
+		return StateTemporary, guestLabel(bestIndex), best
 	}
 	// Equality with the new-speaker threshold is deliberately a gray zone.
 	if best < t.config.NewSpeakerThreshold {
 		if len(t.templates) == t.config.MaxSpeakers {
-			return StateUnknown, ""
+			return StateUnknown, "", best
 		}
 		t.templates = append(t.templates, vector)
-		return StateTemporary, guestLabel(len(t.templates) - 1)
+		return StateTemporary, guestLabel(len(t.templates) - 1), best
 	}
-	return StateUncertain, ""
+	return StateUncertain, "", best
 }
 
 // IsCurrent validates the latest result against its original immutable scope.
