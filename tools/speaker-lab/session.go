@@ -150,6 +150,9 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 				// The best cosine against existing templates, rounded so the
 				// frame stays bounded. It is diagnostic only: no vector, no
 				// audio, no identity crosses this boundary.
+				if math.IsNaN(score) || math.IsInf(score, 0) {
+					score = 0
+				}
 				fields["score"] = math.Round(score*1000) / 1000
 			}
 		}

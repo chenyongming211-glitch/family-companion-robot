@@ -112,6 +112,9 @@ func (t *Tracker) Observe(obs Observation) (Result, error) {
 		StartSample: obs.StartSample, EndSample: obs.EndSample}
 	if obs.EndSample-obs.StartSample >= t.config.MinSamples && obs.SingleSpeaker && obs.Complete {
 		result.State, result.Label, result.BestScore = t.classify(vector)
+		if math.IsInf(result.BestScore, -1) {
+			result.BestScore = 0 // no template existed for this observation
+		}
 	}
 	t.last = result
 	return result, nil
