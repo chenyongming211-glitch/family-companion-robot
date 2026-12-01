@@ -82,6 +82,7 @@ r5 暴露的现场：用户前两句 <1.5s 被判 `too_short`，锚点为空，�
 | r6～r9 | `755acff`、`7d5fbe8`、`965be7a`、`4891423` | 排除播音期采样锁锚点；打通有限余弦 `score` 诊断字段并由 observer 解析 |
 | r10 | `dee056b`、`eb3a6be`、`0af8785` | `speaker-lab` 实时模式门槛对齐 0.8s（12800 采样），解决 0.8～1.5s 首句被 helper 退回 `too_short` |
 | r11 | `9d13764` | `previewInput` / `finishInput` 补齐 `playbackSeen` 与 `activeOutputAtStart` 对称暂缓与 400ms 等待；已锁锚后播报/思考期下放 0.8s 声纹送检；播报期 `<0.8s` 非 `stop_request` 碎音拦截为 `bystander_short_overlap` |
+| r12 | `ba743f1` | 锁存已切播的 `stop_request` 预览（修 `id=14` 停播终判被误拒）；已锁锚后空闲 0.8～1.5s 短句也送检打分；生产 `speaker_observation` 补记 `rms`、`anchor_score`、`fused_score` 与可选私有 `--speaker-ref-wav` 对照 `ref_score`（不入 Git、不落盘语音/向量） |
 
 r11 部署身份（2026-12-01 22:55）：
 
@@ -95,6 +96,20 @@ r11 部署身份（2026-12-01 22:55）：
 | 回滚 | 备份 `/opt/family-robot-livekit-runtime/backups/dropin-20261201-pre-r11/50-current-release.conf` |
 
 r11 云端验证（`umask 022`）：`go vet ./internal/realtimelive ./internal/speakerlive` 通过、`go test ./internal/speakerlive -count=1`（`ok 0.819s`）、`go test ./internal/realtimelive -count=1`（`ok 47.097s`）；`/healthz` 返回 `ready=true, memory_ready=true, speaker_enabled=true, build=speaker-phase1-20261129-r11, active_sessions=0`，18040 / 18041 正常监听。注：按仓库“谁写谁不审”约定，`9d13764` 待独立评审。
+
+r12 部署身份（2026-12-02 00:16）：
+
+| 项 | 值 |
+| --- | --- |
+| 发布目录 | `/opt/family-robot-livekit-runtime/releases/speaker-phase1-20261202-r12` |
+| 源码 | `main@ba743f1`（`git archive HEAD` 干净导出构建） |
+| `realtime-output-live` | SHA256 `8830214ecb015e50214756bb5f5dd7d9b3b49c1766b6b0b92cb5dc2bf1ac7fac` |
+| `speaker-lab` | SHA256 `8a9f5b59c5c161616f6b79cf560192faf719c5cbce44d3cd14847d407b15e84a` |
+| `eres2net.onnx` | SHA256 `f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498` |
+| 私有对照 WAV（仅测试、未入 Git） | `/var/lib/family-robot-realtime-test/private-refs/phone-owner-ref-16k.wav`（`0600 root:root`，SHA256 `e4c5a9086dff3b24c01446a65a26dd7ce2885a17b7a00d39574b9bfb58eae696`） |
+| 回滚 | 备份 `/opt/family-robot-livekit-runtime/backups/dropin-20261202-pre-r12/50-current-release.conf` |
+
+r12 云端验证（`umask 022`）：`go vet ./internal/speaker ./internal/speakerlive ./internal/realtimelive ./cmd/realtime-output-live` 与 `tools/speaker-lab` 通过；`go test ./internal/speaker ./internal/speakerlive -count=1` 通过（`0.008s` / `0.803s`）；`go test ./internal/realtimelive -count=1` 通过（`47.828s`）；Mac 3/3 变异检查命中变红；`speaker-lab session --realtime-test --ref-wav` 真实 `eres2net.onnx` 冒烟成功（同源 2s 切片：`anc_score=0.690/0.705`、`fuse_score=0.690/0.813`、`ref_score=0.819/0.893/0.868`）。`/healthz` 返回 `ready=true, memory_ready=true, speaker_enabled=true, build=speaker-phase1-20261202-r12, active_sessions=0`，18040 / 18041 正常监听。注：`tools/speaker-lab/session_protocol_test.go:113` 存在 r10 放宽 0.8s 门限遗留的 `23999` 采样旧用例失败（本轮未改无关测试）；按仓库“谁写谁不审”约定，`ba743f1` 待独立评审。
 
 ## 8. 未执行
 
