@@ -428,7 +428,9 @@ func decodeEvent(line []byte) (helperEvent, error) {
 			return event, errUnavailable
 		}
 		fields[key] = value
-		if len(fields) > 6 {
+		// observation carries event, evidence, id, label, duration_ms, reason and
+		// the optional diagnostic score.
+		if len(fields) > 7 {
 			return event, errUnavailable
 		}
 	}
