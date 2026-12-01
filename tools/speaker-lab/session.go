@@ -244,7 +244,7 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 			default:
 				scope := speaker.Scope{SessionID: first.Session, StreamGeneration: first.Generation, ModelRevision: sha}
 				if tracker == nil {
-					tracker, err = speaker.NewTracker(speaker.Config{Scope: scope, Dimension: len(v), MinSamples: qualitySamples, MatchThreshold: .682987, NewSpeakerThreshold: .622530, Margin: .030229, MaxSpeakers: 8})
+					tracker, err = speaker.NewTracker(speaker.Config{Scope: scope, Dimension: len(v), MinSamples: int64(qualitySamples), MatchThreshold: .682987, NewSpeakerThreshold: .622530, Margin: .030229, MaxSpeakers: 8})
 					if err != nil {
 						clear(v)
 						return errProtocol
