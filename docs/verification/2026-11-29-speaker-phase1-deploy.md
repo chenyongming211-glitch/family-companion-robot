@@ -75,6 +75,27 @@
 
 r5 暴露的现场：用户前两句 <1.5s 被判 `too_short`，锚点为空，随后手机视频那句反而成为 `guest_1` 并被当成用户回答。修法是放宽「锁锚点」的最小片段，而不是放宽「判旁人」的门限。
 
-## 7. 未执行
+## 7. 后续修复与部署：r6～r11（2026-11-30～2026-12-01）
+
+| 版本 | 关键提交 | 内容 |
+| --- | --- | --- |
+| r6～r9 | `755acff`、`7d5fbe8`、`965be7a`、`4891423` | 排除播音期采样锁锚点；打通有限余弦 `score` 诊断字段并由 observer 解析 |
+| r10 | `dee056b`、`eb3a6be`、`0af8785` | `speaker-lab` 实时模式门槛对齐 0.8s（12800 采样），解决 0.8～1.5s 首句被 helper 退回 `too_short` |
+| r11 | `9d13764` | `previewInput` / `finishInput` 补齐 `playbackSeen` 与 `activeOutputAtStart` 对称暂缓与 400ms 等待；已锁锚后播报/思考期下放 0.8s 声纹送检；播报期 `<0.8s` 非 `stop_request` 碎音拦截为 `bystander_short_overlap` |
+
+r11 部署身份（2026-12-01 22:55）：
+
+| 项 | 值 |
+| --- | --- |
+| 发布目录 | `/opt/family-robot-livekit-runtime/releases/speaker-phase1-20261129-r11` |
+| 源码 | `main@9d13764`（`git archive HEAD` 干净导出构建） |
+| `realtime-output-live` | SHA256 `625fc8467527689bcdc05d2fe8b019f99153c5dc152be8e5a7fb96bf9aa770bb` |
+| `speaker-lab` | SHA256 `f114e1154910cfbc8c4a43946ef40762cd1fe57b1339702082e2ad7fc376e597`（沿用 r10） |
+| `eres2net.onnx` | SHA256 `f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498` |
+| 回滚 | 备份 `/opt/family-robot-livekit-runtime/backups/dropin-20261201-pre-r11/50-current-release.conf` |
+
+r11 云端验证（`umask 022`）：`go vet ./internal/realtimelive ./internal/speakerlive` 通过、`go test ./internal/speakerlive -count=1`（`ok 0.819s`）、`go test ./internal/realtimelive -count=1`（`ok 47.097s`）；`/healthz` 返回 `ready=true, memory_ready=true, speaker_enabled=true, build=speaker-phase1-20261129-r11, active_sessions=0`，18040 / 18041 正常监听。注：按仓库“谁写谁不审”约定，`9d13764` 待独立评审。
+
+## 8. 未执行
 
 `docs/verification/2026-11-26-speaker-lifecycle-acceptance.md` 中的实机项 A、B、C、E、F、G、H、I、J 需要真实设备会话与真人说话，本轮未跑，保持待验收状态。
