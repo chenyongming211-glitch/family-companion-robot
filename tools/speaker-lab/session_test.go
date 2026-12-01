@@ -493,7 +493,7 @@ func TestSessionCLIRealtimeCoordinatesAndSchema(t *testing.T) {
 					if tc.n < 24000 {
 						reason = "too_short"
 					}
-					if len(fields) != 6 || fields["event"] != "observation" || fields["id"] != float64(i) || fields["label"] != "uncertain" || fields["duration_ms"] != float64(tc.n*1000/16000) || fields["reason"] != reason {
+					if len(fields) != 7 || fields["event"] != "observation" || fields["id"] != float64(i) || fields["label"] != "uncertain" || fields["duration_ms"] != float64(tc.n*1000/16000) || fields["reason"] != reason || !validScoreField(t, fields["score"]) {
 						t.Fatalf("invalid observation %s", line)
 					}
 				} else if len(fields) != 2 {
@@ -706,7 +706,7 @@ func TestSessionObservationReasonsAndManualCompatibility(t *testing.T) {
 						t.Fatalf("observation changed: %s", line)
 					}
 					if realtime {
-						if len(fields) != 6 || fields["evidence"] != "turn_taking_test" || fields["reason"] != tc.reasons[j] {
+						if len(fields) != 7 || fields["evidence"] != "turn_taking_test" || fields["reason"] != tc.reasons[j] || !validScoreField(t, fields["score"]) {
 							t.Fatalf("missing or incorrect fixed reason: %s", line)
 						}
 					} else if len(fields) != 5 || fields["evidence"] != "user_declared_test" {
@@ -716,4 +716,15 @@ func TestSessionObservationReasonsAndManualCompatibility(t *testing.T) {
 			})
 		}
 	}
+}
+
+// validScoreField pins the diagnostic score to a bounded number: it must exist
+// in realtime observation frames and must never carry audio or identity.
+func validScoreField(t *testing.T, value any) bool {
+	t.Helper()
+	score, ok := value.(float64)
+	if !ok || score < -1 || score > 1 {
+		t.Fatalf("score field=%v, want a number in [-1,1]", value)
+	}
+	return true
 }
