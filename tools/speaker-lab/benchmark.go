@@ -21,6 +21,12 @@ import (
 )
 
 const minQualitySamples = 24000
+
+// anchorCandidateSamples is the shorter realtime gate: a first-turn anchor may
+// be shorter than the rejection-quality minimum. Only non-overlapping first
+// turns reach the helper below minQualitySamples, because the session refuses
+// to offer any other short capture.
+const anchorCandidateSamples = 12800
 const minRMS = 0.005
 const maxManifestBytes = 128 * 1024
 
@@ -159,8 +165,10 @@ func loadFixture(c fixtureCase) ([]byte, error) {
 }
 
 // This gate detects only duration and low energy, never overlap or speech.
-func qualityReason(pcm []byte) string {
-	if len(pcm)/2 < minQualitySamples {
+func qualityReason(pcm []byte) string { return qualityReasonAt(pcm, minQualitySamples) }
+
+func qualityReasonAt(pcm []byte, minSamples int) string {
+	if len(pcm)/2 < minSamples {
 		return "short"
 	}
 	var energy float64

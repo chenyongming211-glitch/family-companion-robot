@@ -217,7 +217,11 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 		}
 		lastID, end = h.ID, h.End
 		label, reason, score := "uncertain", "match_uncertain", float64(0)
-		quality := qualityReason(pcm)
+		qualitySamples := minQualitySamples
+		if opt.realtime {
+			qualitySamples = anchorCandidateSamples
+		}
+		quality := qualityReasonAt(pcm, qualitySamples)
 		if quality == "qualified" {
 			v, err := opt.extract(ctx, h, pcm)
 			clear(pcm)
@@ -240,7 +244,7 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 			default:
 				scope := speaker.Scope{SessionID: first.Session, StreamGeneration: first.Generation, ModelRevision: sha}
 				if tracker == nil {
-					tracker, err = speaker.NewTracker(speaker.Config{Scope: scope, Dimension: len(v), MinSamples: minQualitySamples, MatchThreshold: .682987, NewSpeakerThreshold: .622530, Margin: .030229, MaxSpeakers: 8})
+					tracker, err = speaker.NewTracker(speaker.Config{Scope: scope, Dimension: len(v), MinSamples: qualitySamples, MatchThreshold: .682987, NewSpeakerThreshold: .622530, Margin: .030229, MaxSpeakers: 8})
 					if err != nil {
 						clear(v)
 						return errProtocol

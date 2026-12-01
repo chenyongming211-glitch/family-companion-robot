@@ -634,7 +634,7 @@ func TestSessionObservationReasonsAndManualCompatibility(t *testing.T) {
 		labels  []string
 		reasons []string
 	}{
-		{"short_before_low_energy", [][]byte{make([]byte, 23999*2)}, nil, []string{"uncertain"}, []string{"too_short"}},
+		{"short_before_low_energy", [][]byte{make([]byte, 10000*2)}, nil, []string{"uncertain"}, []string{"too_short"}},
 		{"low_energy_at_minimum", [][]byte{make([]byte, 24000*2)}, nil, []string{"uncertain"}, []string{"low_energy"}},
 		{"low_energy_longer", [][]byte{make([]byte, 32000*2)}, nil, []string{"uncertain"}, []string{"low_energy"}},
 		{"candidate_and_match", nil, [][]float32{{1, 0}, {1, 0}}, []string{"guest_1", "guest_1"}, []string{"candidate", "candidate"}},
@@ -727,4 +727,32 @@ func validScoreField(t *testing.T, value any) bool {
 		t.Fatalf("score field=%v, want a number in [-1,1]", value)
 	}
 	return true
+}
+
+// A realtime clip between the anchor gate (0.8 s) and the rejection minimum
+// (1.5 s) must reach the extractor: the session only offers such a short clip
+// before the anchor exists, so the model can learn who opened the conversation.
+func TestRealtimeAnchorClipBelowRejectionMinimumIsObserved(t *testing.T) {
+	clip := sessionPCM(22080) // 1.38 s
+	var in, out bytes.Buffer
+	h := sessionFrame(1, 0, 22080)
+	h.Scope = "realtime-test"
+	if err := writeRequest(&in, h, clip); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	opt := sessionOptions{realtime: true, validate: func(string, string) error { return nil }, extract: func(context.Context, requestHeader, []byte) ([]float32, error) {
+		calls++
+		return []float32{1, 0}, nil
+	}, lifetime: time.Second}
+	if err := runSession(context.Background(), io.NopCloser(&in), &out, "model", strings.Repeat("a", 64), true, opt); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("extract calls=%d, want 1", calls)
+	}
+	events := sessionEvents(t, out.Bytes())
+	if len(events) != 2 || events[0].Label != "guest_1" || events[0].Reason != "candidate" {
+		t.Fatalf("events=%+v", events)
+	}
 }
