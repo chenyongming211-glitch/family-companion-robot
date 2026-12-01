@@ -752,7 +752,7 @@ func TestRealtimeAnchorClipBelowRejectionMinimumIsObserved(t *testing.T) {
 		t.Fatalf("extract calls=%d, want 1", calls)
 	}
 	events := sessionEvents(t, out.Bytes())
-	if len(events) != 2 || events[0].Label != "guest_1" || events[0].Reason != "candidate" {
+	if len(events) != 3 || events[1].Label != "guest_1" || events[1].Reason != "candidate" || events[1].DurationMS != 1380 {
 		t.Fatalf("events=%+v", events)
 	}
 }
