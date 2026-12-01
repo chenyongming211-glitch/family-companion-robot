@@ -24,6 +24,7 @@ type pendingInput struct {
 	pcm                                   []byte
 	outputAtStart                         *liveTurn
 	overlapped                            bool   // Device speech was playing when VAD opened this capture.
+	activeOutputAtStart                   bool   // An active reply turn was in flight when VAD opened this capture.
 	playbackSeen                          bool   // Device speech was observed playing at some point during this capture.
 	overlapSamples                        int64  // First confirmed playhead observed during this capture.
 	weakPreview                           string // At most eight normalized runes until corroborated.
@@ -36,6 +37,14 @@ type pendingInput struct {
 	carryFrom                             *pendingInput
 	carryText                             string
 	carryPCM                              []byte
+}
+
+func (p *pendingInput) playbackOverlap() bool {
+	return p != nil && (p.overlapped || p.playbackSeen)
+}
+
+func (p *pendingInput) outputOverlap() bool {
+	return p != nil && (p.overlapped || p.playbackSeen || p.activeOutputAtStart)
 }
 
 func carriedCompareRunes(text string) []rune {
@@ -178,7 +187,7 @@ func (s *Session) startInput(event map[string]any) error {
 	p := &pendingInput{
 		id: s.seq, item: item, start: start,
 		speakerStartValid: valid && pos >= 0 && pos*16 <= float64(s.providerEnd),
-		outputAtStart:     s.output, overlapped: s.speechPlayingLocked(),
+		outputAtStart:     s.output, overlapped: s.speechPlayingLocked(), activeOutputAtStart: s.activeOutputLocked(),
 		carryFrom: carryFrom, carryText: carryText, carryPCM: carryPCM,
 	}
 	p.observePlayback(s.output, now)
@@ -255,8 +264,9 @@ func (s *Session) stopInput(event map[string]any) error {
 	// clips are never used to reject anyone, so this cannot misfire as a
 	// bystander rule.
 	anchorCandidate := !p.overlapped && !p.playbackSeen && !s.speakerFailed && s.speakerAnchor == ""
+	allowShort := anchorCandidate || (!s.speakerFailed && s.speakerAnchor != "" && p.outputOverlap())
 	s.mu.Unlock()
-	s.observeSpeakerFor(p.id, p.start, end, pcm, complete, anchorCandidate)
+	s.observeSpeakerFor(p.id, p.start, end, pcm, complete, allowShort)
 	if !accepted {
 		if err := s.record("input_rejected", map[string]any{"id": p.id, "reason": "input_too_long_or_incomplete", "had_preview": p.hadPreview, "samples": len(pcm) / 2, "item_scope": "current"}); err != nil {
 			return err
@@ -309,12 +319,12 @@ func (s *Session) previewInput(event map[string]any) error {
 	if decision.match {
 		p.matchedEchoPreview = true
 	}
-	if decision.allow && p.overlapped && s.cfg.Speaker != nil {
+	if decision.allow && p.outputOverlap() && s.cfg.Speaker != nil {
 		captured := p.pcm
 		if !p.ended {
 			captured = s.ring.Slice(p.start, s.ring.End)
 		}
-		if reason := s.bystanderRejectionLocked(p, captured); reason != "" {
+		if reason := s.bystanderRejectionLocked(p, captured, decision.reason == "stop_request"); reason != "" {
 			decision = inputDecision{reason: reason}
 		}
 	}
@@ -327,7 +337,7 @@ func (s *Session) previewInput(event map[string]any) error {
 	// A locked anchor must not let a bystander cut playback on a streamed
 	// preview: the label arrives with the final capture, seconds later. Hold
 	// the cut until the verdict lands; explicit stop words keep zero latency.
-	if decision.allow && decision.reason != "stop_request" && p.overlapped &&
+	if decision.allow && decision.reason != "stop_request" && p.outputOverlap() &&
 		s.cfg.Speaker != nil && !s.speakerFailed && s.speakerAnchor != "" && p.speakerState == "" {
 		decision = inputDecision{reason: "awaiting_speaker_check"}
 	}
@@ -413,7 +423,7 @@ func (s *Session) finishInput(event map[string]any) error {
 		// own verdict is what locks the session's speaker, and a lost race here
 		// leaves the whole session unfiltered.
 		if s.cfg.Speaker != nil && !s.speakerFailed && p.speakerState == "" && p.speakerDone != nil &&
-			(p.overlapped || s.speakerAnchor == "") {
+			(p.outputOverlap() || s.speakerAnchor == "") {
 			done := p.speakerDone
 			s.mu.Unlock()
 			select {
@@ -436,7 +446,7 @@ func (s *Session) finishInput(event map[string]any) error {
 			}
 			now = time.Now()
 		}
-		if reason := s.bystanderRejectionLocked(p, p.pcm); reason != "" {
+		if reason := s.bystanderRejectionLocked(p, p.pcm, decision.reason == "stop_request"); reason != "" {
 			decision = inputDecision{reason: reason}
 		}
 	}

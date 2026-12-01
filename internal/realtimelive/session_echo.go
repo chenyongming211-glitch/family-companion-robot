@@ -137,6 +137,15 @@ func hasDistinctSpeech(runes []rune) bool {
 	return false
 }
 
+func isStopRequestNormalized(normalized string) bool {
+	switch normalized {
+	case "停", "停止", "停下", "等等", "等下", "等一下", "停一下", "别说了", "安静", "换一个", "闭嘴":
+		return true
+	default:
+		return false
+	}
+}
+
 // Session.mu owns the input and output. A first short preview while audio is
 // playing is ambiguous. Only a later extension adds recognition content; a
 // repeated unstable preview or a final label alone does not establish a speaker.
@@ -148,6 +157,9 @@ func (s *Session) playbackInputLocked(p *pendingInput, text, stable string, fina
 		p.playbackSeen = true
 	}
 	if p.hadPreview || !p.overlapped {
+		if !p.hadPreview && p.playbackSeen && isStopRequestNormalized(string(echoOpeningRunes(text))) {
+			return inputDecision{allow: true, reason: "stop_request"}
+		}
 		return inputDecision{allow: true, reason: "ordinary_input"}
 	}
 	runes := echoOpeningRunes(text)
@@ -161,8 +173,7 @@ func (s *Session) playbackInputLocked(p *pendingInput, text, stable string, fina
 	}
 	// Direct short stop requests remain usable. An echo matching the audible
 	// reference was tested above, including when the robot itself says "停".
-	switch normalized {
-	case "停", "停止", "停下", "等等", "等下", "等一下", "停一下", "别说了", "安静", "换一个", "闭嘴":
+	if isStopRequestNormalized(normalized) {
 		return inputDecision{allow: true, reason: "stop_request"}
 	}
 	if final {

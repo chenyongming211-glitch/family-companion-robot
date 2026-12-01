@@ -489,15 +489,15 @@ func TestSpeakerPhase1BystanderFilteringAndSessionAnchor(t *testing.T) {
 			}
 		}
 
-		// guest_2 preview observes playback, latches it, and cuts the turn.
+		// guest_2 preview observes playback, latches playbackSeen, and must hold
+		// the cut (awaiting_speaker_check) instead of cutting the playing turn.
 		r.preview(t, "guest2", "text", "今晚我们")
 		r.sync(t)
 		r.s.mu.Lock()
-		if !old.turn.Cut {
+		if old.turn.Cut {
 			r.s.mu.Unlock()
-			t.Fatal("preview did not cut the now-playing turn")
+			t.Fatal("preview cut the now-playing turn before the speaker verdict")
 		}
-		old.turn.MarkDrainDone()
 		r.s.mu.Unlock()
 
 		// guest_2 speaks the full sentence; the latched playback must block it.
@@ -510,7 +510,13 @@ func TestSpeakerPhase1BystanderFilteringAndSessionAnchor(t *testing.T) {
 		r.s.mu.Unlock()
 		r.final(t, "guest2", "今晚我们吃什么饭")
 		r.sync(t)
-		r.assertRejectedState(t, nil, histories)
+		r.assertRejectedState(t, old, histories)
+		r.s.mu.Lock()
+		cut := old.turn.Cut
+		r.s.mu.Unlock()
+		if cut {
+			t.Fatal("crossing guest_2 cut the playing turn")
+		}
 		if got := r.primary.Load(); got != before {
 			t.Fatalf("crossing guest_2 generated after playback was seen: primary=%d want=%d", got, before)
 		}
@@ -949,4 +955,206 @@ func keysOf(event map[string]any) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// While a reply turn is in flight (thinking, not yet playing), a locked anchor
+// must keep bystander previews from cancelling the pending turn and wait for
+// the speaker verdict before admitting the final transcript.
+func TestSpeakerPendingTurnBlocksBystanderPreviewAndFinal(t *testing.T) {
+	observer := &channelSpeakerObserver{jobs: make(chan speakerlive.Job, 2)}
+	r := newAdmissionRig(t, func(s *Session) {
+		s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+		s.cfg.Speaker = &speakerlive.Config{}
+		s.speaker = observer
+		s.speakerAnchor = "guest_1"
+		s.providerEnd = 64000
+	})
+	old := r.s.addTurn()
+	r.s.mu.Lock()
+	old.turn.User = "给我讲个故事"
+	r.s.mu.Unlock()
+
+	r.event(t, "input_audio_buffer.speech_started", "pending-bystander", map[string]any{"audio_start_ms": 0})
+	r.preview(t, "pending-bystander", "text", "视频带你手把手")
+	r.sync(t)
+	r.s.mu.Lock()
+	if old.turn.Cut || r.s.output != old {
+		r.s.mu.Unlock()
+		t.Fatalf("bystander preview cancelled pending turn: cut=%v", old.turn.Cut)
+	}
+	r.s.mu.Unlock()
+
+	r.event(t, "input_audio_buffer.speech_stopped", "pending-bystander", map[string]any{"audio_end_ms": 1600})
+	job := <-observer.jobs
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		r.s.speakerResult(speakerlive.Result{ID: job.ID, Start: job.Start, End: job.End, State: "temporary", Label: "guest_2", Reason: "candidate", AudioMS: 1600})
+	}()
+	before := r.primary.Load()
+	r.final(t, "pending-bystander", "视频带你手把手来看")
+	r.sync(t)
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if old.turn.Cut || r.s.output != old || r.primary.Load() != before {
+		t.Fatalf("bystander cancelled or replaced pending turn: cut=%v primary=%d", old.turn.Cut, r.primary.Load())
+	}
+}
+
+// Once an anchor is locked, playback-overlapping captures between 0.8 s and
+// 1.5 s must be sent to the speaker observer, sub-0.8 s non-stop fragments
+// must not cut playback, and explicit stop requests must still interrupt.
+func TestSpeakerAnchoredPlaybackObserves08sClipAndBlocksShortNoise(t *testing.T) {
+	t.Run("1200ms_bystander_is_observed_and_rejected", func(t *testing.T) {
+		observer := &speakerCaptureObserver{accept: true}
+		r := newAdmissionRig(t, func(s *Session) {
+			s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+			s.cfg.Speaker = &speakerlive.Config{}
+			s.speaker = observer
+			s.speakerAnchor = "guest_1"
+			s.providerEnd = 64000
+		})
+		old := echoOutput(t, r, "西湖边上有一座雷峰塔，风景特别好。", 15)
+		if err := r.s.receiveReceipt(echoReceipt(old, 12960)); err != nil {
+			t.Fatal(err)
+		}
+		r.event(t, "input_audio_buffer.speech_started", "mid-bystander", map[string]any{"audio_start_ms": 2000})
+		r.event(t, "input_audio_buffer.speech_stopped", "mid-bystander", map[string]any{"audio_end_ms": 3200})
+		r.sync(t)
+		if len(observer.jobs) != 1 {
+			t.Fatalf("1.2s anchored playback clip offered %d jobs, want 1", len(observer.jobs))
+		}
+		r.s.speakerResult(speakerlive.Result{ID: observer.jobs[0].ID, Start: observer.jobs[0].Start, End: observer.jobs[0].End, State: "temporary", Label: "guest_2", Reason: "candidate", AudioMS: 1200})
+		before := r.primary.Load()
+		r.preview(t, "mid-bystander", "text", "回复消息了")
+		r.final(t, "mid-bystander", "回复消息了。")
+		r.sync(t)
+		r.s.mu.Lock()
+		defer r.s.mu.Unlock()
+		if old.turn.Cut || r.s.output != old || r.primary.Load() != before {
+			t.Fatalf("1.2s bystander cut or generated: cut=%v primary=%d", old.turn.Cut, r.primary.Load())
+		}
+	})
+
+	t.Run("1200ms_primary_is_observed_and_interrupts", func(t *testing.T) {
+		observer := &speakerCaptureObserver{accept: true}
+		r := newAdmissionRig(t, func(s *Session) {
+			s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+			s.cfg.Speaker = &speakerlive.Config{}
+			s.speaker = observer
+			s.speakerAnchor = "guest_1"
+			s.providerEnd = 64000
+		})
+		old := echoOutput(t, r, "西湖边上有一座雷峰塔，风景特别好。", 15)
+		if err := r.s.receiveReceipt(echoReceipt(old, 12960)); err != nil {
+			t.Fatal(err)
+		}
+		r.event(t, "input_audio_buffer.speech_started", "mid-primary", map[string]any{"audio_start_ms": 2000})
+		r.event(t, "input_audio_buffer.speech_stopped", "mid-primary", map[string]any{"audio_end_ms": 3200})
+		r.sync(t)
+		if len(observer.jobs) != 1 {
+			t.Fatalf("1.2s primary clip offered %d jobs, want 1", len(observer.jobs))
+		}
+		r.s.speakerResult(speakerlive.Result{ID: observer.jobs[0].ID, Start: observer.jobs[0].Start, End: observer.jobs[0].End, State: "temporary", Label: "guest_1", Reason: "candidate", AudioMS: 1200})
+		r.final(t, "mid-primary", "换个故事吧")
+		r.sync(t)
+		r.s.mu.Lock()
+		cut := old.turn.Cut
+		old.turn.MarkDrainDone()
+		r.s.mu.Unlock()
+		if !cut {
+			t.Fatal("1.2s primary speaker clip did not interrupt")
+		}
+		_ = r.expectGenerated(t)
+	})
+
+	t.Run("sub_800ms_non_stop_snippet_does_not_cut_playback", func(t *testing.T) {
+		observer := &speakerCaptureObserver{accept: true}
+		r := newAdmissionRig(t, func(s *Session) {
+			s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+			s.cfg.Speaker = &speakerlive.Config{}
+			s.speaker = observer
+			s.speakerAnchor = "guest_1"
+			s.providerEnd = 64000
+		})
+		old := echoOutput(t, r, "从前有只小狐狸，总爱在月光下追影子。", 15)
+		if err := r.s.receiveReceipt(echoReceipt(old, 12960)); err != nil {
+			t.Fatal(err)
+		}
+		before := r.primary.Load()
+		r.event(t, "input_audio_buffer.speech_started", "tiny-noise", map[string]any{"audio_start_ms": 2000})
+		r.event(t, "input_audio_buffer.speech_stopped", "tiny-noise", map[string]any{"audio_end_ms": 2680})
+		r.preview(t, "tiny-noise", "text", "啊，我再。")
+		r.final(t, "tiny-noise", "啊，我再。")
+		r.sync(t)
+		r.s.mu.Lock()
+		defer r.s.mu.Unlock()
+		if len(observer.jobs) != 0 {
+			t.Fatalf("0.68s snippet offered %d jobs, want 0", len(observer.jobs))
+		}
+		if old.turn.Cut || r.s.output != old || r.primary.Load() != before {
+			t.Fatalf("0.68s non-stop snippet cut or generated: cut=%v primary=%d", old.turn.Cut, r.primary.Load())
+		}
+	})
+
+	t.Run("sub_800ms_explicit_stop_request_still_interrupts", func(t *testing.T) {
+		observer := &speakerCaptureObserver{accept: true}
+		r := newAdmissionRig(t, func(s *Session) {
+			s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+			s.cfg.Speaker = &speakerlive.Config{}
+			s.speaker = observer
+			s.speakerAnchor = "guest_1"
+			s.providerEnd = 64000
+		})
+		old := echoOutput(t, r, "从前有只小狐狸，总爱在月光下追影子。", 15)
+		if err := r.s.receiveReceipt(echoReceipt(old, 12960)); err != nil {
+			t.Fatal(err)
+		}
+		r.event(t, "input_audio_buffer.speech_started", "short-stop", map[string]any{"audio_start_ms": 2000})
+		r.event(t, "input_audio_buffer.speech_stopped", "short-stop", map[string]any{"audio_end_ms": 2450})
+		r.final(t, "short-stop", "换一个")
+		r.sync(t)
+		r.s.mu.Lock()
+		cut := old.turn.Cut
+		old.turn.MarkDrainDone()
+		r.s.mu.Unlock()
+		if !cut {
+			t.Fatal("explicit stop_request under 0.8s failed to interrupt")
+		}
+		_ = r.expectGenerated(t)
+	})
+
+	t.Run("sub_800ms_stop_request_after_playbackSeen_still_interrupts", func(t *testing.T) {
+		observer := &speakerCaptureObserver{accept: true}
+		r := newAdmissionRig(t, func(s *Session) {
+			s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+			s.cfg.Speaker = &speakerlive.Config{}
+			s.speaker = observer
+			s.speakerAnchor = "guest_1"
+			s.providerEnd = 64000
+		})
+		old := r.s.addTurn()
+		r.s.mu.Lock()
+		old.turn.Generated = "从前有只小狐狸，总爱在月光下追影子。"
+		old.turn.Begun = true
+		_ = r.s.sendLocked(map[string]any{"type": "begin", "id": old.turn.ID})
+		r.s.mu.Unlock()
+		r.event(t, "input_audio_buffer.speech_started", "seen-stop", map[string]any{"audio_start_ms": 2000})
+		r.sync(t)
+		for range 15 {
+			if ok, err := r.s.binary(old, make([]byte, 2880)); err != nil || !ok {
+				t.Fatalf("release opening audio: %v", err)
+			}
+		}
+		r.event(t, "input_audio_buffer.speech_stopped", "seen-stop", map[string]any{"audio_end_ms": 2450})
+		r.final(t, "seen-stop", "停")
+		r.sync(t)
+		r.s.mu.Lock()
+		cut := old.turn.Cut
+		old.turn.MarkDrainDone()
+		r.s.mu.Unlock()
+		if !cut {
+			t.Fatal("explicit stop_request with playbackSeen failed to interrupt")
+		}
+		_ = r.expectGenerated(t)
+	})
 }

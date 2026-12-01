@@ -43,24 +43,25 @@ func hasLowEnergySignal(pcm []byte) bool {
 // Session.mu held. Evaluates whether the current input should be rejected as
 // far-field low-energy background noise or as a different speaker once the
 // session's primary speaker anchor has been established.
-func (s *Session) bystanderRejectionLocked(p *pendingInput, pcm []byte) string {
+func (s *Session) bystanderRejectionLocked(p *pendingInput, pcm []byte, stopRequest bool) string {
 	if s.cfg.Speaker == nil || p == nil {
 		return ""
 	}
 	if p.speakerReason == "low_energy" || hasLowEnergySignal(pcm) {
 		return "bystander_low_energy"
 	}
-	// A different speaker is rejected only when robot playback overlaps their
-	// capture, as an interval rather than a point in time. playbackInputLocked
-	// latches p.playbackSeen whenever it sees playback running during the
-	// capture, so this reads two recorded facts: the capture opened while speech
-	// was playing (p.overlapped), or playback was seen at some point during the
-	// capture (p.playbackSeen). A capture that opened during playback stays
-	// rejected even after playback ends. A pending turn that never actually
-	// played is not covered: cancelling it and answering the bystander is the
-	// accepted trade-off.
-	if (p.overlapped || p.playbackSeen) && !s.speakerFailed && s.speakerAnchor != "" && p.speakerState == "temporary" && p.speakerLabel != "" && p.speakerLabel != s.speakerAnchor {
-		return "bystander_speaker_mismatch"
+	// Once an anchor is locked, a different speaker is rejected whenever their
+	// capture contests an active reply or playback (overlapped, playbackSeen, or
+	// activeOutputAtStart). During actual playback, sub-0.8s non-stop fragments
+	// that cannot be verified by the helper are also held back so short video
+	// snippets cannot cut an ongoing story; idle turns remain open.
+	if !s.speakerFailed && s.speakerAnchor != "" {
+		if p.outputOverlap() && p.speakerState == "temporary" && p.speakerLabel != "" && p.speakerLabel != s.speakerAnchor {
+			return "bystander_speaker_mismatch"
+		}
+		if !stopRequest && p.playbackOverlap() && p.speakerState == "uncertain" && p.speakerReason == "too_short" {
+			return "bystander_short_overlap"
+		}
 	}
 	return ""
 }
@@ -179,9 +180,10 @@ func (s *Session) observeSpeaker(id, start, end int64, pcm []byte, complete bool
 	s.observeSpeakerFor(id, start, end, pcm, complete, false)
 }
 
-// observeSpeakerFor keeps the anchor-candidate allowance explicit: only the
-// session's own capture path can relax the minimum clip for a first anchor.
-func (s *Session) observeSpeakerFor(id, start, end int64, pcm []byte, complete bool, anchorCandidate bool) {
+// observeSpeakerFor keeps the 0.8 s clip allowance explicit: only a first-turn
+// anchor candidate or an anchored capture contesting active output may use the
+// shorter gate supported by the realtime helper.
+func (s *Session) observeSpeakerFor(id, start, end int64, pcm []byte, complete bool, allowShort bool) {
 	if s.cfg.Speaker == nil || s.ctx.Err() != nil {
 		return
 	}
@@ -210,9 +212,7 @@ func (s *Session) observeSpeakerFor(id, start, end int64, pcm []byte, complete b
 		return
 	}
 	minSamples := int64(24000) // 1.5 s: enough audio to call a speaker reliably
-	if anchorCandidate {
-		// 0.8 s is enough to identify the first speaker. This path only ever
-		// locks an anchor from a non-overlapping turn; it never rejects.
+	if allowShort {
 		minSamples = 12800
 	}
 	if end-start < minSamples {
