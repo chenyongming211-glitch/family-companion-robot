@@ -1,4 +1,0 @@
-dependencies:
-  idf: ">=6.1"
-  espressif/esp-sr: "==2.4.7"
-  espressif/esp_audio_codec: "==2.5.0"

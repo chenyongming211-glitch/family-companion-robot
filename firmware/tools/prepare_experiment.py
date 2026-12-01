@@ -73,14 +73,6 @@ def prepare_experiment(archive: Path, destination: Path, lock: dict,
         'dependencies_sha256': dependency_digest,
     }
     overrides = {}
-    if target == 'esp32c3' and 'esp_sr_version_esp32c3' in lock:
-        previous_version = lock.get('esp_sr_version')
-        target_version = lock['esp_sr_version_esp32c3']
-        for version in (previous_version, target_version):
-            if not isinstance(version, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
-                raise ValueError('invalid exact ESP-SR version')
-        if target_version != previous_version:
-            overrides['espressif/esp-sr'] = target_version
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.prepare-experiment-', dir=destination.parent) as temporary:
         tree = Path(temporary) / 'source'
@@ -145,7 +137,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--archive', type=Path)
     parser.add_argument('--destination', type=Path, default=FIRMWARE / '.cache/experiment')
-    parser.add_argument('--target', choices=('esp32s3', 'esp32c3'), default='esp32s3')
+    parser.add_argument('--target', choices=('esp32s3',), default='esp32s3')
     args = parser.parse_args()
     try:
         refuse_existing(args.destination)
@@ -155,8 +147,7 @@ def main() -> int:
             download_archive(lock['archive_url'], archive, lock['archive_sha256'])
         prepared = prepare_experiment(
             archive, args.destination, lock, FIRMWARE / 'patches',
-            FIRMWARE / 'overlays', FIRMWARE / (
-                'dependencies.esp32c3.lock' if args.target == 'esp32c3' else 'dependencies.lock'),
+            FIRMWARE / 'overlays', FIRMWARE / 'dependencies.lock',
             target=args.target)
     except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError,
             subprocess.SubprocessError):
