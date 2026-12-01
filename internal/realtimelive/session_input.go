@@ -29,10 +29,13 @@ type pendingInput struct {
 	overlapSamples                        int64  // First confirmed playhead observed during this capture.
 	weakPreview                           string // At most eight normalized runes until corroborated.
 	matchedEchoPreview                    bool   // An earlier preview matched this capture's playing output.
+	stopRequested                         bool   // An explicit stop_request preview already interrupted playback.
 	lastHeldReason                        string
 	speakerState                          string
 	speakerLabel                          string
 	speakerReason                         string
+	speakerRMS                            float64
+	speakerRMSValid                       bool
 	speakerDone                           chan struct{} // Closed with the first verdict for this input.
 	carryFrom                             *pendingInput
 	carryText                             string
@@ -264,7 +267,7 @@ func (s *Session) stopInput(event map[string]any) error {
 	// clips are never used to reject anyone, so this cannot misfire as a
 	// bystander rule.
 	anchorCandidate := !p.overlapped && !p.playbackSeen && !s.speakerFailed && s.speakerAnchor == ""
-	allowShort := anchorCandidate || (!s.speakerFailed && s.speakerAnchor != "" && p.outputOverlap())
+	allowShort := anchorCandidate || (!s.speakerFailed && s.speakerAnchor != "")
 	s.mu.Unlock()
 	s.observeSpeakerFor(p.id, p.start, end, pcm, complete, allowShort)
 	if !accepted {
@@ -351,6 +354,9 @@ func (s *Session) previewInput(event map[string]any) error {
 		}
 		return nil
 	}
+	if decision.reason == "stop_request" {
+		p.stopRequested = true
+	}
 	p.hadPreview = true
 	s.mu.Unlock()
 	if err := s.interruptInput(nil, "provider_asr_preview", p); err != nil {
@@ -414,6 +420,7 @@ func (s *Session) finishInput(event map[string]any) error {
 	}
 	now := time.Now()
 	decision := s.playbackInputLocked(p, text, text, true, now)
+	stopRequest := decision.reason == "stop_request" || p.stopRequested
 	verdict := ""
 	if decision.allow {
 		// The preview was held for a verdict that has not landed yet. Wait a
@@ -422,7 +429,7 @@ func (s *Session) finishInput(event map[string]any) error {
 		// Before the first anchor exists, a non-overlapping turn waits too: its
 		// own verdict is what locks the session's speaker, and a lost race here
 		// leaves the whole session unfiltered.
-		if s.cfg.Speaker != nil && !s.speakerFailed && p.speakerState == "" && p.speakerDone != nil &&
+		if s.cfg.Speaker != nil && !s.speakerFailed && !p.stopRequested && p.speakerState == "" && p.speakerDone != nil &&
 			(p.outputOverlap() || s.speakerAnchor == "") {
 			done := p.speakerDone
 			s.mu.Unlock()
@@ -446,7 +453,7 @@ func (s *Session) finishInput(event map[string]any) error {
 			}
 			now = time.Now()
 		}
-		if reason := s.bystanderRejectionLocked(p, p.pcm, decision.reason == "stop_request"); reason != "" {
+		if reason := s.bystanderRejectionLocked(p, p.pcm, stopRequest); reason != "" {
 			decision = inputDecision{reason: reason}
 		}
 	}

@@ -22,9 +22,9 @@ type speakerObserver interface {
 // audio whose RMS energy falls below minSpeakerRMS (far-field TV or background
 // bystander chatter). All-zero synthetic test buffers return false so geometry
 // tests that pass make([]byte, N) remain unaffected.
-func hasLowEnergySignal(pcm []byte) bool {
+func signalRMS(pcm []byte) (float64, bool) {
 	if len(pcm) < 2 {
-		return false
+		return 0, false
 	}
 	var sum float64
 	nonZero := false
@@ -37,7 +37,12 @@ func hasLowEnergySignal(pcm []byte) bool {
 		f := float64(v) / 32768
 		sum += f * f
 	}
-	return nonZero && math.Sqrt(sum/float64(samples)) < minSpeakerRMS
+	return math.Sqrt(sum / float64(samples)), nonZero
+}
+
+func hasLowEnergySignal(pcm []byte) bool {
+	rms, nonZero := signalRMS(pcm)
+	return nonZero && rms < minSpeakerRMS
 }
 
 // Session.mu held. Evaluates whether the current input should be rejected as
@@ -56,7 +61,7 @@ func (s *Session) bystanderRejectionLocked(p *pendingInput, pcm []byte, stopRequ
 	// that cannot be verified by the helper are also held back so short video
 	// snippets cannot cut an ongoing story; idle turns remain open.
 	if !s.speakerFailed && s.speakerAnchor != "" {
-		if p.outputOverlap() && p.speakerState == "temporary" && p.speakerLabel != "" && p.speakerLabel != s.speakerAnchor {
+		if !p.stopRequested && p.outputOverlap() && p.speakerState == "temporary" && p.speakerLabel != "" && p.speakerLabel != s.speakerAnchor {
 			return "bystander_speaker_mismatch"
 		}
 		if !stopRequest && p.playbackOverlap() && p.speakerState == "uncertain" && p.speakerReason == "too_short" {
@@ -100,6 +105,8 @@ func (s *Session) speakerResult(r speakerlive.Result) {
 		return
 	}
 	var logReason, anchorLocked string
+	var rms float64
+	var hasRMS bool
 	s.mu.Lock()
 	if s.ctx.Err() != nil {
 		s.mu.Unlock()
@@ -154,6 +161,10 @@ func (s *Session) speakerResult(r speakerlive.Result) {
 		close(s.lastInput.speakerDone)
 		s.lastInput.speakerDone = nil
 	}
+	if p := s.inputByIDLocked(r.ID); p != nil && p.speakerRMSValid {
+		rms = p.speakerRMS
+		hasRMS = true
+	}
 	// A slow/closed observer cannot cancel the normal speech/model pipeline.
 	if s.cfg.MemoryOnly {
 		_ = s.sendLocked(speakerEvent(r))
@@ -170,10 +181,35 @@ func (s *Session) speakerResult(r speakerlive.Result) {
 		_ = s.record("speaker_anchor_locked", map[string]any{"id": r.ID, "label": anchorLocked, "audio_ms": r.AudioMS})
 	}
 	if !s.cfg.MemoryOnly {
-		_ = s.record("speaker_observation", map[string]any{
+		fields := map[string]any{
 			"id": r.ID, "state": r.State, "label": r.Label, "reason": r.Reason, "elapsed_ms": r.ElapsedMS, "score": r.Score,
-		})
+		}
+		if hasRMS {
+			fields["rms"] = rms
+		}
+		if r.AnchorScore != nil {
+			fields["anchor_score"] = *r.AnchorScore
+		}
+		if r.FusedScore != nil {
+			fields["fused_score"] = *r.FusedScore
+		}
+		if r.RefScore != nil {
+			fields["ref_score"] = *r.RefScore
+		}
+		_ = s.record("speaker_observation", fields)
 	}
+}
+
+func (s *Session) inputByIDLocked(id int64) *pendingInput {
+	if s.lastInput != nil && s.lastInput.id == id {
+		return s.lastInput
+	}
+	for _, p := range s.items {
+		if p != nil && p.id == id {
+			return p
+		}
+	}
+	return nil
 }
 
 func (s *Session) observeSpeaker(id, start, end int64, pcm []byte, complete bool) {
@@ -187,12 +223,18 @@ func (s *Session) observeSpeakerFor(id, start, end int64, pcm []byte, complete b
 	if s.cfg.Speaker == nil || s.ctx.Err() != nil {
 		return
 	}
+	rms, _ := signalRMS(pcm)
+	roundedRMS := math.Round(rms*10000) / 10000
 	s.mu.Lock()
 	observer, failed := s.speaker, s.speakerFailed
 	// Arm the release signal before offering so a fast callback cannot close
 	// nothing, and keep it only for the input this observation belongs to.
 	if p := s.lastInput; p != nil && p.id == id && p.speakerState == "" && p.speakerDone == nil {
 		p.speakerDone = make(chan struct{})
+	}
+	if p := s.inputByIDLocked(id); p != nil && len(pcm) >= 2 {
+		p.speakerRMS = roundedRMS
+		p.speakerRMSValid = true
 	}
 	s.mu.Unlock()
 	if failed {

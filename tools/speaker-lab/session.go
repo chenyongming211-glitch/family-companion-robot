@@ -4,17 +4,24 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
+	"path/filepath"
 	"time"
 
 	"familyrobot/internal/speaker"
 )
 
 const sessionMaxSamples = 64000
+const (
+	maxRefPCMBytes = 30 * sampleRate * 2
+	maxRefWAVBytes = maxRefPCMBytes + 65536
+	refChunkBytes  = 6 * sampleRate * 2
+)
 
 // sessionEvent deliberately excludes audio, features, paths and identity fields.
 type sessionEvent struct {
@@ -28,11 +35,22 @@ type sessionEvent struct {
 
 type sessionOptions struct {
 	realtime bool
+	refWAV   string
 	validate func(string, string) error
 	extract  func(context.Context, requestHeader, []byte) ([]float32, error)
 	lifetime time.Duration // 0 follows the parent context; positive bounds the session.
 	maxClips int           // 0 processes clips until the session ends.
 	start    func(context.Context, string, string) (*workerProcess, error)
+}
+
+type diagnosticScores struct {
+	best    float64
+	anc     float64
+	hasAnc  bool
+	fuse    float64
+	hasFuse bool
+	ref     float64
+	hasRef  bool
 }
 
 // sessionExtractor owns one worker for the whole session. Reusing it avoids
@@ -45,6 +63,7 @@ type sessionExtractor struct {
 	start      func(context.Context, string, string) (*workerProcess, error)
 	w          *workerProcess
 	failures   int
+	seq        uint64
 }
 
 const maxConsecutiveWorkerFailures = 3
@@ -75,7 +94,10 @@ func (e *sessionExtractor) extract(ctx context.Context, h requestHeader, pcm []b
 		}
 		return nil, err
 	}
-	v, _, err := e.w.request(ctx, h, pcm)
+	e.seq++
+	workerHeader := h
+	workerHeader.ID = e.seq
+	v, _, err := e.w.request(ctx, workerHeader, pcm)
 	if err == nil {
 		e.failures = 0
 		return v, nil
@@ -139,7 +161,13 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 	if opt.realtime {
 		scope, evidence, maxClipSamples = "realtime-test", "turn_taking_test", 8*sampleRate
 	}
-	encode := func(event string, id uint64, label string, duration int64, reason string, score float64) error {
+	roundScore := func(score float64) float64 {
+		if math.IsNaN(score) || math.IsInf(score, 0) {
+			return 0
+		}
+		return math.Round(score*1000) / 1000
+	}
+	encode := func(event string, id uint64, label string, duration int64, reason string, scores diagnosticScores) error {
 		fields := map[string]any{"event": event, "evidence": evidence}
 		if event == "observation" {
 			fields["id"] = id
@@ -150,10 +178,16 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 				// The best cosine against existing templates, rounded so the
 				// frame stays bounded. It is diagnostic only: no vector, no
 				// audio, no identity crosses this boundary.
-				if math.IsNaN(score) || math.IsInf(score, 0) {
-					score = 0
+				fields["score"] = roundScore(scores.best)
+				if scores.hasAnc {
+					fields["anc_score"] = roundScore(scores.anc)
 				}
-				fields["score"] = math.Round(score*1000) / 1000
+				if scores.hasFuse {
+					fields["fuse_score"] = roundScore(scores.fuse)
+				}
+				if scores.hasRef {
+					fields["ref_score"] = roundScore(scores.ref)
+				}
 			}
 		}
 		return json.NewEncoder(out).Encode(fields)
@@ -179,15 +213,30 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 			return errWorker
 		}
 	}
-	if err := encode("ready", 0, "", 0, "", 0); err != nil {
+	var refTemplate []float64
+	if opt.refWAV != "" {
+		if !opt.realtime {
+			return errProtocol
+		}
+		var err error
+		refTemplate, err = loadRefTemplate(ctx, opt.refWAV, sha, opt.extract)
+		if err != nil {
+			return err
+		}
+		defer clear(refTemplate)
+	}
+	if err := encode("ready", 0, "", 0, "", diagnosticScores{}); err != nil {
 		return err
 	}
 	var tracker *speaker.Tracker
+	var seedSum []float64
+	var seedCount int
 	defer func() {
+		clear(seedSum)
 		if tracker != nil {
 			tracker.Close()
 		}
-		_ = encode("closed", 0, "", 0, "", 0)
+		_ = encode("closed", 0, "", 0, "", diagnosticScores{})
 	}()
 	reader := bufio.NewReaderSize(input, maxHeaderBytes+4)
 	var first requestHeader
@@ -216,7 +265,7 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 			first = h
 		}
 		lastID, end = h.ID, h.End
-		label, reason, score := "uncertain", "match_uncertain", float64(0)
+		label, reason, scores := "uncertain", "match_uncertain", diagnosticScores{}
 		qualitySamples := minQualitySamples
 		if opt.realtime {
 			qualitySamples = anchorCandidateSamples
@@ -251,11 +300,40 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 					}
 				}
 				result, err := tracker.Observe(speaker.Observation{Scope: scope, StartSample: int64(h.Start), EndSample: int64(h.End), Embedding: v, SingleSpeaker: true, Complete: true})
+				vec, vecOK := normalizeFloat32(v)
 				clear(v)
 				if err != nil {
+					clear(vec)
 					return errProtocol
 				}
-				score = result.BestScore
+				scores.best = result.BestScore
+				if result.HasAnchorScore {
+					scores.anc = result.AnchorScore
+					scores.hasAnc = true
+				}
+				if opt.realtime && vecOK {
+					if seedCount > 0 && len(seedSum) == len(vec) {
+						if fused, ok := normalizeFloat64(seedSum); ok {
+							scores.fuse = cosineFloat64(vec, fused)
+							scores.hasFuse = true
+							clear(fused)
+						}
+					}
+					if len(refTemplate) == len(vec) {
+						scores.ref = cosineFloat64(vec, refTemplate)
+						scores.hasRef = true
+					}
+					if seedCount == 0 {
+						seedSum = append([]float64(nil), vec...)
+						seedCount = 1
+					} else if seedCount < 3 && h.End-h.Start >= minQualitySamples && len(seedSum) == len(vec) {
+						for i := range vec {
+							seedSum[i] += vec[i]
+						}
+						seedCount++
+					}
+				}
+				clear(vec)
 				if result.State == speaker.StateTemporary {
 					label = result.Label
 					reason = "candidate"
@@ -276,9 +354,154 @@ func runSession(parent context.Context, input io.ReadCloser, out io.Writer, mode
 		if ctx.Err() != nil {
 			return errWorker
 		}
-		if err := encode("observation", h.ID, label, int64((h.End-h.Start)*1000/sampleRate), reason, score); err != nil {
+		if err := encode("observation", h.ID, label, int64((h.End-h.Start)*1000/sampleRate), reason, scores); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func loadRefTemplate(ctx context.Context, path, sha string, extract func(context.Context, requestHeader, []byte) ([]float32, error)) ([]float64, error) {
+	if !filepath.IsAbs(path) || !noSymlinks(path) {
+		return nil, errProtocol
+	}
+	raw, err := boundedFile(path, maxRefWAVBytes)
+	if err != nil {
+		return nil, errProtocol
+	}
+	pcm, err := readBoundedWAV(bytes.NewReader(raw), maxRefPCMBytes)
+	clear(raw)
+	if err != nil {
+		return nil, errProtocol
+	}
+	defer clear(pcm)
+	var sum []float64
+	chunks := 0
+	for offset := 0; offset < len(pcm); offset += refChunkBytes {
+		end := offset + refChunkBytes
+		if end > len(pcm) {
+			end = len(pcm)
+		}
+		chunk := pcm[offset:end]
+		if len(chunk)/2 < minQualitySamples {
+			break
+		}
+		if qualityReasonAt(chunk, minQualitySamples) != "qualified" {
+			continue
+		}
+		startSample := uint64(offset / 2)
+		endSample := uint64(end / 2)
+		header := requestHeader{
+			Version:    protocolVersion,
+			ID:         uint64(chunks + 1),
+			Session:    "ref_wav",
+			Scope:      "realtime-test",
+			Generation: 1,
+			Start:      startSample,
+			End:        endSample,
+			ModelSHA:   sha,
+			SampleRate: sampleRate,
+			PCMBytes:   len(chunk),
+		}
+		v, err := extract(ctx, header, chunk)
+		if err != nil {
+			clear(v)
+			clear(sum)
+			return nil, err
+		}
+		if !validVector(v, len(v)) {
+			clear(v)
+			clear(sum)
+			return nil, errProtocol
+		}
+		unit, ok := normalizeFloat32(v)
+		clear(v)
+		if !ok {
+			clear(sum)
+			return nil, errProtocol
+		}
+		if sum == nil {
+			sum = unit
+		} else {
+			if len(unit) != len(sum) {
+				clear(unit)
+				clear(sum)
+				return nil, errProtocol
+			}
+			for i := range unit {
+				sum[i] += unit[i]
+			}
+			clear(unit)
+		}
+		chunks++
+	}
+	if chunks == 0 {
+		clear(sum)
+		return nil, errProtocol
+	}
+	template, ok := normalizeFloat64(sum)
+	clear(sum)
+	if !ok {
+		return nil, errProtocol
+	}
+	return template, nil
+}
+
+func normalizeFloat32(input []float32) ([]float64, bool) {
+	if len(input) == 0 {
+		return nil, false
+	}
+	vec := make([]float64, len(input))
+	var sq float64
+	for i, val := range input {
+		f := float64(val)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			clear(vec)
+			return nil, false
+		}
+		vec[i] = f
+		sq += f * f
+	}
+	if sq == 0 || math.IsNaN(sq) || math.IsInf(sq, 0) {
+		clear(vec)
+		return nil, false
+	}
+	norm := math.Sqrt(sq)
+	for i := range vec {
+		vec[i] /= norm
+	}
+	return vec, true
+}
+
+func normalizeFloat64(input []float64) ([]float64, bool) {
+	if len(input) == 0 {
+		return nil, false
+	}
+	vec := make([]float64, len(input))
+	var sq float64
+	for i, f := range input {
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			clear(vec)
+			return nil, false
+		}
+		vec[i] = f
+		sq += f * f
+	}
+	if sq == 0 || math.IsNaN(sq) || math.IsInf(sq, 0) {
+		clear(vec)
+		return nil, false
+	}
+	norm := math.Sqrt(sq)
+	for i := range vec {
+		vec[i] /= norm
+	}
+	return vec, true
+}
+
+func cosineFloat64(a, b []float64) float64 {
+	var dot float64
+	for i := range a {
+		dot += a[i] * b[i]
+	}
+	return math.Max(-1, math.Min(1, dot))
 }

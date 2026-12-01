@@ -10,7 +10,11 @@ import (
 // readWAV permits only a bounded RIFF container with one PCM16/mono/16k fmt and
 // one data chunk. Metadata/padding are bounded by 64 KiB in addition to PCM.
 func readWAV(r io.Reader) ([]byte, error) {
-	const maxWAVBytes = maxPCMBytes + 65536
+	return readBoundedWAV(r, maxPCMBytes)
+}
+
+func readBoundedWAV(r io.Reader, maxDataBytes uint64) ([]byte, error) {
+	maxWAVBytes := int(maxDataBytes) + 65536
 	// One bounded private allocation avoids the unowned intermediate copies
 	// created when io.ReadAll grows. Clear its full backing store on every exit.
 	b := make([]byte, maxWAVBytes+1)
@@ -68,7 +72,7 @@ func readWAV(r io.Reader) ([]byte, error) {
 				return nil, errProtocol
 			}
 		case "data":
-			if !fmtSeen || dataSeen || n == 0 || n > maxPCMBytes || n%2 != 0 {
+			if !fmtSeen || dataSeen || n == 0 || n > maxDataBytes || n%2 != 0 {
 				return nil, errProtocol
 			}
 			dataSeen = true

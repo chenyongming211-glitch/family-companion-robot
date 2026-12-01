@@ -897,13 +897,16 @@ func TestProductionRecordKeepsSpeakerObservations(t *testing.T) {
 		s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
 		s.cfg.Speaker = &speakerlive.Config{}
 		s.speaker = observer
+		s.ring = realtimestate.NewAudioRing(16000 * 5)
+		_ = s.ring.Append(makeAmplitudePCM(16000*4, 1000))
 		s.providerEnd = 64000
 	})
 	r.event(t, "input_audio_buffer.speech_started", "first", map[string]any{"audio_start_ms": 0})
 	r.event(t, "input_audio_buffer.speech_stopped", "first", map[string]any{"audio_end_ms": 1200})
 	r.sync(t)
 	id := r.inputID(t)
-	r.s.speakerResult(speakerlive.Result{ID: id, Start: 0, End: 19200, State: "temporary", Label: "guest_1", Reason: "candidate", AudioMS: 1200})
+	anc, fused, ref := 0.512, 0.604, 0.678
+	r.s.speakerResult(speakerlive.Result{ID: id, Start: 0, End: 19200, State: "temporary", Label: "guest_1", Reason: "candidate", AudioMS: 1200, Score: 0.512, AnchorScore: &anc, FusedScore: &fused, RefScore: &ref})
 	r.final(t, "first", "介绍一下你自己")
 	_ = r.expectGenerated(t)
 
@@ -925,7 +928,10 @@ func TestProductionRecordKeepsSpeakerObservations(t *testing.T) {
 	if !ok {
 		t.Fatal("speaker_observation missing from the production record")
 	}
-	assertKeys(t, obs, "at", "event", "id", "state", "label", "reason", "elapsed_ms", "score")
+	assertKeys(t, obs, "at", "event", "id", "state", "label", "reason", "elapsed_ms", "score", "rms", "anchor_score", "fused_score", "ref_score")
+	if obs["rms"] != 0.0305 || obs["anchor_score"] != 0.512 || obs["fused_score"] != 0.604 || obs["ref_score"] != 0.678 {
+		t.Fatalf("unexpected diagnostic fields: %+v", obs)
+	}
 	lock, ok := found["speaker_anchor_locked"]
 	if !ok {
 		t.Fatal("speaker_anchor_locked missing from the production record")
@@ -1157,4 +1163,60 @@ func TestSpeakerAnchoredPlaybackObserves08sClipAndBlocksShortNoise(t *testing.T)
 		}
 		_ = r.expectGenerated(t)
 	})
+}
+
+// When an explicit stop_request preview has already interrupted playback, a
+// subsequent speaker_mismatch verdict on that same capture must not silently
+// drop the final transcript and leave the robot speechless (reproduces id=14).
+func TestSpeakerPreviewStopRequestNotRejectedAtFinal(t *testing.T) {
+	observer := &speakerCaptureObserver{accept: true}
+	r := newAdmissionRig(t, func(s *Session) {
+		s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+		s.cfg.Speaker = &speakerlive.Config{}
+		s.speaker = observer
+		s.speakerAnchor = "guest_1"
+		s.providerEnd = 64000
+	})
+	old := echoOutput(t, r, "从前有只小狐狸，总爱在月光下追影子。", 15)
+	if err := r.s.receiveReceipt(echoReceipt(old, 12960)); err != nil {
+		t.Fatal(err)
+	}
+	r.event(t, "input_audio_buffer.speech_started", "stop-turn", map[string]any{"audio_start_ms": 1000})
+	r.preview(t, "stop-turn", "text", "换一个")
+	r.sync(t)
+	r.s.mu.Lock()
+	cutAtPreview := old.turn.Cut
+	old.turn.MarkDrainDone()
+	r.s.mu.Unlock()
+	if !cutAtPreview {
+		t.Fatal("stop_request preview did not interrupt playback")
+	}
+	r.event(t, "input_audio_buffer.speech_stopped", "stop-turn", map[string]any{"audio_end_ms": 2340})
+	r.sync(t)
+	if len(observer.jobs) != 1 {
+		t.Fatalf("stop turn offered %d jobs, want 1", len(observer.jobs))
+	}
+	r.s.speakerResult(speakerlive.Result{ID: observer.jobs[0].ID, Start: observer.jobs[0].Start, End: observer.jobs[0].End, State: "temporary", Label: "guest_6", Reason: "candidate", AudioMS: 1340, Score: 0.535})
+	r.final(t, "stop-turn", "换一个全新的故事")
+	_ = r.expectGenerated(t)
+}
+
+// After the session anchor is locked, idle clips between 0.8 s and 1.5 s must
+// still be observed so real short user utterances are scored rather than
+// discarded as too_short.
+func TestSpeakerIdleShortClipObservedAfterAnchorLock(t *testing.T) {
+	observer := &speakerCaptureObserver{accept: true}
+	r := newAdmissionRig(t, func(s *Session) {
+		s.rec.owner = Ownership{DeviceID: memoryDeviceA, ClientType: "xiaozhi"}
+		s.cfg.Speaker = &speakerlive.Config{}
+		s.speaker = observer
+		s.speakerAnchor = "guest_1"
+		s.providerEnd = 64000
+	})
+	r.event(t, "input_audio_buffer.speech_started", "idle-short", map[string]any{"audio_start_ms": 0})
+	r.event(t, "input_audio_buffer.speech_stopped", "idle-short", map[string]any{"audio_end_ms": 1280})
+	r.sync(t)
+	if len(observer.jobs) != 1 {
+		t.Fatalf("anchored idle 1.28s clip offered %d jobs, want 1", len(observer.jobs))
+	}
 }

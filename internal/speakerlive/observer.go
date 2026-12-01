@@ -41,6 +41,7 @@ var (
 // fixed wall-clock cap. A zero MaxClips processes clips until the Session ends.
 type Config struct {
 	Binary, Model, SHA256 string
+	RefWAV                string
 	Lifetime              time.Duration
 	MaxClips              int
 }
@@ -56,6 +57,9 @@ type Job struct {
 // wall time spent transporting and observing this request.
 type Result struct {
 	Score                float64
+	AnchorScore          *float64
+	FusedScore           *float64
+	RefScore             *float64
 	ID, Start, End       int64
 	State, Label, Reason string
 	ElapsedMS            int64
@@ -77,13 +81,16 @@ func limitsFor(cfg Config) observerLimits {
 }
 
 type helperEvent struct {
-	Event      string  `json:"event"`
-	ID         int64   `json:"id"`
-	Label      string  `json:"label"`
-	DurationMS int64   `json:"duration_ms"`
-	Evidence   string  `json:"evidence"`
-	Reason     string  `json:"reason,omitempty"`
-	Score      float64 `json:"score,omitempty"`
+	Event      string   `json:"event"`
+	ID         int64    `json:"id"`
+	Label      string   `json:"label"`
+	DurationMS int64    `json:"duration_ms"`
+	Evidence   string   `json:"evidence"`
+	Reason     string   `json:"reason,omitempty"`
+	Score      float64  `json:"score,omitempty"`
+	Anchor     *float64 `json:"anc_score,omitempty"`
+	Fused      *float64 `json:"fuse_score,omitempty"`
+	Ref        *float64 `json:"ref_score,omitempty"`
 }
 type helperOutput struct {
 	event helperEvent
@@ -121,11 +128,18 @@ func newObserver(parent context.Context, session string, cfg Config, emit func(R
 	if parent == nil || parent.Err() != nil || !tokenPattern.MatchString(session) || !shaPattern.MatchString(cfg.SHA256) || !validFile(cfg.Binary, true) || !validFile(cfg.Model, false) {
 		return nil, errUnavailable
 	}
+	if cfg.RefWAV != "" && !validFile(cfg.RefWAV, false) {
+		return nil, errUnavailable
+	}
 	if limits.startup <= 0 || limits.startup > 15*time.Second || limits.request <= 0 || limits.request > requestTimeout || limits.lifetime < 0 || limits.maxClips < 0 {
 		return nil, errUnavailable
 	}
 	ctx, cancel := context.WithCancel(parent)
-	cmd := exec.Command(cfg.Binary, "session", "--model", cfg.Model, "--sha256", cfg.SHA256, "--declared-single-speaker", "--realtime-test")
+	args := []string{"session", "--model", cfg.Model, "--sha256", cfg.SHA256, "--declared-single-speaker", "--realtime-test"}
+	if cfg.RefWAV != "" {
+		args = append(args, "--ref-wav", cfg.RefWAV)
+	}
+	cmd := exec.Command(cfg.Binary, args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 	// A nil Stderr is /dev/null, with no copying goroutine or retained child text.
 	if configureProcess(cmd) != nil {
@@ -350,6 +364,9 @@ func (o *Observer) request(parent context.Context, job Job) (Result, error) {
 			return Result{}, errUnavailable
 		}
 		result := Result{ID: job.ID, Start: job.Start, End: job.End, State: e.Label, Reason: e.Reason, AudioMS: e.DurationMS, ElapsedMS: time.Since(started).Milliseconds(), Score: e.Score}
+		result.AnchorScore = e.Anchor
+		result.FusedScore = e.Fused
+		result.RefScore = e.Ref
 		if len(e.Label) == 7 && e.Label[:6] == "guest_" {
 			result.State = "temporary"
 			result.Label = e.Label
@@ -428,9 +445,9 @@ func decodeEvent(line []byte) (helperEvent, error) {
 			return event, errUnavailable
 		}
 		fields[key] = value
-		// observation carries event, evidence, id, label, duration_ms, reason and
-		// the optional diagnostic score.
-		if len(fields) > 7 {
+		// observation carries event, evidence, id, label, duration_ms, reason
+		// and up to four optional diagnostic cosine scores.
+		if len(fields) > 10 {
 			return event, errUnavailable
 		}
 	}
@@ -449,9 +466,24 @@ func decodeEvent(line []byte) (helperEvent, error) {
 	unsanctioned := ""
 	optional := 0
 	if _, present := fields["score"]; present {
-		optional = 1
+		optional++
 		if event.Score < -1 || event.Score > 1 || math.IsNaN(event.Score) || math.IsInf(event.Score, 0) {
 			return event, errUnavailable
+		}
+	}
+	for _, extra := range []struct {
+		key string
+		val *float64
+	}{
+		{"anc_score", event.Anchor},
+		{"fuse_score", event.Fused},
+		{"ref_score", event.Ref},
+	} {
+		if _, present := fields[extra.key]; present {
+			optional++
+			if extra.val == nil || *extra.val < -1 || *extra.val > 1 || math.IsNaN(*extra.val) || math.IsInf(*extra.val, 0) {
+				return event, errUnavailable
+			}
 		}
 	}
 	switch event.Event {

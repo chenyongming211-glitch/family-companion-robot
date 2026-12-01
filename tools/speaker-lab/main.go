@@ -42,12 +42,13 @@ func runCLIWithInput(ctx context.Context, args []string, input io.ReadCloser, ou
 	f.SetOutput(io.Discard)
 	model := f.String("model", "", "")
 	sha := f.String("sha256", "", "")
-	var socket, wav, manifest, audit *string
+	var socket, wav, manifest, audit, refWAV *string
 	var declared, realtime *bool
 	switch args[0] {
 	case "session":
 		declared = f.Bool("declared-single-speaker", false, "")
 		realtime = f.Bool("realtime-test", false, "")
+		refWAV = f.String("ref-wav", "", "")
 	case "worker":
 		socket = f.String("socket", "", "")
 	case "enrollment-study":
@@ -64,7 +65,7 @@ func runCLIWithInput(ctx context.Context, args []string, input io.ReadCloser, ou
 		return fail("usage")
 	}
 	if declared != nil {
-		if runSession(ctx, input, out, *model, *sha, *declared, sessionOptions{realtime: *realtime}) != nil {
+		if runSession(ctx, input, out, *model, *sha, *declared, sessionOptions{realtime: *realtime, refWAV: *refWAV}) != nil {
 			return fail("session_failed")
 		}
 		return 0

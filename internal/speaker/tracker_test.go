@@ -337,3 +337,31 @@ func TestTrackerThresholdAndMarginBoundaries(t *testing.T) {
 		}
 	})
 }
+
+func TestTrackerAnchorScoreMeasuresFirstTemplate(t *testing.T) {
+	cfg := testConfig()
+	tracker := newTestTracker(t, cfg)
+	first, err := tracker.Observe(observation(cfg, 0, 1, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.HasAnchorScore || first.AnchorScore != 0 {
+		t.Fatalf("first observation reported anchor score: %+v", first)
+	}
+	second, err := tracker.Observe(observation(cfg, 100, 0, 1, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Label != "guest_2" || !second.HasAnchorScore || math.Abs(second.AnchorScore-0) > 1e-9 {
+		t.Fatalf("second observation=%+v, want guest_2 with anchor_score=0", second)
+	}
+	// Third observation closely matches guest_2 (BestScore ~ 1.0) while still
+	// reporting its true cosine against guest_1 (0.6).
+	third, err := tracker.Observe(observation(cfg, 200, 0.6, 0.8, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !third.HasAnchorScore || math.Abs(third.AnchorScore-0.6) > 1e-6 || math.Abs(third.BestScore-0.8) > 1e-6 {
+		t.Fatalf("third observation=%+v, want anchor_score=0.6 best_score=0.8", third)
+	}
+}

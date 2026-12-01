@@ -8,8 +8,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -706,8 +708,15 @@ func TestSessionObservationReasonsAndManualCompatibility(t *testing.T) {
 						t.Fatalf("observation changed: %s", line)
 					}
 					if realtime {
-						if len(fields) != 7 || fields["evidence"] != "turn_taking_test" || fields["reason"] != tc.reasons[j] || !validScoreField(t, fields["score"]) {
+						wantFields := 7
+						if tc.vectors != nil && j > 0 {
+							wantFields = 9
+						}
+						if len(fields) != wantFields || fields["evidence"] != "turn_taking_test" || fields["reason"] != tc.reasons[j] || !validScoreField(t, fields["score"]) {
 							t.Fatalf("missing or incorrect fixed reason: %s", line)
+						}
+						if wantFields == 9 && (!validScoreField(t, fields["anc_score"]) || !validScoreField(t, fields["fuse_score"])) {
+							t.Fatalf("missing or invalid diagnostic anchor/fused scores: %s", line)
 						}
 					} else if len(fields) != 5 || fields["evidence"] != "user_declared_test" {
 						t.Fatalf("manual schema changed: %s", line)
@@ -754,5 +763,95 @@ func TestRealtimeAnchorClipBelowRejectionMinimumIsObserved(t *testing.T) {
 	events := sessionEvents(t, out.Bytes())
 	if len(events) != 3 || events[1].Label != "guest_1" || events[1].Reason != "candidate" || events[1].DurationMS != 1380 {
 		t.Fatalf("events=%+v", events)
+	}
+}
+
+func writeNonZeroWAV(t *testing.T, samples int) string {
+	t.Helper()
+	raw := wavBytes(samples)
+	pcm := sessionPCM(samples)
+	copy(raw[len(raw)-len(pcm):], pcm)
+	path := filepath.Join(t.TempDir(), "ref.wav")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRealtimeSessionDiagnosticAnchorFusedAndRefScores(t *testing.T) {
+	// 15 seconds (> 8s single-clip limit) splits into 3 chunks: 6s + 6s + 3s.
+	refPath := writeNonZeroWAV(t, 15*sampleRate)
+	var in, out bytes.Buffer
+	var start uint64
+	for i := 0; i < 3; i++ {
+		pcm := sessionPCM(32000)
+		h := sessionFrame(uint64(i+1), start, 32000)
+		h.Scope = "realtime-test"
+		start = h.End
+		if err := writeRequest(&in, h, pcm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Ref chunks all emit (1, 0), so refTemplate = (1, 0).
+	// Live clip 1 = (1, 0) -> guest_1, seed = (1, 0).
+	// Live clip 2 = (0, 1) -> guest_2, anc=0, fuse=0, ref=0; seed = norm((1,1)).
+	// Live clip 3 = (0.6, 0.8) -> best vs guest_2 = 0.8, anc vs guest_1 = 0.6,
+	// fuse vs norm((1,1)) = 1.4/sqrt(2) = 0.990, ref vs (1,0) = 0.6.
+	refCalls := 0
+	liveVectors := [][]float32{{1, 0}, {0, 1}, {0.6, 0.8}}
+	liveCalls := 0
+	opt := sessionOptions{
+		realtime: true,
+		refWAV:   refPath,
+		validate: func(string, string) error { return nil },
+		extract: func(_ context.Context, h requestHeader, _ []byte) ([]float32, error) {
+			if h.Session == "ref_wav" {
+				refCalls++
+				return []float32{1, 0}, nil
+			}
+			v := append([]float32(nil), liveVectors[liveCalls]...)
+			liveCalls++
+			return v, nil
+		},
+		lifetime: time.Second,
+	}
+	if err := runSession(context.Background(), io.NopCloser(&in), &out, "model", strings.Repeat("a", 64), true, opt); err != nil {
+		t.Fatal(err)
+	}
+	if refCalls != 3 {
+		t.Fatalf("ref chunk extract calls=%d, want 3", refCalls)
+	}
+	lines := bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n"))
+	if len(lines) != 5 {
+		t.Fatalf("lines=%d, want 5: %s", len(lines), out.String())
+	}
+	var obs1, obs2, obs3 map[string]any
+	for idx, dst := range []*map[string]any{&obs1, &obs2, &obs3} {
+		if err := json.Unmarshal(lines[idx+1], dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := obs1["anc_score"]; ok {
+		t.Fatalf("clip 1 should not emit anc_score: %v", obs1)
+	}
+	if obs1["ref_score"] != float64(1) {
+		t.Fatalf("clip 1 ref_score=%v, want 1", obs1["ref_score"])
+	}
+	if obs2["anc_score"] != float64(0) || obs2["fuse_score"] != float64(0) || obs2["ref_score"] != float64(0) {
+		t.Fatalf("clip 2 scores=%v, want anc=0 fuse=0 ref=0", obs2)
+	}
+	if obs3["score"] != float64(0.8) || obs3["anc_score"] != float64(0.6) || obs3["ref_score"] != float64(0.6) {
+		t.Fatalf("clip 3 scores=%v, want score=0.8 anc=0.6 ref=0.6", obs3)
+	}
+	if got, _ := obs3["fuse_score"].(float64); math.Abs(got-0.99) > 0.002 {
+		t.Fatalf("clip 3 fuse_score=%v, want ~0.99", got)
+	}
+
+	// Missing reference WAV must fail loudly at startup.
+	var badOut bytes.Buffer
+	badOpt := opt
+	badOpt.refWAV = filepath.Join(t.TempDir(), "missing.wav")
+	if err := runSession(context.Background(), io.NopCloser(bytes.NewReader(nil)), &badOut, "model", strings.Repeat("a", 64), true, badOpt); err == nil {
+		t.Fatal("missing refWAV unexpectedly succeeded")
 	}
 }

@@ -66,6 +66,11 @@ type Result struct {
 	// this observation. It carries no identity and exists only so a caller can
 	// diagnose threshold behaviour; zero means no template was compared.
 	BestScore float64
+	// AnchorScore is the cosine score against the first template (guest_1)
+	// before this observation mutates templates. HasAnchorScore distinguishes
+	// a real zero score from the very first observation with no anchor yet.
+	AnchorScore    float64
+	HasAnchorScore bool
 }
 
 // Tracker is owned serially by its caller; it is not safe for concurrent use.
@@ -111,7 +116,7 @@ func (t *Tracker) Observe(obs Observation) (Result, error) {
 	result := Result{State: StateUncertain, Revision: t.last.Revision + 1,
 		StartSample: obs.StartSample, EndSample: obs.EndSample}
 	if obs.EndSample-obs.StartSample >= t.config.MinSamples && obs.SingleSpeaker && obs.Complete {
-		result.State, result.Label, result.BestScore = t.classify(vector)
+		result.State, result.Label, result.BestScore, result.AnchorScore, result.HasAnchorScore = t.classify(vector)
 		if math.IsInf(result.BestScore, -1) {
 			result.BestScore = 0 // no template existed for this observation
 		}
@@ -120,8 +125,13 @@ func (t *Tracker) Observe(obs Observation) (Result, error) {
 	return result, nil
 }
 
-func (t *Tracker) classify(vector []float64) (State, string, float64) {
+func (t *Tracker) classify(vector []float64) (State, string, float64, float64, bool) {
 	best, second, bestIndex := math.Inf(-1), math.Inf(-1), -1
+	var anchorScore float64
+	hasAnchor := len(t.templates) > 0
+	if hasAnchor {
+		anchorScore = cosine(vector, t.templates[0])
+	}
 	for i, template := range t.templates {
 		score := cosine(vector, template)
 		if score > best {
@@ -132,17 +142,17 @@ func (t *Tracker) classify(vector []float64) (State, string, float64) {
 	}
 	if bestIndex >= 0 && best >= t.config.MatchThreshold &&
 		(len(t.templates) == 1 || (best > second && best-second >= t.config.Margin)) {
-		return StateTemporary, guestLabel(bestIndex), best
+		return StateTemporary, guestLabel(bestIndex), best, anchorScore, hasAnchor
 	}
 	// Equality with the new-speaker threshold is deliberately a gray zone.
 	if best < t.config.NewSpeakerThreshold {
 		if len(t.templates) == t.config.MaxSpeakers {
-			return StateUnknown, "", best
+			return StateUnknown, "", best, anchorScore, hasAnchor
 		}
 		t.templates = append(t.templates, vector)
-		return StateTemporary, guestLabel(len(t.templates) - 1), best
+		return StateTemporary, guestLabel(len(t.templates) - 1), best, anchorScore, hasAnchor
 	}
-	return StateUncertain, "", best
+	return StateUncertain, "", best, anchorScore, hasAnchor
 }
 
 // IsCurrent validates the latest result against its original immutable scope.
