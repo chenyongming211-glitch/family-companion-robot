@@ -3,6 +3,7 @@
 package realtimelive
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"image"
@@ -29,14 +30,25 @@ func TestSwiftHomeworkBridge(t *testing.T) {
 	}
 	c := newHomeworkClient(t)
 	var calls atomic.Int32
-	c.app.homework.analyze = func(ctx context.Context, _ *homework.Store, _ homework.Scope, ref homework.Ref) (homework.Analysis, error) {
+	c.app.homework.analyze = func(ctx context.Context, store *homework.Store, scope homework.Scope, ref homework.Ref) (homework.Analysis, error) {
 		if ref.Version > 2 {
 			<-ctx.Done()
 			return homework.Analysis{}, ctx.Err()
 		}
 		calls.Add(1)
+		// Base the test verdict on the submitted pixels. A new revision
+		// number alone must not make a replay of the first image pass.
+		data, err := store.Photo(scope, ref)
+		if err != nil {
+			return homework.Analysis{}, err
+		}
+		img, err := jpeg.Decode(bytes.NewReader(data))
+		if err != nil {
+			return homework.Analysis{}, err
+		}
+		red, _, _, _ := img.At(0, 0).RGBA()
 		verdict := homework.VerdictIncorrect
-		if ref.Version == 2 {
+		if red > 0x7fff {
 			verdict = homework.VerdictCorrect
 		}
 		return homework.Analysis{Problem: "test", Answer: "test", KeyFacts: "test", Reason: "test", Verdict: verdict, Hint: "想一想"}, nil
