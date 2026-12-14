@@ -116,9 +116,14 @@ export function familyPage(kind: Kind): any {
       }
       this.unsubscribe = this.api.onChange(() => {
         this.clearPrivate();
+        if (kind === "home") {
+          this.allDevices = [];
+          this.selectedFamily = undefined;
+        }
         this.setData({
           loggedIn: false,
           families: [],
+          familyNames: [],
           devices: [],
           familyIndex: -1,
         });
@@ -197,6 +202,7 @@ export function familyPage(kind: Kind): any {
     },
     async refresh(this: any) {
       if (this.data.loading) return;
+      if (kind === "home" && !this.api.authenticated) return;
       this.clearPrivate();
       const epoch = this.epoch;
       this.setData({ loading: true, error: "", notice: "" });

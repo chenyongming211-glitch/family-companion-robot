@@ -140,18 +140,86 @@ test("pagination sends explicit device and offsets, serializes duplicate load", 
   await more;
   assert.equal(p.data.items.length, 1);
 });
+test("home opens without a private request or an expiry warning, including on return from tablet check", async () => {
+  const calls: string[] = [];
+  const p = native("home", (o) => {
+    calls.push(o.url);
+    o.success({ statusCode: 401, data: {} });
+  });
+  for (let visit = 0; visit < 2; visit++) {
+    await p.onShow();
+    assert.equal(p.data.error, "");
+    assert.equal(p.data.loggedIn, false);
+    assert.equal(p.data.loading, false);
+    assert.deepEqual(calls, []);
+    p.onHide();
+  }
+  p.onUnload();
+});
+
+const loginResponse = { statusCode: 200, data: { ok: true }, cookies: ["management_family=synthetic"] };
 test("ordinary read-only family is available on home without canAddDevices", async () => {
-  const p = native("home", (o) =>
+  const calls: any[] = [];
+  const p = native("home", (o) => {
+    if (o.url.endsWith("/login")) return o.success(loginResponse);
+    calls.push(o);
     o.success({
       statusCode: 200,
       data: o.url.endsWith("/families")
         ? [{ id: "home", name: "家庭", canAddDevices: false }]
         : [{ id: device, familyId: "home", name: "机器人" }],
-    }),
-  );
+    });
+  });
+  await p.api.login("synthetic", "synthetic");
   await p.onShow();
+  assert.deepEqual(calls.map((o) => o.url.split("/").pop()), ["families", "devices"]);
+  assert.ok(calls.every((o) => o.header.Cookie === "management_family=synthetic"));
   assert.equal(p.data.loggedIn, true);
   assert.equal(p.data.devices.length, 1);
+  p.onUnload();
+});
+
+test("real 401 on an authenticated home clears cached family and device data and keeps the warning", async () => {
+  let expired = false;
+  const p = native("home", (o) => {
+    if (o.url.endsWith("/login")) return o.success(loginResponse);
+    if (expired) return o.success({ statusCode: 401, data: {} });
+    o.success({
+      statusCode: 200,
+      data: o.url.endsWith("/families")
+        ? [{ id: "home", name: "家庭" }]
+        : [{ id: device, familyId: "home", name: "机器人" }],
+    });
+  });
+  await p.onShow();
+  p.setData({ username: "synthetic", password: "synthetic" });
+  await p.login();
+  p.chooseFamily({ detail: { value: 0 } });
+  assert.equal(p.data.devices.length, 1);
+  assert.equal(p.data.familyNames.length, 1);
+  p.onHide();
+  expired = true;
+  await p.onShow();
+  assert.equal(p.api.authenticated, false);
+  assert.equal(p.data.loggedIn, false);
+  assert.match(p.data.error, /登录已过期/);
+  assert.deepEqual(p.data.devices, []);
+  assert.deepEqual(p.data.families, []);
+  assert.deepEqual(p.data.familyNames, []);
+  assert.deepEqual(p.allDevices, []);
+  assert.equal(p.selectedFamily, undefined);
+  p.onUnload();
+});
+
+test("home shows authenticated service errors without reporting an expired login", async () => {
+  const p = native("home", (o) =>
+    o.success(o.url.endsWith("/login") ? loginResponse : { statusCode: 503, data: {} }),
+  );
+  await p.api.login("synthetic", "synthetic");
+  await p.onShow();
+  assert.equal(p.api.authenticated, true);
+  assert.match(p.data.error, /服务暂不可用/);
+  p.onUnload();
 });
 test("401 in any page erases body in every shared native page", async () => {
   const app: any = {};
