@@ -56,7 +56,7 @@ const familyTablets = "/api/family/tablets"
 
 func tabletPath(path string) bool {
 	return path == familyTablets || strings.HasPrefix(path, familyTablets+"/") ||
-		path == "/api/tablet/ticket" || path == "/api/tablet/live"
+		path == "/api/tablet/ticket" || path == "/api/tablet/live" || path == tabletStudyPath || path == tabletStudyPath+"/cancel"
 }
 
 func (s *Server) tabletEndpoint(w http.ResponseWriter, r *http.Request, c Config) bool {
@@ -87,6 +87,8 @@ func (s *Server) tabletEndpoint(w http.ResponseWriter, r *http.Request, c Config
 		return true
 	}
 	switch {
+	case path == tabletStudyPath || path == tabletStudyPath+"/cancel":
+		s.tabletStudy(w, r, tabletIdentity(c, token))
 	case path == "/api/tablet/ticket" && r.Method == "POST":
 		var empty struct{}
 		if r.ContentLength != 0 && !decode(w, r, &empty) {
@@ -190,40 +192,46 @@ type tabletCall struct {
 	cancel context.CancelFunc
 }
 
-func (s *Server) issueTabletTicket(ctx context.Context, credential string) (string, error) {
+func tabletIdentity(c Config, credential string) string {
 	hash := secretDigest(credential)
+	for _, b := range c.Tablets {
+		if subtle.ConstantTimeCompare([]byte(b.CredentialDigest), []byte(hash)) == 1 && canAdd(c, b.ActorID, b.FamilyID) {
+			return b.DeviceID
+		}
+	}
+	return ""
+}
+func (s *Server) issueTabletTicket(ctx context.Context, credential string) (string, error) {
 	var ticket string
 	// Serialize authorization and registration with DELETE. Take the config
 	// lock before s.mu, and release both before writing to the client.
 	err := (ConfigStore{s.opts.ConfigPath}).WithSnapshot(ctx, func(c Config) error {
-		for _, b := range c.Tablets {
-			if subtle.ConstantTimeCompare([]byte(b.CredentialDigest), []byte(hash)) != 1 || !canAdd(c, b.ActorID, b.FamilyID) {
-				continue
-			}
-			var e error
-			ticket, e = randomHex(32)
-			if e != nil {
-				return e
-			}
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.tabletTickets == nil {
-				s.tabletTickets = make(map[[32]byte]tabletTicket)
-			}
-			now := s.now()
-			// Only the most recent pending ticket per tablet is needed.
-			for k, pending := range s.tabletTickets {
-				if !now.Before(pending.expires) || pending.id == b.DeviceID {
-					delete(s.tabletTickets, k)
-				}
-			}
-			if len(s.tabletTickets) >= 1024 {
-				return ErrSource
-			}
-			s.tabletTickets[sha256.Sum256([]byte(ticket))] = tabletTicket{b.DeviceID, now.Add(30 * time.Second)}
-			return nil
+		id := tabletIdentity(c, credential)
+		if id == "" {
+			return errAuthentication
 		}
-		return errAuthentication
+		var e error
+		ticket, e = randomHex(32)
+		if e != nil {
+			return e
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.tabletTickets == nil {
+			s.tabletTickets = make(map[[32]byte]tabletTicket)
+		}
+		now := s.now()
+		// Only the most recent pending ticket per tablet is needed.
+		for k, pending := range s.tabletTickets {
+			if !now.Before(pending.expires) || pending.id == id {
+				delete(s.tabletTickets, k)
+			}
+		}
+		if len(s.tabletTickets) >= 1024 {
+			return ErrSource
+		}
+		s.tabletTickets[sha256.Sum256([]byte(ticket))] = tabletTicket{id, now.Add(30 * time.Second)}
+		return nil
 	})
 	return ticket, err
 }

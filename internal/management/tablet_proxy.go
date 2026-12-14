@@ -35,19 +35,9 @@ func (s *Server) tabletLive(w http.ResponseWriter, r *http.Request, ticket strin
 		onboardingError(w, errAuthentication)
 		return
 	}
-	ctx, cancel := context.WithCancel(r.Context())
-	call := &tabletCall{t.id, cancel}
-	if s.tabletCalls == nil {
-		s.tabletCalls = make(map[*tabletCall]struct{})
-	}
-	s.tabletCalls[call] = struct{}{}
+	ctx, done := s.trackTabletLocked(r.Context(), t.id)
 	s.mu.Unlock()
-	defer func() {
-		cancel()
-		s.mu.Lock()
-		delete(s.tabletCalls, call)
-		s.mu.Unlock()
-	}()
+	defer done()
 	if !NewTabletGuard(s.opts.ConfigPath)(t.id) {
 		onboardingError(w, errAuthentication)
 		return
@@ -58,13 +48,7 @@ func (s *Server) tabletLive(w http.ResponseWriter, r *http.Request, ticket strin
 		return
 	}
 
-	transport := &http.Transport{
-		ResponseHeaderTimeout: 5 * time.Second,
-		DisableCompression:    true,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", socket)
-		},
-	}
+	transport := tabletTransport(socket)
 	defer transport.CloseIdleConnections()
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
@@ -88,4 +72,30 @@ func (s *Server) tabletLive(w http.ResponseWriter, r *http.Request, ticket strin
 		},
 	}
 	proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// Both voice and photo requests are interrupted by the same revoke operation.
+// The caller registers under s.mu and rechecks the binding before dispatch.
+func (s *Server) trackTabletLocked(parent context.Context, id string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	call := &tabletCall{id, cancel}
+	if s.tabletCalls == nil {
+		s.tabletCalls = make(map[*tabletCall]struct{})
+	}
+	s.tabletCalls[call] = struct{}{}
+	return ctx, func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.tabletCalls, call)
+		s.mu.Unlock()
+	}
+}
+func tabletTransport(socket string) *http.Transport {
+	return &http.Transport{
+		ResponseHeaderTimeout: 5 * time.Second,
+		DisableCompression:    true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", socket)
+		},
+	}
 }
