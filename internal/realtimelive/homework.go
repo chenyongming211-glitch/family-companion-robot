@@ -248,6 +248,9 @@ func (s *Server) serveHomework(w http.ResponseWriter, r *http.Request, h *homewo
 		return
 	}
 	out := map[string]any{"status": task.Status, "task_id": task.TaskID, "request_id": task.RequestID, "version": task.Version, "ref": homeworkRef(task.Ref)}
+	if h.resolve != nil && task.PhotoID != "" {
+		out["photo_id"] = task.PhotoID
+	}
 	if task.OralAnswer != "" {
 		out["answer_source"] = "oral"
 	}

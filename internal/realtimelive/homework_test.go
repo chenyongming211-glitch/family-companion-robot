@@ -241,6 +241,10 @@ func (c *homeworkClient) do(r *http.Request, want int) map[string]any {
 	}
 	for k := range data {
 		switch k {
+		case "photo_id":
+			if !c.tablet {
+				t.Error("Mac received tablet photo marker")
+			}
 		case "status", "task_id", "request_id", "version", "ref", "hint", "verdict", "clarification", "answer_source", "oral_condition":
 		default:
 			t.Errorf("unexpected response field %s", k)

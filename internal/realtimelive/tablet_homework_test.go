@@ -337,3 +337,43 @@ func TestTabletHomeworkTransientLoss(t *testing.T) {
 		})
 	}
 }
+
+func TestTabletHomeworkPhotoIdentity(t *testing.T) {
+	_, c, a := tabletClients(t)
+	h := setupHomeworkSpeech(t, c, "C")
+	c.connectTablet(true)
+	h.session = c.app.activeHomeworkSession(c.id, c.sessionID)
+	h.scope, _ = a.resolve()
+	c.waitStatus("empty")
+	first := c.do(c.request("POST", "/homework", ""), 200)
+	call := nextHomeworkCall(t, h.calls, hwFirst)
+	if first["photo_id"] != call.ref.Token {
+		t.Fatal("uploaded photo has no stable identity")
+	}
+	call.result <- homeworkHint
+	h.play(h.speech())
+	h.playback(homework.Played)
+	panel := h.revision("again", "按原图重算一遍", homework.Recalculate)
+	again := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+	if panel["photo_id"] != first["photo_id"] || panel["ref"] == first["ref"] {
+		t.Fatal("photo-only revision lost its original image")
+	}
+	again.result <- homeworkHint
+	h.play(h.speech())
+	h.playback(homework.Played)
+	if h.waitStatus(homework.Ready)["photo_id"] != first["photo_id"] {
+		t.Fatal("completed revision lost its original image")
+	}
+	req := c.request("POST", "/homework", panel["ref"].(string))
+	req.Header.Set("X-Homework-Request", hwSecond)
+	fresh := c.do(req, 200)
+	upload := nextHomeworkCall(t, h.calls, hwSecond)
+	if fresh["photo_id"] == first["photo_id"] || fresh["photo_id"] != upload.ref.Token {
+		t.Fatal("same task upload retained old image identity")
+	}
+	upload.result <- homeworkHint
+	h.play(h.speech())
+	h.playback(homework.Played)
+	h.disconnect()
+	h.noPrivateRecords()
+}

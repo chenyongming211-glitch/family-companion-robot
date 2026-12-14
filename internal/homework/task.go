@@ -67,6 +67,7 @@ type Submission struct {
 
 type Task struct {
 	Ref
+	PhotoID                   string // Initial upload token, stable across revisions of the same photo.
 	Question                  string
 	OralAnswer, OralCondition string
 	Status                    string
@@ -212,6 +213,10 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 	var token [16]byte
 	rand.Read(token[:])
 	task.Ref = Ref{TaskID: req.TaskID, RequestID: req.RequestID, Version: old.Version + 1, Token: hex.EncodeToString(token[:])}
+	task.PhotoID = task.Token
+	if req.Revision != "" {
+		task.PhotoID = old.PhotoID
+	}
 	next := record{Task: task, Key: key, Input: input, PhotoDigest: digest(photo), Retired: seen, at: now}
 	if err := s.install(next, photo); err != nil {
 		return Task{}, nil, err
