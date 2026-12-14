@@ -78,6 +78,7 @@ type Session struct {
 	ownerErr         error
 	serverStopping   func() bool
 	enableHomework   func(*Session) bool
+	homeworkActive   func() bool // Bound only after the authenticated Mac reaches ready.
 	failureMu        sync.Mutex
 	failureReason    string
 	transportClosed  bool

@@ -225,12 +225,17 @@ func (p *Product) snapshot(cfg map[string]any, context string, connected bool) (
 		voiceStatus = "available"
 	}
 	caps := capabilities{}
+	channels := []string{"audio"}
 	for _, pair := range [][2]string{{"voice_chat", "自然语音聊天"}, {"general_qa", "一般知识问答和学习交流"}, {"storytelling", "讲故事"}, {"language_exchange", "中英文交流"}} {
 		caps = append(caps, namedCapability{pair[0], capability{voiceStatus, pair[1]}})
 	}
 	caps = append(caps, namedCapability{"recent_conversation", capability{"testing", "当前会话近期已播文字；识别和回忆可能有误"}}, namedCapability{"story_resume", capability{"testing", "插话后结合已播内容语义续讲，非精确逐字原稿恢复"}})
 	for _, pair := range [][2]string{{"full_history_search", "查询全部通话档案"}, {"cross_session_memory", "跨会话长期记忆"}, {"reminders", "设置并执行提醒或闹钟"}, {"image_analysis", "当前没有拍照、图片上传、查看或分析通道"}, {"live_information", "联网检索、实时天气或新闻查询"}, {"device_control", "控制音量、亮度、家电等设备"}, {"physical_actions", "移动、拿取等实体动作"}} {
 		value := capability{"not_connected", pair[1]}
+		if pair[0] == "image_analysis" && connected && cfg["homework_enabled"] == true {
+			value = capability{"available", "电脑端选图检查一道题并在窗口查看提示"}
+			channels = append(channels, "homework_photo")
+		}
 		if pair[0] == "live_information" && cfg["enable_search"] == true {
 			value = capability{voiceStatus, "使用内置联网搜索查询天气、新闻等最新信息"}
 		}
@@ -263,7 +268,7 @@ func (p *Product) snapshot(cfg map[string]any, context string, connected bool) (
 	if cfg["device_memory_enabled"] == true {
 		memory.Scope, memory.CanRestorePriorSessions, memory.RetentionDays = "current_device_recent_sessions", true, 7
 	}
-	return identitySnapshot{p.raw, "realtime-output-live", []string{"audio"}, modelSnapshot{model, provider}, caps, memory}, nil
+	return identitySnapshot{p.raw, "realtime-output-live", channels, modelSnapshot{model, provider}, caps, memory}, nil
 }
 func (p *Product) Snapshot(cfg map[string]any, context string, connected bool) (map[string]any, error) {
 	snapshot, err := p.snapshot(cfg, context, connected)
@@ -319,7 +324,12 @@ func (p *Product) InstructionsFor(cfg map[string]any, context string, connected 
 	}
 	available, unavailable := []string{}, []string{}
 	screenGuidance := ""
+	imageGuidance := "这个入口只有语音输入。图片相关可以请用户口述画面，基于描述交流；照片无法传给你看。"
 	for _, cap := range snapshot.Capabilities {
+		if cap.key == "image_analysis" && cap.value.Status == "available" {
+			imageGuidance = "电脑对话窗口可用“选题图”选一道题，预览确认后点“检查”才会上传，改好后可点“改后再查”。提示或补拍要求显示在窗口里。" +
+				"没有本题的有效分析结果时，不能声称看过照片、已经开始检查或知道判定。不能代替用户选图、提交或清除。"
+		}
 		if cap.key == "screen_expressions" && cap.value.Status == "available" {
 			screenGuidance = "语音输入和屏幕输出是不同能力；这些是当前机器人屏幕上的表情，不是给手机发送的表情图片。" +
 				"屏幕会通过独立通道选用合适表情。问到数量或种类时，可以用自然中文名称介绍，例如开心、害羞、困倦、惊讶。" +
@@ -374,7 +384,7 @@ func (p *Product) InstructionsFor(cfg map[string]any, context string, connected 
 		modelOrigin +
 		fmt.Sprintf("当前可用：%s。当前没有接入：%s。\n", availableText, strings.Join(unavailable, "、")) +
 		memoryInstruction +
-		"这个入口只有语音输入。图片相关可以请用户口述画面，基于描述交流；照片无法传给你看。提醒可以讨论安排，由用户自己在手机或闹钟上设置，不会由你到时主动提醒。\n" +
+		imageGuidance + "提醒可以讨论安排，由用户自己在手机或闹钟上设置，不会由你到时主动提醒。\n" +
 		screenGuidance +
 		"依据上述事实自然介绍，问到哪项就回答哪项；普通聊天直接交流，不反复自我介绍。" +
 		formalIdentity +

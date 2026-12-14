@@ -8,6 +8,57 @@ import (
 	"time"
 )
 
+func TestHomeworkVoiceCapability(t *testing.T) {
+	product, err := LoadProduct("../../config/product-identity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                 string
+		flag                 any
+		connected, available bool
+	}{
+		{"default", nil, true, false},
+		{"disabled", false, true, false},
+		{"not a flag", "true", true, false},
+		{"disconnected", true, false, false},
+		{"authorized", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := map[string]any{"homework_enabled": tc.flag}
+			snapshot, err := product.Snapshot(cfg, ContextFor(nil), tc.connected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			image := snapshot["capabilities"].(map[string]any)["image_analysis"].(map[string]any)
+			if (image["status"] == "available") != tc.available {
+				t.Errorf("unexpected image capability %v", image)
+			}
+			channels := snapshot["input_channels"].([]any)
+			if channels[0] != "audio" || (len(channels) == 2 && channels[1] == "homework_photo") != tc.available {
+				t.Errorf("unexpected input channels %v", channels)
+			}
+			prompt, err := product.InstructionsFor(cfg, ContextFor(nil), tc.connected, time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, fragment := range []string{"选题图", "确认后点", "没有本题的有效分析结果", "不能声称看过"} {
+				if strings.Contains(prompt, fragment) != tc.available {
+					t.Errorf("incorrect upload guidance for %q", fragment)
+				}
+			}
+			for _, fragment := range []string{"这个入口只有语音输入", "照片无法传给你看", "当前没有拍照、图片上传"} {
+				if strings.Contains(prompt, fragment) == tc.available {
+					t.Errorf("incorrect voice-only guidance for %q", fragment)
+				}
+			}
+			if !strings.Contains(prompt, "不会由你到时主动提醒") {
+				t.Error("other capability changed")
+			}
+		})
+	}
+}
+
 func TestStorytellingGuidanceRequestsBodyActionAndResult(t *testing.T) {
 	// This checks the instruction contract, not whether a model obeys it.
 	for _, required := range []string{"直接从故事正文开始", "同一回复", "人物行动和结果", "不能只停在开场或背景", "长故事可以分段", "普通问答保持简洁"} {

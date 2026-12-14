@@ -130,6 +130,10 @@ func (s *Server) enableHomework(session *Session) bool {
 		return false
 	}
 	lease.homework = session
+	session.homeworkActive = func() bool {
+		owner := session.rec.owner
+		return s.activeHomeworkSession(owner.DeviceID, owner.SessionID) == session
+	}
 	return true
 }
 
@@ -144,14 +148,22 @@ func (s *Server) homeworkSession(r *http.Request) (*Session, homework.Scope) {
 	if err != nil || device.ClientType != "mac_native" {
 		return nil, homework.Scope{}
 	}
+	session := s.activeHomeworkSession(id, r.Header.Get("X-Session-ID"))
+	if session == nil {
+		return nil, homework.Scope{}
+	}
+	return session, homework.Scope{Owner: "mac_native:" + device.Digest, Device: device.ID}
+}
+
+func (s *Server) activeHomeworkSession(id, sessionID string) *Session {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lease := s.leases[id]
 	if s.stopping || s.clearing[id] || s.routeDisconnecting[id] || lease == nil || lease.revoked || lease.homework == nil ||
-		lease.conn != lease.homework.ws || lease.homework.ctx.Err() != nil || lease.homework.rec.owner.SessionID != r.Header.Get("X-Session-ID") {
-		return nil, homework.Scope{}
+		lease.conn != lease.homework.ws || lease.homework.ctx.Err() != nil || lease.homework.rec.owner.SessionID != sessionID {
+		return nil
 	}
-	return lease.homework, homework.Scope{Owner: "mac_native:" + device.Digest, Device: device.ID}
+	return lease.homework
 }
 
 // Round-trip the complete server reference so a retry can still name the
