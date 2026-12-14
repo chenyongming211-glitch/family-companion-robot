@@ -23,7 +23,7 @@ func TestAnalysisVerdicts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := parseAnalysis(string(content))
+		got, err := parseAnalysis(string(content), false)
 		if err != nil || got != want {
 			t.Errorf("%s: got %+v, %v, want %+v", want.Verdict, got, err, want)
 		}
@@ -35,7 +35,7 @@ func TestAnalysisKeyFactsList(t *testing.T) {
 		return strings.Replace(correctPaper, `"总数 24 支，4 组，各 6 支"`, jsonFacts, 1)
 	}
 	content := withFacts(`["总铅笔数为24支"," 平均分给4组 ","学生写出算式24÷4=6并标注单位‘支’"]`)
-	got, err := parseAnalysis(content)
+	got, err := parseAnalysis(content, false)
 	if err != nil || got.KeyFacts != "总铅笔数为24支；平均分给4组；学生写出算式24÷4=6并标注单位‘支’" {
 		t.Fatalf("expected key facts in order, got %q, %v", got.KeyFacts, err)
 	}
@@ -51,7 +51,7 @@ func TestAnalysisKeyFactsList(t *testing.T) {
 		"too_many":        withFacts(`["项"` + strings.Repeat(`,"项"`, 32) + `]`),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got, err := parseAnalysis(content); err != ErrInvalidAnalysis || got != (Analysis{}) {
+			if got, err := parseAnalysis(content, false); err != ErrInvalidAnalysis || got != (Analysis{}) {
 				t.Fatalf("want no result and a fixed error, got %+v, %v", got, err)
 			}
 		})
@@ -85,7 +85,7 @@ func TestAnalysisRejectsIncompleteOrConflictingJudgment(t *testing.T) {
 		"unanswered_with_answer":         replace("correct", "unanswered"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got, err := parseAnalysis(content); err != ErrInvalidAnalysis || got != (Analysis{}) {
+			if got, err := parseAnalysis(content, false); err != ErrInvalidAnalysis || got != (Analysis{}) {
 				t.Fatalf("want no result and a fixed error, got %+v, %v", got, err)
 			}
 		})

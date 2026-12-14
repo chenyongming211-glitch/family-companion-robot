@@ -221,7 +221,7 @@ func (c *homeworkClient) do(r *http.Request, want int) map[string]any {
 	}
 	for k := range data {
 		switch k {
-		case "status", "task_id", "request_id", "version", "ref", "hint", "verdict", "clarification":
+		case "status", "task_id", "request_id", "version", "ref", "hint", "verdict", "clarification", "answer_source", "oral_condition":
 		default:
 			t.Errorf("unexpected response field %s", k)
 		}

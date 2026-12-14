@@ -1,0 +1,343 @@
+package realtimelive
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"familyrobot/internal/homework"
+)
+
+const oralSix = "private-我把这题改成每组六支了"
+
+func (h *homeworkSpeechClient) revision(item, text, intent string) map[string]any {
+	h.t.Helper()
+	h.ask(item, text)
+	h.classify(text, intent)
+	if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,homework_changed,homework_idle" {
+		h.t.Fatalf("expected one durable revision and silent handoff, got %s", codes)
+	}
+	panel := h.waitStatus(homework.Pending)
+	if !homeworkID.MatchString(panel["request_id"].(string)) || panel["task_id"] != hwTask {
+		h.t.Fatal("revision lost Mac UUID or task ID")
+	}
+	if raw, _ := json.Marshal(panel); bytes.Contains(raw, []byte("private-")) || len(h.requests) != 0 {
+		h.t.Fatal("revision leaked material or raced its first hint with an acknowledgement")
+	}
+	return panel
+}
+
+func TestHomeworkRevisionSpokenCorrection(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	old := h.submit(homeworkHint)
+	h.play(h.speech())
+	h.playback(homework.Played)
+	jpeg, err := h.app.homework.store.Photo(h.scope, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel := h.revision("answer", oralSix, "oral_answer")
+	if panel["answer_source"] != "oral" || panel["oral_condition"] != nil {
+		t.Fatal("panel did not distinguish a spoken answer")
+	}
+	call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+	same, err := h.app.homework.store.Photo(h.scope, call.ref)
+	if err != nil || !bytes.Equal(jpeg, same) || call.ref.Token == old.Token || call.ref.RequestID == old.RequestID ||
+		call.ref.Version != old.Version+1 || panel["ref"] != homeworkRef(call.ref) {
+		t.Fatal("revision did not preserve photo and rotate full reference")
+	}
+	got := homeworkHint
+	got.Verdict, got.Answer, got.Hint = "correct", "6", "平均分对了"
+	call.result <- got
+	req, data := h.nextRequest()
+	if len(data) != 2 || data["hint"] != got.Hint || data["verdict"] != "correct" || !strings.Contains(req.settings["instructions"].(string), "口述") {
+		t.Fatal("revised hint missing source or included old material")
+	}
+	if !strings.Contains(req.settings["instructions"].(string), "只肯定结果") {
+		t.Fatal("speech may praise an unspoken solution")
+	}
+	h.play(req.upstream)
+	task := h.playback(homework.Played)
+	if task.Ref != call.ref || task.Analysis != got || h.waitStatus(homework.Ready)["answer_source"] != "oral" {
+		t.Fatal("spoken result not durable")
+	}
+	h.ask("why", "private-为什么")
+	h.classify("private-为什么", "explain")
+	req, data = h.nextRequest()
+	if object(data["analysis"])["answer"] != "6" || !strings.Contains(req.settings["instructions"].(string), "口述") {
+		t.Fatal("explanation did not use the spoken result and source")
+	}
+	h.play(req.upstream)
+	h.disconnect()
+	h.noPrivateRecords()
+}
+
+func TestHomeworkRevisionInFlight(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	h.do(h.request("POST", "/homework", ""), 200)
+	old := nextHomeworkCall(t, h.calls, hwFirst)
+	panel := h.revision("correction", oralSix, "oral_answer")
+	if old.ctx.Err() == nil {
+		t.Fatal("initial job was not canceled")
+	}
+	h.final("correction", oralSix)
+	old.result <- homeworkHint
+	current := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+	h.ask("same", oralSix)
+	h.classify(oralSix, "oral_answer")
+	if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,homework_idle" || current.ctx.Err() != nil || len(h.requests) != 0 {
+		t.Fatal("duplicate in flight started another job or reply")
+	}
+	h.capture("waiting")
+	current.result <- homeworkHint
+	h.waitStatus("ready")
+	h.final("waiting", "private-请按现在的材料重算")
+	h.classify("private-请按现在的材料重算", "recalculate")
+	if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,homework_idle" {
+		t.Fatal("late final launched a second check after the in-flight result arrived")
+	}
+	h.play(h.speech())
+	task := h.playback(homework.Played)
+	if task.Ref != current.ref || task.Version != 2 || len(h.calls) > 0 || len(h.requests) > 0 {
+		t.Fatal("stale completion, duplicate analysis or duplicate speech")
+	}
+	h.disconnect()
+	h.noPrivateRecords()
+}
+
+func TestHomeworkRevisionRetake(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	retake := homework.Analysis{Verdict: "insufficient", Reason: "private-blur", Clarification: "请确认有几组"}
+	old := h.submit(retake)
+	h.play(h.expectSpeech(retake.Clarification))
+	h.playback(homework.Played)
+	h.ask("again", "private-请重算")
+	h.classify("private-请重算", "recalculate")
+	ws, data := h.privateReply()
+	if data["clarification"] != retake.Clarification || h.waitStatus("retake")["ref"] != homeworkRef(old) {
+		t.Fatal("recalculated known insufficient material or lost the clarification")
+	}
+	h.play(ws)
+	condition := "private-补充是四组，帮我重新检查"
+	panel := h.revision("groups", condition, "oral_condition")
+	if panel["answer_source"] != nil || panel["oral_condition"] != true {
+		t.Fatal("oral condition misrepresented as student answer")
+	}
+	call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+	call.result <- homeworkHint
+	req, data := h.nextRequest()
+	instructions := req.settings["instructions"].(string)
+	if !strings.Contains(instructions, "口述条件") || !strings.Contains(instructions, "照片上的答案") || !strings.Contains(instructions, "不要重复确认") || data["hint"] != homeworkHint.Hint {
+		t.Fatal("condition-only hint did not distinguish photo and oral source")
+	}
+	h.play(req.upstream)
+	h.playback(homework.Played)
+	panel = h.revision("correction", oralSix, "oral_answer")
+	call = nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+	if panel["oral_condition"] != true || panel["answer_source"] != "oral" {
+		t.Fatal("correction lost previous condition")
+	}
+	task, err := h.app.homework.store.Current(h.scope)
+	if err != nil || task.OralAnswer != oralSix || task.OralCondition != condition {
+		t.Fatal("wrong raw answer or condition")
+	}
+	call.result <- homeworkHint
+	h.play(h.speech())
+	h.playback(homework.Played)
+	panel = h.revision("redo", "private-请按现有材料重新核算", "recalculate")
+	call = nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+	if panel["answer_source"] != "oral" || panel["oral_condition"] != true {
+		t.Fatal("pure recheck dropped oral material")
+	}
+	call.result <- homework.Analysis{} // Invalid provider output must remain a failure.
+	if got := h.waitStatus("failed"); got["ref"] != homeworkRef(call.ref) || got["hint"] != nil {
+		t.Fatal("failed recheck still showed the previous result")
+	}
+	h.disconnect()
+	h.noPrivateRecords()
+	h.connect(true)
+	if got := h.waitStatus("failed"); got["ref"] != homeworkRef(call.ref) || len(h.calls) != 0 || len(h.requests) != 0 {
+		t.Fatal("reconnect retried a failed check")
+	}
+}
+
+func TestHomeworkRevisionScope(t *testing.T) {
+	for _, action := range []string{"cancel", "replace", "revoke", "disconnect", "forged", "incomplete", "paper", "corrupt"} {
+		t.Run(action, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, "C", true)
+			ref := h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+			h.ask("old", oralSix)
+			selector := h.selector(oralSix)
+			switch action {
+			case "cancel":
+				h.do(h.request("POST", "/homework/cancel", homeworkRef(ref)), 200)
+			case "replace":
+				req := h.request("POST", "/homework", homeworkRef(ref))
+				req.Header.Set("X-Homework-Request", hwSecond)
+				h.do(req, 200)
+				ref = nextHomeworkCall(t, h.calls, hwSecond).ref
+			case "revoke":
+				h.app.mu.Lock()
+				h.app.leases[h.id].revoked = true
+				h.app.mu.Unlock()
+			case "disconnect":
+				h.disconnect()
+			case "corrupt":
+				paths, err := filepath.Glob(filepath.Join(h.app.root, ".homework", "*.jpg"))
+				if err != nil || len(paths) != 1 {
+					t.Fatal("expected one stored JPEG")
+				}
+				if err := os.WriteFile(paths[0], []byte("corrupt"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			raw := `{"intent":"oral_answer"}`
+			switch action {
+			case "forged":
+				raw = `{"intent":"oral_answer","answer":"forged","task_id":"other","ref":"other","url":"other"}`
+			case "paper":
+				raw = `{"intent":"resubmit"}`
+			case "incomplete":
+				raw = `{"intent":"clarify"}`
+			}
+			if action != "disconnect" {
+				// Cancel and replace close the classifier socket themselves.
+				if action != "cancel" && action != "replace" {
+					h.decide(selector, raw, "completed")
+				}
+				h.waitInputRetired()
+				switch action {
+				case "forged", "paper", "incomplete":
+					if h.session.homeworkTopic.Load().ref != ref || len(h.calls) != 0 {
+						t.Fatal("unsafe or ambiguous input started rechecking")
+					}
+					req, input := h.nextRequest()
+					if action == "paper" {
+						if input["intent"] != "resubmit" || !strings.Contains(req.settings["instructions"].(string), "说出") {
+							t.Fatal("paper-only change did not ask for an explicit answer or new photo")
+						}
+					} else if input["intent"] != "clarify" {
+						t.Fatal("unsafe or ambiguous input was not clarified")
+					}
+					h.play(req.upstream)
+				case "corrupt":
+					if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,turn_failed" {
+						t.Fatalf("corrupt photo did not produce an honest failure: %s", codes)
+					}
+					panel := h.do(h.request("GET", "/homework", ""), 200)
+					if panel["status"] != "failed" || panel["hint"] != nil || h.session.homeworkTopic.Load() != nil {
+						t.Fatal("tampered image still has a live hint or eligible topic")
+					}
+				}
+				h.disconnect()
+			}
+			task, err := h.app.homework.store.Progress(h.scope)
+			if err != nil || task.Ref != ref || len(h.calls) > 0 || len(h.requests) > 0 {
+				t.Fatal("stale or incomplete input reached a provider or changed version")
+			}
+			h.noPrivateRecords()
+		})
+	}
+}
+
+func TestHomeworkRevisionBothAndReplacement(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	h.submit(homeworkHint)
+	_ = h.speech() // Claimed, generation still waiting for the first packet.
+	old := h.session.homeworkTopic.Load()
+	const both = "private-看不清的是四组。我改成每组六支了。"
+	panel := h.revision("both", both, "oral_both")
+	if panel["answer_source"] != "oral" || panel["oral_condition"] != true || old.announcement.Err() == nil {
+		t.Fatal("combined materials lost a role or left old speech eligible")
+	}
+	call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+	task, err := h.app.homework.store.Current(h.scope)
+	if err != nil || task.OralAnswer != both || task.OralCondition != both {
+		t.Fatal("combined fields were rewritten")
+	}
+	second := h.revision("second", "private-我改成每组五支了", "oral_answer")
+	if call.ctx.Err() == nil {
+		t.Fatal("different spoken answer did not replace the in-flight job")
+	}
+	call.result <- homeworkHint
+	newer := nextHomeworkCall(t, h.calls, second["request_id"].(string))
+	task, err = h.app.homework.store.Current(h.scope)
+	if err != nil || task.OralCondition != both || task.OralAnswer != "private-我改成每组五支了" || task.Version != 3 {
+		t.Fatal("successive changes lost a condition or reused the superseded answer")
+	}
+	req := h.request("POST", "/homework", second["ref"].(string))
+	req.Header.Set("X-Homework-Request", hwSecond)
+	fresh := h.do(req, 200)
+	if fresh["answer_source"] != nil || fresh["oral_condition"] != nil || newer.ctx.Err() == nil {
+		t.Fatal("replacement photo kept the spoken material or worker")
+	}
+	newer.result <- homeworkHint
+	upload := nextHomeworkCall(t, h.calls, hwSecond)
+	upload.result <- homeworkHint
+	h.play(h.speech())
+	if h.playback(homework.Played).Ref != upload.ref || len(h.requests) > 0 {
+		t.Fatal("old oral version spoke after replacement")
+	}
+	h.disconnect()
+	h.noPrivateRecords()
+}
+
+func TestHomeworkRevisionPhotoOnly(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	first := homeworkHint
+	first.Hint = "平均分，该用什么运算？"
+	ref := h.submit(first)
+	req, hint := h.nextRequest()
+	instructions := req.settings["instructions"].(string)
+	if hint["hint"] != first.Hint || !strings.Contains(instructions, "保留问句") || !strings.Contains(instructions, "不能回答") {
+		t.Fatal("first hint may reveal the answer to its own question")
+	}
+	h.play(req.upstream)
+	h.playback(homework.Played)
+	panel := h.revision("again", "private-请按原图重新算一遍", "recalculate")
+	call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+	if call.ref.Version != ref.Version+1 || panel["answer_source"] != nil || panel["oral_condition"] != nil {
+		t.Fatal("photo-only recheck invented oral material")
+	}
+	h.disconnect()
+	h.noPrivateRecords()
+	h.connect(true)
+	h.session, h.scope = h.app.homeworkSession(h.request("GET", "/homework", ""))
+	h.waitStatus(homework.Pending)
+	call.result <- homeworkHint
+	if got := h.waitStatus(homework.Ready); got["ref"] != homeworkRef(call.ref) || len(h.calls) > 0 {
+		t.Fatal("reconnect changed a pending revision")
+	}
+	h.ask("explain", "private-为什么")
+	h.classify("private-为什么", "explain")
+	ws, data := h.privateReply()
+	if object(data["analysis"])["verdict"] != homeworkHint.Verdict {
+		t.Fatal("reconnect replayed a first hint instead of reusing the result")
+	}
+	h.play(ws)
+	h.disconnect()
+	h.noPrivateRecords()
+}
+
+func TestHomeworkRevisionFailedAdmission(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	ref := h.submit(homeworkHint)
+	_ = h.speech()
+	topic := h.session.homeworkTopic.Load()
+	tooLong := "private-" + strings.Repeat("六", 1025)
+	h.ask("failed", tooLong)
+	h.classify(tooLong, "oral_answer")
+	if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,turn_failed" {
+		t.Fatalf("failed admission announced a change: %s", codes)
+	}
+	if topic.announcement.Err() == nil || len(h.calls) > 0 || h.waitStatus("ready")["ref"] != homeworkRef(ref) {
+		t.Fatal("rejected correction still allowed an obsolete first hint or changed the saved version")
+	}
+	h.disconnect()
+	h.noPrivateRecords()
+}

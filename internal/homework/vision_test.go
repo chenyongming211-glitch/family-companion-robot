@@ -128,7 +128,7 @@ func TestVisionRequest(t *testing.T) {
 				return visionResponse(200, visionBody(correctPaper)), nil
 			})
 			got, err := v.Analyze(t.Context(), photo, tc.question)
-			want, _ := parseAnalysis(correctPaper)
+			want, _ := parseAnalysis(correctPaper, false)
 			if err != nil || got != want || calls != 1 {
 				t.Errorf("expected one valid result, got %+v, %v, calls=%d", got, err, calls)
 			}
@@ -155,7 +155,7 @@ func TestVisionResponseFields(t *testing.T) {
 		"function": replace(`"content":`, `"function_call":{},"function_call":null,`),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got, err := parseVisionResponse([]byte(data)); got != (Analysis{}) || err != ErrInvalidAnalysis {
+			if got, err := parseVisionResponse([]byte(data), false); got != (Analysis{}) || err != ErrInvalidAnalysis {
 				t.Fatal("conflicting provider fields must not return a judgment")
 			}
 		})
@@ -164,8 +164,8 @@ func TestVisionResponseFields(t *testing.T) {
 		data := replace(`"choices":`, `"usage":{"choices":[],"total_tokens":120},`)
 		data = strings.Replace(data, `"message":`, `"index":0,"message":`, 1)
 		data = strings.Replace(data, `"role":`, `"annotations":[{"content":"extra"}],"role":`, 1)
-		got, err := parseVisionResponse([]byte(data))
-		want, _ := parseAnalysis(correctPaper)
+		got, err := parseVisionResponse([]byte(data), false)
+		want, _ := parseAnalysis(correctPaper, false)
 		if err != nil || got != want {
 			t.Fatal("unexpected rejection of unrelated provider metadata")
 		}

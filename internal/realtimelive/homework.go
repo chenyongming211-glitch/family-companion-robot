@@ -40,7 +40,8 @@ type homeworkService struct {
 	upload  sync.Mutex     // TryLock before reading, held through decoding.
 	mu      sync.Mutex     // Order admission, cancel, delete and job replacement.
 	cancel  context.CancelFunc
-	stops   atomic.Uint64 // Cancel/delete boundary for uploads already in flight.
+	stops   atomic.Uint64                // Cancel/delete boundary for uploads already in flight.
+	pending atomic.Pointer[homework.Ref] // Capture whether the exact job was still running at VAD open.
 }
 
 func openHomework(cfg Config, dir string) (*homeworkService, error) {
@@ -95,7 +96,11 @@ func (h *homeworkService) run() {
 				err = ctx.Err()
 			}
 			cancel()
-			if saveErr := h.store.Complete(job.scope, job.ref, answer, err); saveErr != nil {
+			saveErr := h.store.Complete(job.scope, job.ref, answer, err)
+			if active := h.pending.Load(); active != nil && *active == job.ref {
+				h.pending.CompareAndSwap(active, nil)
+			}
+			if saveErr != nil {
 				if !errors.Is(saveErr, homework.ErrStale) && !errors.Is(saveErr, homework.ErrNotFound) {
 					log.Print("homework_result_save_failed")
 				}
@@ -131,6 +136,7 @@ func (h *homeworkService) replace(scope homework.Scope, ref homework.Ref, sessio
 	}
 	ctx, cancel := context.WithCancel(h.ctx)
 	h.cancel = cancel
+	h.pending.Store(&ref)
 	if !session.homeworkPanel.Load() || session.homeworkReady == nil {
 		session = nil
 	}
@@ -214,6 +220,12 @@ func (s *Server) serveHomework(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"status": task.Status, "task_id": task.TaskID, "request_id": task.RequestID, "version": task.Version, "ref": homeworkRef(task.Ref)}
+	if task.OralAnswer != "" {
+		out["answer_source"] = "oral"
+	}
+	if task.OralCondition != "" {
+		out["oral_condition"] = true
+	}
 	if task.Status == homework.Ready || task.Status == homework.Retake {
 		out["verdict"] = task.Analysis.Verdict
 		if task.Analysis.Hint != "" {
@@ -285,7 +297,7 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 		if stops != h.stops.Load() {
 			return empty, 409
 		}
-		task, jpeg, err := h.store.AcceptContext(session.ctx, scope, req)
+		task, err := h.accept(session.ctx, session, scope, req)
 		switch {
 		case errors.Is(err, homework.ErrStale), errors.Is(err, homework.ErrConflict):
 			return empty, 409
@@ -294,19 +306,7 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 		case errors.Is(err, context.Canceled):
 			return empty, 403
 		case err != nil:
-			// A snapshot can commit before directory sync or pruning fails.
-			// Keep the old job only if its original base is still provable.
-			if current, check := h.store.Current(scope); check != nil || current.Ref != req.Base {
-				if h.cancel != nil {
-					h.cancel()
-				}
-				session.bindHomework(h, scope, empty)
-			}
 			return empty, 503
-		}
-		session.bindHomework(h, scope, task)
-		if jpeg != nil {
-			h.replace(scope, task.Ref, session)
 		}
 		return task, 200
 	}
@@ -336,6 +336,32 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 		return empty, 503
 	}
 	return task, 200
+}
+
+// HTTP uploads and private spoken revisions share one durable admission and
+// one worker. Caller holds h.mu. No Session lock during store operations.
+func (h *homeworkService) accept(ctx context.Context, session *Session, scope homework.Scope, req homework.Submission) (homework.Task, error) {
+	task, jpeg, err := h.store.AcceptContext(ctx, scope, req)
+	if err != nil {
+		if errors.Is(err, homework.ErrStale) || errors.Is(err, homework.ErrConflict) || errors.Is(err, homework.ErrInvalidPhoto) ||
+			errors.Is(err, homework.ErrInvalidTask) || errors.Is(err, homework.ErrInvalidQuestion) || errors.Is(err, context.Canceled) {
+			return homework.Task{}, err
+		}
+		// A snapshot can commit before directory sync or pruning fails.
+		// Keep the old job only if its original base is still provable.
+		if current, check := h.store.Current(scope); check != nil || current.Ref != req.Base {
+			if h.cancel != nil {
+				h.cancel()
+			}
+			session.bindHomework(h, scope, homework.Task{})
+		}
+		return homework.Task{}, err
+	}
+	session.bindHomework(h, scope, task)
+	if jpeg != nil {
+		h.replace(scope, task.Ref, session)
+	}
+	return task, nil
 }
 
 // HTTP and an explicit voice cancellation share the same durable boundary.

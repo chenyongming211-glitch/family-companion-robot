@@ -1,7 +1,10 @@
 package homework
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -212,7 +215,12 @@ func (s *Store) current(scope Scope, allowRecovery bool) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	if err := s.checkPhoto(r); err != nil {
+	// A same-size substitution must not keep a stale hint on the panel
+	// or activate a voice topic. Stream the digest without retaining a JPEG.
+	if err = s.checkPhoto(r); err == nil {
+		err = s.readPhoto(r, io.Discard)
+	}
+	if err != nil {
 		if allowRecovery {
 			return Task{Ref: r.Ref, Status: Failed}, nil
 		}
@@ -243,18 +251,32 @@ func (s *Store) Photo(scope Scope, ref Ref) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.photoBytes(r)
+}
+
+// Caller holds s.mu and has checked the owning snapshot and file metadata.
+func (s *Store) photoBytes(r record) ([]byte, error) {
+	var photo bytes.Buffer
+	if err := s.readPhoto(r, &photo); err != nil {
+		return nil, err
+	}
+	return photo.Bytes(), nil
+}
+
+func (s *Store) readPhoto(r record, dst io.Writer) error {
 	f, err := os.OpenFile(filepath.Join(s.dir, r.name()), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	b, err := io.ReadAll(io.LimitReader(f, maxPhotoBytes+1))
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(hash, dst), io.LimitReader(f, maxPhotoBytes+1))
 	if err := errors.Join(err, f.Close()); err != nil {
-		return nil, err
+		return err
 	}
-	if len(b) > maxPhotoBytes || digest(b) != r.PhotoDigest {
-		return nil, recordstore.ErrCorrupt
+	if n > maxPhotoBytes || hex.EncodeToString(hash.Sum(nil)) != r.PhotoDigest {
+		return recordstore.ErrCorrupt
 	}
-	return b, nil
+	return nil
 }
 
 func (s *Store) change(scope Scope, ref Ref, update func(*Task) error) (Task, error) {

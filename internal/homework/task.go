@@ -21,6 +21,11 @@ const (
 	Unknown       = "unknown"
 	Canceled      = "canceled"
 
+	OralAnswer    = "oral_answer"
+	OralCondition = "oral_condition"
+	OralBoth      = "oral_both"
+	Recalculate   = "recalculate"
+
 	waiting = "waiting"
 	claimed = "claimed"
 	Started = "started"
@@ -52,15 +57,20 @@ type Submission struct {
 	Base                        Ref // zero only when there is no current task
 	TaskID, RequestID, Question string
 	Photo                       []byte
+	// Revision reuses the exact Base photo instead of accepting an upload.
+	// Question then carries only the new utterance, never a model rewrite.
+	Revision   string
+	WasPending bool // The referenced analysis was in flight at speech onset.
 }
 
 type Task struct {
 	Ref
-	Question  string
-	Status    string
-	Analysis  Analysis
-	FollowUps []string
-	Playback  string
+	Question                  string
+	OralAnswer, OralCondition string
+	Status                    string
+	Analysis                  Analysis
+	FollowUps                 []string
+	Playback                  string
 }
 
 func validID(id string) bool {
@@ -96,10 +106,16 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 	if !utf8.ValidString(req.Question) || utf8.RuneCountInString(req.Question) > 1024 {
 		return Task{}, nil, ErrInvalidQuestion
 	}
-	if len(req.Photo) == 0 || len(req.Photo) > maxPhotoBytes {
-		return Task{}, nil, errInvalidPhoto
+	source := req.Revision
+	if source == "" {
+		if len(req.Photo) == 0 || len(req.Photo) > maxPhotoBytes {
+			return Task{}, nil, errInvalidPhoto
+		}
+		source = digest(req.Photo)
+	} else if req.TaskID != req.Base.TaskID || len(req.Photo) != 0 {
+		return Task{}, nil, ErrInvalidTask
 	}
-	params, _ := json.Marshal([]any{req.TaskID, req.Base, req.Question, digest(req.Photo)})
+	params, _ := json.Marshal([]any{req.TaskID, req.Base, req.Question, source})
 	input := digest(params)
 
 	s.mu.Lock()
@@ -119,6 +135,40 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 	}
 	if req.Base != old.Ref {
 		return Task{}, nil, ErrStale
+	}
+	task := Task{Question: req.Question, Status: Pending}
+	if req.Revision != "" {
+		if old.Status == Canceled {
+			return Task{}, nil, ErrStale
+		}
+		// Carry only the original question and the latest utterance for
+		// each role. A new upload never inherits these or an old result.
+		task.Question = old.Question
+		task.OralAnswer, task.OralCondition = old.OralAnswer, old.OralCondition
+		switch req.Revision {
+		case OralAnswer, OralCondition, OralBoth:
+			if strings.TrimSpace(req.Question) == "" {
+				return Task{}, nil, ErrInvalidQuestion
+			}
+			if req.Revision != OralCondition {
+				task.OralAnswer = req.Question
+			}
+			if req.Revision != OralAnswer {
+				task.OralCondition = req.Question
+			}
+		case Recalculate:
+			if req.Question != "" {
+				return Task{}, nil, ErrInvalidQuestion
+			}
+		default:
+			return Task{}, nil, ErrInvalidTask
+		}
+		if err := s.checkPhoto(old); err != nil {
+			return Task{}, nil, err
+		}
+		if (old.Status == Pending || req.WasPending) && task.OralAnswer == old.OralAnswer && task.OralCondition == old.OralCondition {
+			return old.Task, nil, nil
+		}
 	}
 
 	// Keep only digests of superseded IDs, for at most the retention period.
@@ -142,7 +192,13 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 		seen[digest([]byte(old.RequestID))] = old.at
 	}
 	// Decode at most one picture at a time and only after duplicate checks.
-	photo, err := NormalizePhoto(req.Photo)
+	var photo []byte
+	if req.Revision == "" {
+		photo, err = NormalizePhoto(req.Photo)
+	} else {
+		photo, err = s.photoBytes(old)
+		now = old.at // Voice corrections must not renew the photo's retention.
+	}
 	if err != nil {
 		return Task{}, nil, err
 	}
@@ -151,8 +207,7 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 	}
 	var token [16]byte
 	rand.Read(token[:])
-	ref := Ref{TaskID: req.TaskID, RequestID: req.RequestID, Version: old.Version + 1, Token: hex.EncodeToString(token[:])}
-	task := Task{Ref: ref, Question: req.Question, Status: Pending}
+	task.Ref = Ref{TaskID: req.TaskID, RequestID: req.RequestID, Version: old.Version + 1, Token: hex.EncodeToString(token[:])}
 	next := record{Task: task, Key: key, Input: input, PhotoDigest: digest(photo), Retired: seen, at: now}
 	if err := s.install(next, photo); err != nil {
 		return Task{}, nil, err

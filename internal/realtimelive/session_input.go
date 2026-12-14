@@ -35,6 +35,7 @@ type pendingInput struct {
 	homeworkEcho                          *[sha256.Size]byte // Matched private preview only, until this input retires.
 	homework                              *homeworkTopic     // Snapshot at VAD open, never rebound by a late final.
 	homeworkLast                          string
+	homeworkPending                       bool
 	cancelIntent                          context.CancelFunc
 	resumeIntent                          chan struct{}
 	stopRequested                         bool // An explicit stop_request preview already interrupted playback.
@@ -245,6 +246,8 @@ func (s *Session) startInput(event map[string]any) error {
 	}
 	if topic != nil {
 		p.homeworkLast = s.lastPlaybackLocked(topic)
+		active := topic.service.pending.Load()
+		p.homeworkPending = active != nil && *active == topic.ref
 	}
 	p.observePlayback(s.output, now)
 	s.lastInput = p
