@@ -3,9 +3,10 @@
     我的家庭
   </view>
   <navigator class="family-card study-entry" url="/pages/study/study">
-    <view class="family-title">平板自检</view>
-    <view>试录放、拍题 · 无需登录 ›</view>
+    <view class="family-title">{{bound ? '和小满说话' : '平板自检'}}</view>
+    <view>{{bound ? '打开对话，无需家长登录 ›' : '试录放、拍题 · 无需登录 ›'}}</view>
   </navigator>
+  <view class="family-notice" wx:if="{{notice}}">{{notice}}</view>
   <view class="family-error" wx:if="{{error}}">
     {{error}}
   </view>
@@ -13,6 +14,7 @@
     正在读取…
   </view>
   <view class="family-card" wx:if="{{!loggedIn}}">
+    <view class="family-title">家长管理</view>
     <input placeholder="家庭账号" value="{{username}}" data-field="username" bindinput="input"/>
     <input placeholder="密码" password value="{{password}}" data-field="password" bindinput="input"/>
     <button bindtap="login" disabled="{{loading}}">
@@ -25,6 +27,7 @@
         {{familyIndex >= 0 ? familyNames[familyIndex] : '请选择家庭'}} · 切换
       </view>
     </picker>
+    <button wx:if="{{familyIndex >= 0 && families[familyIndex].canAddDevices}}" bindtap="manageTablet">管理平板授权</button>
     <view class="family-card" wx:for="{{devices}}" wx:key="id" data-id="{{item.id}}" bindtap="openDevice">
       <view class="family-device-header">
         <view class="family-device-icon">

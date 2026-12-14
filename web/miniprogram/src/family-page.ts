@@ -1,3 +1,4 @@
+import { binding, manageTablet } from "./tablet.ts";
 import { validateRuntime, runtimeView, commandOutcome, level, sliderLevel } from "./runtime.ts";
 import { Api, ClientError } from "./api.ts";
 import { familySession, deviceID, chatID } from "./family.ts";
@@ -83,6 +84,7 @@ export function familyPage(kind: Kind): any {
       notice: "",
       username: "",
       password: "",
+      bound: false,
       loggedIn: false,
       families: [],
       familyIndex: -1,
@@ -122,6 +124,7 @@ export function familyPage(kind: Kind): any {
         }
         this.setData({
           loggedIn: false,
+          username: "",
           families: [],
           familyNames: [],
           devices: [],
@@ -153,13 +156,16 @@ export function familyPage(kind: Kind): any {
         pending: false,
       });
     },
+    manageTablet(this:any) { return manageTablet(this); },
     async onShow(this: any) {
+      if (kind === "home") this.setData({bound: !!binding()});
       this.active = true;
       return this.refresh();
     },
     onHide(this: any) {
       this.active = false;
-      this.api?.invalidatePending();
+      if (this.bindingInFlight) this.api.clear();
+      else this.api?.invalidatePending();
       this.clearPrivate();
     },
     onUnload(this: any) {

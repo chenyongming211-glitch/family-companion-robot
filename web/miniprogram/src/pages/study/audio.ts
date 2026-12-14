@@ -18,7 +18,7 @@ function bindRecorder() {
   }
   mic.onStart(() => owner?.started());
   mic.onFrameRecorded(({ frameBuffer, isLastFrame }: any) => {
-    if (!isLastFrame && frameBuffer?.byteLength > 0) owner?.frame();
+    if (!isLastFrame && frameBuffer?.byteLength > 0) owner?.frame(frameBuffer);
   });
   mic.onStop(({ tempFilePath }: any) => {
     discard(tempFilePath);
@@ -61,7 +61,9 @@ export class AudioCheck {
   private note = "";
   private update: (fields: object) => void;
 
-  constructor(update: (fields: object) => void) {
+  private stream?: (pcm:ArrayBuffer) => void;
+  constructor(update: (fields: object) => void, stream?: (pcm:ArrayBuffer) => void) {
+    this.stream = stream;
     this.update = update;
   }
 
@@ -90,7 +92,7 @@ export class AudioCheck {
     try {
       const voice = wx.canIUse?.("RecorderManager.start.object.audioMode.voiceChat");
       recorder.start({
-        duration: 5000, format: "PCM", sampleRate: 16000, numberOfChannels: 1, frameSize: 1,
+        duration: this.stream ? 600000 : 5000, format: "PCM", sampleRate: 16000, numberOfChannels: 1, frameSize: 1,
         ...(voice ? { audioMode: "voiceChat" } : {}),
       });
     } catch { this.failed(); }
@@ -100,6 +102,12 @@ export class AudioCheck {
     this.canRetryStop = true;
     if (this.phase === "stopping") return this.requestStop();
     if (this.phase !== "starting") return;
+    if (this.stream) {
+      clearTimeout(this.deadline);
+      this.phase = "playing";
+      this.update({ audioNote: "正在对话，随时可以说话。" });
+      return;
+    }
     this.phase = "before";
     this.update({ audioNote: "正在收音，请准备说话。" });
     this.delay = setTimeout(() => this.play(), 600);
@@ -125,7 +133,11 @@ export class AudioCheck {
     } catch { this.stop("提示音未能播放，请检查外放后再试。"); }
   }
 
-  frame() {
+  frame(pcm:ArrayBuffer) {
+    if (this.stream) {
+      if (this.phase === "playing") this.stream(pcm);
+      return;
+    }
     if (this.phase === "before") this.before++;
     if (this.phase !== "playing" || this.context?.state !== "running") return;
     const elapsed = this.context.currentTime - this.startTime;

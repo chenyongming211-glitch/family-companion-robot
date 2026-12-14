@@ -1,4 +1,12 @@
 <view class="family-page study">
+  <view class="family-card" wx:if="{{bound}}">
+    <view class="family-title">和小满说话</view>
+    <view class="study-note">{{parent ? '请先返回首页退出家长管理。' : '开始后会联网收音，离开页面即结束。'}}</view>
+    <button wx:if="{{calling}}" bindtap="endCall">结束对话</button>
+    <button wx:else bindtap="startCall" disabled="{{parent || testing || taking}}">开始对话</button>
+  </view>
+  <view class="family-notice" wx:if="{{callNote}}">{{callNote}}</view>
+  <block wx:if="{{!calling}}">
   <view class="family-heading">平板自检</view>
   <view class="study-note">仅本机测试，声音和照片不上传，离开清理。</view>
   <view wx:if="{{device}}" class="study-note">{{device}}</view>
@@ -31,4 +39,5 @@
       <button wx:if="{{photo}}" bindtap="removePhoto" class="study-secondary">移除预览</button>
     </view>
   </view>
+  </block>
 </view>

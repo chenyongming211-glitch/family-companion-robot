@@ -1,8 +1,11 @@
 import { familySession } from "../../family.ts";
+import { binding } from "../../tablet.ts";
+import { VoiceCall } from "./call.ts";
 import { AudioCheck, discard } from "./audio.ts";
 
 Page({
   data: {
+    bound: false, calling:false, callNote:"",
     device: "",
     testing: false, audioNote: "", result: false, before: 0, during: 0, heard: "",
     taking: false, photo: "", photoNote: "",
@@ -17,9 +20,11 @@ Page({
   },
   onShow(this: any) {
     this.active = true;
+    this.setData({bound:!!binding(), parent:this.api.authenticated});
     this.showCapture();
   },
   onHide(this: any) {
+    this.endCall();
     this.active = false;
     this.stopAudio();
     this.audio = undefined;
@@ -34,8 +39,19 @@ Page({
     this.onHide();
     this.cancelCapture();
   },
+  startCall(this:any) {
+    if (!this.active || this.call || this.data.testing || this.camera || this.api.authenticated) return;
+    const call = new VoiceCall((calling,callNote) => {
+      if (this.call !== call) return;
+      if (!calling) this.call = undefined;
+      this.setData({calling,callNote,bound:!!binding()});
+    });
+    this.call = call;
+    call.start();
+  },
+  endCall(this:any) { this.call?.end(); },
   startAudio(this: any) {
-    if (!this.active || this.data.testing || this.camera) return;
+    if (!this.active || this.call || this.data.testing || this.camera) return;
     this.setData({ result: false, before: 0, during: 0, heard: "" });
     const audio = new AudioCheck((fields) => {
       if (this.active && this.audio === audio) this.setData(fields);
@@ -52,7 +68,7 @@ Page({
       this.setData({ heard });
   },
   takePhoto(this: any) {
-    if (!this.active || this.camera || this.data.testing) return;
+    if (!this.active || this.call || this.camera || this.data.testing) return;
     if (!wx.chooseMedia) {
       this.setData({ photoNote: "当前微信不支持拍照，请更新后再试。" });
       return;

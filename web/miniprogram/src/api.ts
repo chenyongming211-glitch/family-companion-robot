@@ -41,7 +41,7 @@ export class Api {
   }
   async request<T>(path: string, method = "GET", data?: unknown): Promise<T> {
     if (
-      !(/^\/(session|login|logout|families|onboarding(?:\/[A-Za-z0-9_-]+)?)$/.test(path) || /^\/devices(?:\/dev_[a-f0-9]{32})?$/.test(path) || /^\/(?:device-settings|device-runtime)\/dev_[a-f0-9]{32}$/.test(path) || (method === "GET" && /^\/memories\?device=dev_[a-f0-9]{32}$/.test(path)) || (method === "POST" && /^\/memory-clear\/dev_[a-f0-9]{32}$/.test(path)) || /^\/chats\?device=dev_[a-f0-9]{32}&offset=(?:0|[1-9][0-9]{0,4})&limit=20$/.test(path) || /^\/chats\/chat_[a-f0-9]{64}\?device=dev_[a-f0-9]{32}$/.test(path))
+      !(/^\/(session|login|logout|families|tablets(?:\/dev_[a-f0-9]{32})?|onboarding(?:\/[A-Za-z0-9_-]+)?)$/.test(path) || /^\/devices(?:\/dev_[a-f0-9]{32})?$/.test(path) || /^\/(?:device-settings|device-runtime)\/dev_[a-f0-9]{32}$/.test(path) || (method === "GET" && /^\/memories\?device=dev_[a-f0-9]{32}$/.test(path)) || (method === "POST" && /^\/memory-clear\/dev_[a-f0-9]{32}$/.test(path)) || /^\/chats\?device=dev_[a-f0-9]{32}&offset=(?:0|[1-9][0-9]{0,4})&limit=20$/.test(path) || /^\/chats\/chat_[a-f0-9]{64}\?device=dev_[a-f0-9]{32}$/.test(path))
     )
       throw new ClientError("invalid_path", "请求地址无效");
     const epoch = this.epoch;
@@ -122,7 +122,13 @@ export class Api {
           }
           // A committed login owns a new session even when another request was
           // sent while login was pending. Its late 401/Set-Cookie is now stale.
-          if (path === "/login") this.epoch++;
+          if (path === "/login") {
+            if (!this.cookie) {
+              reject(new ClientError("invalid_response", "未收到登录凭据，请重试。"));
+              return;
+            }
+            this.epoch++;
+          }
           resolve(r.data as T);
         },
         fail: () =>
