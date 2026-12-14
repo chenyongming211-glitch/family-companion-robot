@@ -338,6 +338,88 @@ test("cancel during startup stops a late start and cannot produce any success or
   assert.equal(p.data.result, false);
 });
 
+for (const failure of ["throw", "sync error", "async error"]) {
+  test(`stop during startup (${failure}) keeps the old recorder for a late start`, async (t) => {
+    const { p, auth, starts, sounds, stops, removed } = audio(t);
+    const stop = recorder.stop;
+    recorder.stop = () => {
+      stop();
+      if (failure === "throw") throw Error("not started yet");
+      if (failure === "sync error") emit("Error");
+      else queueMicrotask(() => emit("Error"));
+    };
+    p.startAudio();
+    auth[0].success();
+    p.onUnload();
+    await Promise.resolve();
+    t.mock.timers.tick(3000); // Page timeout does not acknowledge a stop.
+    const next = page();
+    next.startAudio();
+    assert.equal(auth.length, 1, "a failed stop cannot transfer the microphone");
+    assert.equal(stops(), 1, "wait for onStart instead of cycling on stop errors");
+    recorder.stop = stop;
+    emit("Start");
+    assert.equal(stops(), 2, "stop the cancelled recording as soon as it starts");
+    frame();
+    t.mock.timers.tick(800);
+    assert.equal(sounds.length, 0);
+    next.startAudio();
+    assert.equal(auth.length, 1);
+    emit("Stop", { tempFilePath: "wxfile://cancelled" });
+    assert.deepEqual(removed, ["wxfile://cancelled"]);
+    next.startAudio();
+    assert.equal(auth.length, 2);
+    auth[1].success();
+    assert.equal(starts.length, 2);
+    next.onUnload();
+  });
+}
+
+test("a failed stop after playback retries once without recursion or a false completion", (t) => {
+  const { p, auth, sounds, stops } = audio(t);
+  const stop = recorder.stop;
+  recorder.stop = () => {
+    stop();
+    if (stops() === 1) throw Error("stop failed");
+    if (stops() < 5) emit("Error");
+  };
+  p.startAudio();
+  auth[0].success();
+  emit("Start");
+  t.mock.timers.tick(800);
+  sounds[0].source.onended();
+  assert.equal(stops(), 1, "never call stop recursively");
+  assert.equal(sounds[0].state, "closed");
+  t.mock.timers.tick(100);
+  assert.equal(stops(), 2);
+  const next = page();
+  next.startAudio();
+  assert.equal(auth.length, 1);
+  emit("Stop");
+  assert.equal(p.data.result, false);
+  assert.equal(p.data.testing, false);
+  next.startAudio();
+  assert.equal(auth.length, 2);
+  next.onUnload();
+});
+
+test("an old stop retry cannot stop the next test after onStop", (t) => {
+  const { p, auth, stops } = audio(t);
+  p.startAudio();
+  auth[0].success();
+  emit("Start");
+  p.stopAudio();
+  emit("Error");
+  assert.equal(p.data.testing, true, "wait for actual stop");
+  emit("Stop");
+  p.startAudio();
+  auth[1].success();
+  emit("Start");
+  t.mock.timers.tick(800);
+  assert.equal(stops(), 1);
+  assert.equal(p.data.testing, true);
+});
+
 test("no native end confirmation must never turn a timeout into a result", (t) => {
   const { p, auth, sounds, stops } = audio(t);
   p.startAudio();

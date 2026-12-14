@@ -57,6 +57,7 @@ export class AudioCheck {
   private before = 0;
   private during = 0;
   private completed = false;
+  private canRetryStop = false;
   private note = "";
   private update: (fields: object) => void;
 
@@ -96,6 +97,7 @@ export class AudioCheck {
   }
 
   started() {
+    this.canRetryStop = true;
     if (this.phase === "stopping") return this.requestStop();
     if (this.phase !== "starting") return;
     this.phase = "before";
@@ -155,7 +157,16 @@ export class AudioCheck {
   }
 
   failed() {
-    this.finish("录音失败，请检查麦克风权限或稍后再试。");
+    if (this.phase !== "stopping")
+      return this.finish("录音失败，请检查麦克风权限或稍后再试。");
+    // A rejected stop is not an acknowledgement. Keep the owner for a late
+    // onStart. Once started, allow one retry outside a synchronous onError.
+    this.completed = false;
+    this.note = "录音结束时出错，请再试一次。";
+    if (this.canRetryStop) {
+      this.canRetryStop = false;
+      this.delay = setTimeout(() => this.requestStop(), 0);
+    }
   }
 
   private finish(audioNote: string, result = false) {
