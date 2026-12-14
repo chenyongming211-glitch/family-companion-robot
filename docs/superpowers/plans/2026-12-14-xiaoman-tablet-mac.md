@@ -59,9 +59,9 @@ if b, err := NormalizePhoto([]byte("not an image")); err == nil || len(b) != 0 {
 
 **文件** `internal/homework/task.go`、`store.go` 及对应 `_test.go`。参照 `internal/recordstore/store.go` 的提交回执和私有目录规则，照片单独保存，不塞进 1 MiB 文字快照。
 
-- [ ] 先测两个用户同题号、连续补拍、修改答案、重复请求、取消后迟到、断线恢复和删除。用可控分析器封住旧请求，先放行新结果再放旧结果，断言当前版本和待播列表。
-- [ ] 归属由会话鉴权提供。记录题目、当前版本、请求唯一标识、分析状态、追问和已讲证据。写入成功再确认受理。新题或改题使旧版本失效。重启中的未决调用按未知处理，不自动补交。私有路径受限、7 天回收、授权清除。
-- [ ] `go test -race -count=1 ./internal/homework`。去掉版本比较、取消检查、归属验证各应变红。提交 `feat: persist and revise scoped homework tasks`。
+- [x] 先测两个用户同题号、连续补拍、修改答案、重复请求、取消后迟到、断线恢复和删除。用可控分析器封住旧请求，先放行新结果再放旧结果，断言当前版本和待播列表。
+- [x] 归属由会话鉴权提供。记录题目、当前版本、请求唯一标识、分析状态、追问和已讲证据。写入成功再确认受理。新题或改题使旧版本失效。重启中的未决调用按未知处理，不自动补交。私有路径受限、7 天回收、授权清除。
+- [x] `go test -race -count=1 ./internal/homework`。去掉版本比较、取消检查、归属验证各应变红。提交 `feat: persist and revise scoped homework tasks`。
 
 ```text
 A/题1/v1 请求甲 → A/题1/v2 请求乙 → 乙完成 → 甲迟到
@@ -72,15 +72,19 @@ A/题1/v1 请求甲 → A/题1/v2 请求乙 → 乙完成 → 甲迟到
 
 **文件** `internal/management/server.go`、`internal/management/tablet.go`、`internal/realtimelive/server.go`、`tablet_wire.go` 及对应测试。小程序路径用 `web/miniprogram/src/pages/study/`、`src/app.json`、`tests/study.test.ts`；若微信不适用，按实机系统确定独立工程，记录路径和签名方式后只开发该端。
 
-- [ ] 孩子能独立使用微信已确认，接着核对系统版本、相机和麦克风。验证前台连续录放、本人插问、旁音、相机返回和重连。先用本机前台提示音与麦克风分帧验证收放音可用性，用户判断音量与清晰度；这项检查不上传、不自动判定人声识别或降回声效果。再用现有 Mac 相同语音脚本作对照。17 日复核选择与风险。
-- [ ] 新增家庭会话授权的短期一次性票据及终端通道。锁定最小范围，过期、重放、越权、未绑定或撤权均拒绝。复用已部署 Go 会话，不让平板冒充 Mac，也不放开已有回环入口。音频进度不可靠时明确标记未知。隐藏、退出、拒绝授权时释放资源。
+- [x] 14 日，确认孩子能独立使用微信。提供[平板自检入口和检查步骤](../../verification/2026-12-14-xiaoman-tablet-check.md)，先用本机前台提示音与麦克风分帧验证收放音可用性，由用户判断实际音量与清晰度。自检不上传声音与题图，不自动判定人声识别或降回声效果。
+- [x] 14 日，修复首次打开提示家庭登录已过期的问题。在微信开发者工具核对未登录时进入自检并返回。
+- [ ] 14–16 日，收集这台平板的系统版本、扫码权限、麦克风、外放与相机返回结果。缺少反馈时继续共用功能和 Mac 路径。
+- [ ] 15–17 日，家庭授权、撤销和短期一次性票据。管理侧结合 `internal/management/config.go`、`onboarding_store.go` 的配置事务，新增平板身份，使用独立终端号。验证无管理权限、未绑定、错家庭、旧绑定、票据过期、重放、撤销、重新绑定和管理退出。拒绝借用硬件类型和长期管理登录。
+- [ ] 16–19 日，接入现有 `internal/realtimelive/wire.go`、`session.go`、`internal/realtimestate/state.go` 与 `cmd/realtime-output-live/main.go`。验证只处理通过鉴权的平板流量，原 Mac 回环保留。核对 16 kHz 上行、24 kHz 下行、分包顺序、播放回调、主动停止和连接断开。音频进度不可靠时明确标记未知。隐藏、退出、拒绝授权时释放资源。
+- [ ] 17 日复核平台风险。用相同脚本在平板和 Mac 分别验证前台连续录放、本人插问、旁音、相机或文件选择返回和重连。完成日期以两端的实际测量为准。对外开放仅核实必需的 HTTPS 和 WSS 路径及微信后台配置，不直接开放内部接口。
 - [ ] `go test -race ./internal/management ./internal/realtimelive -run 'Tablet|Ticket|Ownership|Origin'`，仅选择微信时在云端 `cd web/miniprogram && npm ci --ignore-scripts && npm test && npm run typecheck && npm run build`。用过期票据和旧回调做变异复测。提交 `feat: connect the selected tablet client to family voice sessions`。
 
 ## Task 5 · 12 月 18–23 日，两端完成拍题、讲解与再检查
 
 **文件** `internal/realtimelive/homework.go`、`session.go`、`internal/realtimestate/identity.go` 及测试，`tools/realtime-output-live/{LiveClient.swift,main.swift}`，T4 所选平板入口。配置关闭或没有授权时维持当前能力说明。
 
-- [ ] 设计独立受限图片请求，绑定认证会话、单题、版本、请求号。测试无图、过大、请求重复、换题和断网。Mac 用文件选择器，平板拍照后先预览，用户可重拍和取消。
+- [ ] 设计独立受限图片请求，绑定认证会话、单题、版本、请求号。云端边界样本单张解码进程峰值约 191 MiB。首版先验权，在读取大请求体之前只允许一张图进入解码，繁忙时立即提示稍后再试。图像处理不得占用语音会话的锁。测试无图、过大、请求重复、并发、换题和断网。Mac 用文件选择器，平板拍照后先预览，用户可重拍和取消。
 - [ ] 把已核实结果作为资料交给当前语音模型。模型决定澄清、复述、再分析或换题。保留被插问的检查，结果等到空闲再说，不向另一设备抢播。保存依据、讲解状态和播放证据。
 - [ ] `go test -race -count=1 ./internal/homework ./internal/realtimelive ./internal/realtimestate`。对照真实原题和最终听到的数值。缺图、模糊、正确、错误、改后、等待插话、取消、重连各一轮，两端分记。提交 `feat: teach and recheck the selected question in the active conversation`。
 
