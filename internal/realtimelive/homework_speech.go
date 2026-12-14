@@ -3,6 +3,7 @@ package realtimelive
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"familyrobot/internal/homework"
@@ -180,7 +181,9 @@ func (s *Session) speakHomework(ctx context.Context, answer homework.Analysis, a
 	}
 	first := map[string]string{"verdict": answer.Verdict}
 	if answer.Verdict == homework.VerdictInsufficient {
-		first["clarification"] = answer.Clarification
+		// The speech model silently drops a black square, leaving a dangling
+		// “处”. Name the glyph aloud without changing the on-screen question.
+		first["clarification"] = strings.ReplaceAll(answer.Clarification, "■", "黑色方块")
 	} else {
 		first["hint"] = answer.Hint
 	}

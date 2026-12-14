@@ -91,6 +91,10 @@ func (h *homeworkSpeechClient) submit(answer homework.Analysis) homework.Ref {
 }
 
 func (h *homeworkSpeechClient) speech() *websocket.Conn {
+	return h.expectSpeech("")
+}
+
+func (h *homeworkSpeechClient) expectSpeech(spokenClarification string) *websocket.Conn {
 	h.t.Helper()
 	select {
 	case req := <-h.requests:
@@ -113,7 +117,7 @@ func (h *homeworkSpeechClient) speech() *websocket.Conn {
 		var input map[string]string
 		raw, _ := object(content[0])["text"].(string)
 		if json.Unmarshal([]byte(raw), &input) != nil || len(input) != 2 || input["verdict"] != task.Analysis.Verdict ||
-			input["hint"] != task.Analysis.Hint || input["clarification"] != task.Analysis.Clarification {
+			input["hint"] != task.Analysis.Hint || input["clarification"] != spokenClarification {
 			h.t.Fatal("first hint must contain only the verdict and a single hint or retake question")
 		}
 		if !strings.Contains(text, "算式") || !strings.Contains(text, "结果") || !strings.Contains(text, "续答") {
@@ -388,7 +392,9 @@ func TestHomeworkSpeechStopsSending(t *testing.T) {
 				r.Header.Set("X-Homework-Request", hwSecond)
 				h.do(r, 200)
 				nextHomeworkCall(t, h.calls, hwSecond).result <- homework.Analysis{Verdict: "insufficient", Reason: "private-blur", Clarification: "请确认■处的组数，或补拍被遮挡的数字。"}
-				h.waitStatus("retake")
+				if h.waitStatus("retake")["clarification"] != "请确认■处的组数，或补拍被遮挡的数字。" {
+					t.Fatal("spoken wording changed the visible clarification")
+				}
 			case "disconnect":
 				h.disconnect()
 				h.playback(homework.Unknown)
@@ -427,7 +433,7 @@ func TestHomeworkSpeechStopsSending(t *testing.T) {
 					t.Fatal("interruption rearmed explanation")
 				}
 			case "replace":
-				sendHomeworkAudio(t, h.speech(), 1, true)
+				sendHomeworkAudio(t, h.expectSpeech("请确认黑色方块处的组数，或补拍被遮挡的数字。"), 1, true)
 				newID, n := h.readAudio("end")
 				if newID == id {
 					t.Fatal("replacement reused the old playback identity")
