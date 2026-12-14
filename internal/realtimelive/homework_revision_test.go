@@ -230,7 +230,7 @@ func TestHomeworkRevisionScope(t *testing.T) {
 						t.Fatalf("corrupt photo did not produce an honest failure: %s", codes)
 					}
 					panel := h.do(h.request("GET", "/homework", ""), 200)
-					if panel["status"] != "failed" || panel["hint"] != nil || h.session.homeworkTopic.Load() != nil {
+					if panel["status"] != "failed" || panel["hint"] != nil || h.session.homeworkTopic.Load().hasPhoto() {
 						t.Fatal("tampered image still has a live hint or eligible topic")
 					}
 				}

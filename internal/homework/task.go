@@ -1,12 +1,14 @@
 package homework
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -128,7 +130,7 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 		if old.Input != input {
 			return Task{}, nil, ErrConflict
 		}
-		if err := s.checkPhoto(old); err != nil {
+		if err := s.readPhoto(old, io.Discard); err != nil {
 			return Task{}, nil, err
 		}
 		return old.Task, nil, nil
@@ -163,10 +165,10 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 		default:
 			return Task{}, nil, ErrInvalidTask
 		}
-		if err := s.checkPhoto(old); err != nil {
-			return Task{}, nil, err
-		}
 		if (old.Status == Pending || req.WasPending) && task.OralAnswer == old.OralAnswer && task.OralCondition == old.OralCondition {
+			if err := s.readPhoto(old, io.Discard); err != nil {
+				return Task{}, nil, err
+			}
 			return old.Task, nil, nil
 		}
 	}
@@ -196,7 +198,9 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 	if req.Revision == "" {
 		photo, err = NormalizePhoto(req.Photo)
 	} else {
-		photo, err = s.photoBytes(old)
+		var original bytes.Buffer
+		err = s.readPhoto(old, &original)
+		photo = original.Bytes()
 		now = old.at // Voice corrections must not renew the photo's retention.
 	}
 	if err != nil {

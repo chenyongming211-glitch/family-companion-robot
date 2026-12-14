@@ -217,10 +217,7 @@ func (s *Store) current(scope Scope, allowRecovery bool) (Task, error) {
 	}
 	// A same-size substitution must not keep a stale hint on the panel
 	// or activate a voice topic. Stream the digest without retaining a JPEG.
-	if err = s.checkPhoto(r); err == nil {
-		err = s.readPhoto(r, io.Discard)
-	}
-	if err != nil {
+	if err = s.readPhoto(r, io.Discard); err != nil {
 		if allowRecovery {
 			return Task{Ref: r.Ref, Status: Failed}, nil
 		}
@@ -229,17 +226,20 @@ func (s *Store) current(scope Scope, allowRecovery bool) (Task, error) {
 	return r.Task, nil
 }
 
-func (s *Store) match(scope Scope, ref Ref) (record, error) {
+func (s *Store) match(scope Scope, ref Ref, dst io.Writer) (record, error) {
 	key, err := scope.key()
 	if err != nil {
 		return record{}, err
 	}
-	r, err := s.load(key)
+	r, err := s.snapshot(key)
 	if err != nil {
 		return record{}, err
 	}
 	if r.Ref != ref {
 		return record{}, ErrStale
+	}
+	if err := s.readPhoto(r, dst); err != nil {
+		return record{}, err
 	}
 	return r, nil
 }
@@ -247,23 +247,17 @@ func (s *Store) match(scope Scope, ref Ref) (record, error) {
 func (s *Store) Photo(scope Scope, ref Ref) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, err := s.match(scope, ref)
-	if err != nil {
-		return nil, err
-	}
-	return s.photoBytes(r)
-}
-
-// Caller holds s.mu and has checked the owning snapshot and file metadata.
-func (s *Store) photoBytes(r record) ([]byte, error) {
 	var photo bytes.Buffer
-	if err := s.readPhoto(r, &photo); err != nil {
+	if _, err := s.match(scope, ref, &photo); err != nil {
 		return nil, err
 	}
 	return photo.Bytes(), nil
 }
 
 func (s *Store) readPhoto(r record, dst io.Writer) error {
+	if err := s.checkPhoto(r); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(filepath.Join(s.dir, r.name()), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
@@ -286,7 +280,7 @@ func (s *Store) change(scope Scope, ref Ref, update func(*Task) error) (Task, er
 }
 
 func (s *Store) changeLocked(scope Scope, ref Ref, update func(*Task) error) (Task, error) {
-	r, err := s.match(scope, ref)
+	r, err := s.match(scope, ref, io.Discard)
 	if err != nil {
 		return Task{}, err
 	}

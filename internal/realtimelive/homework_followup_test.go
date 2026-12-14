@@ -682,9 +682,16 @@ func TestHomeworkFollowUpMissingBeforeClassification(t *testing.T) {
 		runtime.Gosched()
 	}
 	codes := h.statusFrames()
-	if h.session.homeworkTopic.Load() != nil || len(codes) == 0 || codes[len(codes)-1] != "homework_idle" {
+	if topic := h.session.homeworkTopic.Load(); topic == nil || topic.ref != (homework.Ref{}) || len(codes) == 0 || codes[len(codes)-1] != "homework_idle" {
 		t.Fatal("expired topic kept capturing later turns")
 	}
+	h.ask("new", oralSix)
+	h.classify(oralSix, "select_photo")
+	ws, data := h.privateReply()
+	if data["intent"] != "select_photo" || len(h.calls) != 0 {
+		t.Fatal("expired question allowed a new check")
+	}
+	h.play(ws)
 	h.disconnect()
 	h.noPrivateRecords()
 }
@@ -722,10 +729,13 @@ func TestHomeworkFollowUpEligibility(t *testing.T) {
 			if tc.submit {
 				h.submit(homeworkHint)
 			}
-			if h.session.homeworkTopic.Load() != nil {
+			if topic := h.session.homeworkTopic.Load(); topic.hasPhoto() || (tc.name != "empty" && topic != nil) {
 				t.Fatal("ineligible session attached private topic")
 			}
 			h.ask("normal", "我想听故事")
+			if tc.name == "empty" {
+				h.classify("我想听故事", "ordinary")
+			}
 			h.expectOrdinary(ordinary, "我想听故事")
 		})
 	}
@@ -747,15 +757,16 @@ func TestHomeworkFollowUpLostPhoto(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.ask("lost", "private-这道题")
-			if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,turn_failed" || h.session.homeworkTopic.Load() != nil {
+			if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,turn_failed" || h.session.homeworkTopic.Load().hasPhoto() {
 				t.Fatalf("lost photo still owns speech: %s", codes)
 			}
 			for range 2 {
-				if task := h.waitStatus("failed"); task["ref"] != homeworkRef(ref) || h.session.homeworkTopic.Load() != nil {
+				if task := h.waitStatus("failed"); task["ref"] != homeworkRef(ref) || h.session.homeworkTopic.Load().hasPhoto() {
 					t.Fatal("recovery-only panel query reactivated speech")
 				}
 			}
 			h.ask("chat", "讲个故事")
+			h.classify("讲个故事", "ordinary")
 			h.expectOrdinary(ordinary, "讲个故事")
 			if action == "clear" {
 				h.do(h.request("DELETE", "/homework", homeworkRef(ref)), 200)
@@ -858,7 +869,7 @@ func TestHomeworkFollowUpLostDuringClassification(t *testing.T) {
 			}
 			h.decide(ws, `{"intent":"`+intent+`"}`, "completed")
 			h.waitInputRetired()
-			if old.ctx.Err() == nil || old.announcement.Err() == nil || h.session.homeworkTopic.Load() != nil {
+			if topic := h.session.homeworkTopic.Load(); old.ctx.Err() == nil || old.announcement.Err() == nil || topic == nil || topic.ref != (homework.Ref{}) {
 				t.Fatal("disappeared materials still own the old hint or the next utterance")
 			}
 			h.session.mu.Lock()
@@ -868,6 +879,7 @@ func TestHomeworkFollowUpLostDuringClassification(t *testing.T) {
 				t.Fatal("invalidated input went to another model")
 			}
 			h.ask("chat", "讲个故事")
+			h.classify("讲个故事", "ordinary")
 			h.expectOrdinary(ordinary, "讲个故事")
 			h.disconnect()
 			h.noPrivateRecords()

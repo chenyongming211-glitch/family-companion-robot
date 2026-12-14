@@ -277,3 +277,47 @@ func TestRevisionConsistency(t *testing.T) {
 		})
 	}
 }
+
+func TestRevisionCorruptAdmission(t *testing.T) {
+	for _, mode := range []string{"retry", "pending", "claim"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTasks(t, dir)
+			req := submission(t)
+			task := acceptTask(t, s, family, req)
+			if mode != "pending" {
+				if err := s.Complete(family, task.Ref, result("六支"), nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := files(t, dir, "*.jpg")[0]
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b[len(b)/2] ^= 1
+			if err := os.WriteFile(path, b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "claim":
+				if got, err := s.Claim(family, task.Ref); err == nil || got.Analysis.Hint != "" {
+					t.Fatal("claimed hint after equal-size JPEG replacement")
+				}
+			case "pending", "retry":
+				if mode == "pending" {
+					req = revision(task.Ref, "duplicate", Recalculate, "")
+				}
+				if got, jpeg, err := s.Accept(family, req); err == nil || got.Status != "" || jpeg != nil {
+					t.Fatal("trusted duplicate admission after equal-size JPEG replacement")
+				}
+			}
+			if got, err := s.Progress(family); err != nil || got.Status != Failed || got.Ref != task.Ref || got.Analysis.Hint != "" {
+				t.Fatal("lost safe recovery handle")
+			}
+			if err := s.ClearCurrent(family, task.Ref); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

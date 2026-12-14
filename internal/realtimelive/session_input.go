@@ -212,9 +212,6 @@ func (s *Session) startInput(event map[string]any) error {
 	var carryText string
 	var carryPCM []byte
 	topic := s.homeworkTopic.Load()
-	if topic != nil && topic.canceled {
-		topic = nil
-	}
 	if s.heldHomework != nil && s.heldHomework.homework != topic {
 		s.releaseHeldHomeworkLocked(false)
 	}
@@ -591,7 +588,7 @@ func (s *Session) finishInput(event map[string]any) error {
 		intoID := cur.id
 		retireInputLocked(p)
 		s.mu.Unlock()
-		if p.homework != nil {
+		if p.homework != nil || s.homeworkTopic.Load() != nil {
 			return nil // A clause is still private until the joined utterance is classified.
 		}
 		return s.record("input_carried", map[string]any{"id": p.id, "into_id": intoID, "text": text, "input_decision": fields})
@@ -638,6 +635,17 @@ func (s *Session) finishInput(event map[string]any) error {
 		s.mu.Unlock()
 		s.spawn(func() { s.routeHomework(ctx, p, text, fields) })
 		return nil
+	}
+	if s.homeworkTopic.Load() != nil {
+		// The panel first opened during capture. This utterance has no
+		// authenticated panel context and cannot cross into either route.
+		s.discardInputLocked()
+		var err error
+		if s.homeworkIdleLocked() && s.homeworkActive() {
+			err = s.sendLocked(map[string]any{"type": "status", "code": "homework_idle"})
+		}
+		s.mu.Unlock()
+		return err
 	}
 	return s.promoteInputLocked(p, text, fields, nil)
 }
