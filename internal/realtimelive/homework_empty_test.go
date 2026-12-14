@@ -91,12 +91,14 @@ func TestHomeworkEmptyPrivacy(t *testing.T) {
 			}
 			h.decide(req.upstream, `{"intent":"select_photo"}`, "completed")
 			speech, data := h.nextRequest()
-			if len(data) != 1 || data["intent"] != "select_photo" || !strings.Contains(speech.settings["instructions"].(string), "选题图") || speech.settings["tools"] != nil {
+			if len(data) != 1 || data["intent"] != "select_photo" || speech.settings["tools"] != nil {
 				t.Fatal("missing private photo guidance")
 			}
 			guidance := speech.settings["instructions"].(string)
-			if !strings.Contains(guidance, "先告诉孩子还缺题图") || !strings.Contains(guidance, "取消或暂停") {
-				t.Fatal("photo guidance may imply a requested pause")
+			if !strings.Contains(guidance, "还缺题图，请在作业面板选好完整照片，再确认检查") ||
+				!strings.Contains(guidance, "不要说具体按钮名称") || !strings.Contains(guidance, "取消或暂停") ||
+				strings.Contains(guidance, "选题图") || strings.Contains(guidance, "改后再查") || strings.Contains(guidance, "换题") {
+				t.Fatal("photo guidance must work across panel states without naming buttons or implying a pause")
 			}
 			h.play(speech.upstream)
 			if got := h.waitStatus(expected); got["answer_source"] != nil || got["oral_condition"] != nil || len(h.calls) != 0 || len(ordinary) != 0 {
