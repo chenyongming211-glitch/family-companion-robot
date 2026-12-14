@@ -65,11 +65,16 @@ func NewServer(cfg Config, product *realtimestate.Product, root, build string) *
 		}
 	}
 	s := &Server{leases: map[string]*sessionLease{}, tickets: map[string]ticketBinding{}, devices: devices, initErr: initErr, cfg: cfg, product: product, root: root, build: build}
-	if s.initErr == nil && cfg.HomeworkDevice != "" {
-		if cfg.MemoryOnly || !devices.RegisteredNativeMac(cfg.HomeworkDevice) {
+	if s.initErr == nil {
+		if cfg.HomeworkDevice != "" && (cfg.MemoryOnly || !devices.RegisteredNativeMac(cfg.HomeworkDevice)) {
 			s.initErr = errors.New("invalid_homework_device")
 		} else {
 			s.homework, s.initErr = openHomework(cfg, filepath.Join(root, ".homework"))
+			if cfg.HomeworkDevice == "" && s.initErr != nil {
+				// Historical cleanup is independent of voice availability.
+				log.Print("homework_cleanup_unavailable")
+				s.initErr = nil
+			}
 		}
 	}
 	if cfg.DeviceProfilesPath != "" {
@@ -301,7 +306,7 @@ func (s *Server) Handler() http.Handler {
 		s.run(ws, dir)
 	})
 	standard := http.MaxBytesHandler(mux, 8192)
-	if s.homework == nil {
+	if s.homework == nil || s.cfg.HomeworkDevice == "" {
 		return standard
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

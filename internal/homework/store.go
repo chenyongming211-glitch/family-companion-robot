@@ -83,7 +83,9 @@ func (s *Store) Close() error {
 	return s.records.Close(context.Background())
 }
 
-func (s *Store) load(key string) (record, error) {
+// Read and validate the owning snapshot independently of the JPEG. A lost
+// photo must not prevent an authorized deletion or replacement.
+func (s *Store) snapshot(key string) (record, error) {
 	v, err := s.records.Load(context.Background(), key)
 	if errors.Is(err, ErrNotFound) {
 		// The text store's own retention sweep can run between calls.
@@ -106,10 +108,6 @@ func (s *Store) load(key string) (record, error) {
 		return record{}, recordstore.ErrCorrupt
 	}
 	r.at = v.UpdatedAt
-	info, err := os.Lstat(filepath.Join(s.dir, r.name()))
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() <= 0 || info.Size() > maxPhotoBytes {
-		return record{}, recordstore.ErrCorrupt
-	}
 	// Never infer a live job or automatic delivery from disk alone. This
 	// also covers late-restored photos and ambiguous admission failures.
 	if s.issued[key] != r.Token {
@@ -119,6 +117,25 @@ func (s *Store) load(key string) (record, error) {
 		if r.Playback == waiting || r.Playback == claimed {
 			r.Playback = Unknown
 		}
+	}
+	return r, nil
+}
+
+func (s *Store) checkPhoto(r record) error {
+	info, err := os.Lstat(filepath.Join(s.dir, r.name()))
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() <= 0 || info.Size() > maxPhotoBytes {
+		return recordstore.ErrCorrupt
+	}
+	return nil
+}
+
+func (s *Store) load(key string) (record, error) {
+	r, err := s.snapshot(key)
+	if err != nil {
+		return record{}, err
+	}
+	if err := s.checkPhoto(r); err != nil {
+		return record{}, err
 	}
 	return r, nil
 }
@@ -224,6 +241,10 @@ func (s *Store) Photo(scope Scope, ref Ref) ([]byte, error) {
 func (s *Store) change(scope Scope, ref Ref, update func(*Task) error) (Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.changeLocked(scope, ref, update)
+}
+
+func (s *Store) changeLocked(scope Scope, ref Ref, update func(*Task) error) (Task, error) {
 	r, err := s.match(scope, ref)
 	if err != nil {
 		return Task{}, err
@@ -235,6 +256,24 @@ func (s *Store) change(scope Scope, ref Ref, update func(*Task) error) (Task, er
 		return Task{}, err
 	}
 	return r.Task, nil
+}
+
+// ClearCurrent binds deletion to the exact snapshot even if its JPEG is gone.
+func (s *Store) ClearCurrent(scope Scope, ref Ref) error {
+	key, err := scope.key()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.snapshot(key)
+	if err != nil {
+		return err
+	}
+	if r.Ref != ref {
+		return ErrStale
+	}
+	return s.clear(key)
 }
 
 // Clear removes a scope's snapshot and all its photos, including orphans.

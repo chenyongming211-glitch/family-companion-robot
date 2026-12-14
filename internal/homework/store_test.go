@@ -494,3 +494,40 @@ func TestStoreFailedReplacement(t *testing.T) {
 		t.Fatal("inherited previous analysis authorization")
 	}
 }
+
+func TestStoreCompletionFailureEndsPending(t *testing.T) {
+	s := openTasks(t, t.TempDir())
+	working := s.records
+	req := submission(t)
+	first := acceptTask(t, s, family, req)
+	s.records = &failSecondSave{snapshots: working, saved: true}
+	if err := s.Complete(family, first.Ref, result("6"), nil); !errors.Is(err, syscall.EIO) {
+		t.Fatal("missing commit error", err)
+	}
+	s.records = working
+	got, err := s.Current(family)
+	if err != nil || got.Status != Unknown {
+		t.Fatalf("orphaned task %q %v", got.Status, err)
+	}
+	got, jpeg, err := s.Accept(family, req)
+	if err != nil || got.Status != Unknown || jpeg != nil {
+		t.Fatalf("retry after write failure %q %v", got.Status, err)
+	}
+	req.RequestID = "new"
+	req.Base = first.Ref
+	second := acceptTask(t, s, family, req)
+	s.records = &faultySnapshots{snapshots: working, saved: true}
+	if err := s.Complete(family, first.Ref, result("late"), nil); !errors.Is(err, syscall.EIO) {
+		t.Fatal("missing late read error")
+	}
+	s.records = working
+	if err := s.Complete(family, second.Ref, result("6"), nil); err != nil {
+		t.Fatal("stale error revoked new analysis", err)
+	}
+	if err := s.Complete(family, second.Ref, result("duplicate"), nil); !errors.Is(err, ErrStale) {
+		t.Fatal("duplicate accepted")
+	}
+	if _, err := s.Claim(family, second.Ref); err != nil {
+		t.Fatal("duplicate revoked valid result", err)
+	}
+}

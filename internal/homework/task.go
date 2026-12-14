@@ -104,13 +104,16 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	old, err := s.load(key)
+	old, err := s.snapshot(key)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return Task{}, nil, err
 	}
 	if req.RequestID == old.RequestID {
 		if old.Input != input {
 			return Task{}, nil, ErrConflict
+		}
+		if err := s.checkPhoto(old); err != nil {
+			return Task{}, nil, err
 		}
 		return old.Task, nil, nil
 	}
@@ -159,7 +162,9 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 
 // Complete records one provider outcome. Never persist provider error text.
 func (s *Store) Complete(scope Scope, ref Ref, answer Analysis, failure error) error {
-	_, err := s.change(scope, ref, func(task *Task) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.changeLocked(scope, ref, func(task *Task) error {
 		if task.Status != Pending {
 			return ErrStale
 		}
@@ -176,6 +181,13 @@ func (s *Store) Complete(scope Scope, ref Ref, answer Analysis, failure error) e
 		}
 		return nil
 	})
+	// No worker remains after a failed completion. On recovery, a still
+	// pending snapshot must read as unknown, without retrying the provider.
+	if err != nil && !errors.Is(err, ErrStale) {
+		if key, e := scope.key(); e == nil && s.issued[key] == ref.Token {
+			delete(s.issued, key)
+		}
+	}
 	return err
 }
 

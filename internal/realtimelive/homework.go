@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"familyrobot/internal/homework"
@@ -37,19 +38,35 @@ type homeworkService struct {
 	upload  sync.Mutex // TryLock before reading, held through decoding.
 	mu      sync.Mutex // Order admission, cancel, delete and job replacement.
 	cancel  context.CancelFunc
+	stops   atomic.Uint64 // Cancel/delete boundary for uploads already in flight.
 }
 
 func openHomework(cfg Config, dir string) (*homeworkService, error) {
-	v, err := homework.NewVision(cfg.URL, cfg.Key)
-	if err != nil {
-		return nil, err
+	h := &homeworkService{done: make(chan struct{})}
+	if cfg.HomeworkDevice == "" {
+		// Keep retention running for an existing private archive without
+		// creating a directory, enabling uploads or configuring a provider.
+		info, err := os.Lstat(dir)
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+			return nil, homework.ErrInvalidTask
+		}
+	} else {
+		v, err := homework.NewVision(cfg.URL, cfg.Key)
+		if err != nil {
+			return nil, err
+		}
+		h.analyze = v.AnalyzeStored
+		h.jobs = make(chan homeworkJob, 1)
 	}
 	store, err := homework.Open(dir)
 	if err != nil {
 		return nil, err
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	h := &homeworkService{store: store, analyze: v.AnalyzeStored, ctx: ctx, stop: stop, done: make(chan struct{}), jobs: make(chan homeworkJob, 1)}
+	h.store = store
+	h.ctx, h.stop = context.WithCancel(context.Background())
 	go h.run()
 	return h, nil
 }
@@ -175,6 +192,8 @@ func (s *Server) serveHomework(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homework.Task, int) {
 	var empty homework.Task
+	h := s.homework
+	stops := h.stops.Load()
 	session, scope := s.homeworkSession(r)
 	if session == nil {
 		return empty, 403
@@ -200,7 +219,6 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 			return empty, 409
 		}
 	}
-	h := s.homework
 	if upload {
 		req.TaskID = r.Header.Get("X-Homework-Task")
 		req.RequestID = r.Header.Get("X-Homework-Request")
@@ -226,6 +244,11 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 		return empty, 403
 	}
 	if upload {
+		// A retry with no base would look brand new after DELETE. Also
+		// reject a replacement still uploading when the user canceled.
+		if stops != h.stops.Load() {
+			return empty, 409
+		}
 		task, jpeg, err := h.store.AcceptContext(session.ctx, scope, req)
 		switch {
 		case errors.Is(err, homework.ErrStale), errors.Is(err, homework.ErrConflict):
@@ -242,29 +265,28 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 		}
 		return task, 200
 	}
-	task, err := h.store.Current(scope)
-	if errors.Is(err, homework.ErrNotFound) {
-		if r.Method == "GET" {
+	if r.Method == "GET" {
+		task, err := h.store.Current(scope)
+		if errors.Is(err, homework.ErrNotFound) {
 			return empty, 200
 		}
-		return empty, 409
-	}
-	if err != nil {
-		return empty, 503
-	}
-	if r.Method == "GET" {
+		if err != nil {
+			return empty, 503
+		}
 		return task, 200
 	}
-	if req.Base != task.Ref {
+	var task homework.Task
+	var err error
+	if r.Method == "DELETE" {
+		err = h.store.ClearCurrent(scope, req.Base)
+	} else {
+		err = h.store.Cancel(scope, req.Base)
+		task = homework.Task{Ref: req.Base, Status: homework.Canceled}
+	}
+	if errors.Is(err, homework.ErrStale) || errors.Is(err, homework.ErrNotFound) {
 		return empty, 409
 	}
-	if r.Method == "DELETE" {
-		err = h.store.Clear(scope)
-		task = empty
-	} else {
-		err = h.store.Cancel(scope, task.Ref)
-		task.Status = homework.Canceled
-	}
+	h.stops.Add(1)
 	if err != nil {
 		return empty, 503
 	}
