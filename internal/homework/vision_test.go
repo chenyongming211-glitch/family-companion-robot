@@ -1,0 +1,226 @@
+package homework
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"testing/iotest"
+)
+
+const (
+	testWorkspace = "study-1.cn-beijing.maas.aliyuncs.com"
+	testVisionKey = "private-test-key"
+)
+
+type visionTransport func(*http.Request) (*http.Response, error)
+
+func (f visionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	return f(req)
+}
+
+func visionPhoto(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 16, 16))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func visionResponse(code int, body string) *http.Response {
+	return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func visionBody(content string) string {
+	b, _ := json.Marshal(content)
+	return fmt.Sprintf(`{"id":"test","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%s}}]}`, b)
+}
+
+func TestNewVisionRejectsUntrustedConfig(t *testing.T) {
+	for _, endpoint := range []string{
+		"", "invalid", "wss://%zz", "ws://" + testWorkspace, "https://" + testWorkspace,
+		"wss://private@" + testWorkspace, "wss://" + testWorkspace + ":8443",
+		"wss://" + testWorkspace + ".example", "wss://dashscope.aliyuncs.com.example",
+		"wss://cn-beijing.maas.aliyuncs.com", "wss://.cn-beijing.maas.aliyuncs.com",
+		"wss://a." + testWorkspace, "wss://-a.cn-beijing.maas.aliyuncs.com",
+		"wss://dashscope-intl.aliyuncs.com", "wss://127.0.0.1/",
+	} {
+		if v, err := NewVision(endpoint, testVisionKey); v != nil || err != ErrVisionConfig {
+			t.Errorf("accepted untrusted URL %q or returned raw error: %v", endpoint, err)
+		}
+	}
+	for _, key := range []string{"", " ", "private\r\nother: header"} {
+		if v, err := NewVision("wss://"+testWorkspace, key); v != nil || err != ErrVisionConfig {
+			t.Error("bad API key did not return a fixed config error")
+		}
+	}
+}
+
+func TestVisionRequest(t *testing.T) {
+	photo := visionPhoto(t)
+	jpeg, err := NormalizePhoto(photo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ host, question string }{
+		{testWorkspace, "帮我检查这一题。"},
+		{"dashscope.aliyuncs.com", ""},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			v, err := NewVision("wss://"+tc.host+"/api-ws/v1/realtime?model=private", testVisionKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.client.Timeout <= 0 {
+				t.Fatal("request must have a deadline even without a caller deadline")
+			}
+			calls := 0
+			v.client.Transport = visionTransport(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if req.URL.String() != "https://"+tc.host+"/compatible-mode/v1/chat/completions" ||
+					req.Method != "POST" || req.Header.Get("Authorization") != "Bearer "+testVisionKey ||
+					req.Header.Get("Content-Type") != "application/json" {
+					t.Fatal("incorrect target or headers")
+				}
+				var body struct {
+					Model    string
+					Stream   *bool
+					Thinking *bool `json:"enable_thinking"`
+					Tools    json.RawMessage
+					Format   struct{ Type string } `json:"response_format"`
+					Messages []struct {
+						Role    string
+						Content json.RawMessage
+					}
+				}
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				if body.Model != "qwen3-vl-plus" || body.Stream == nil || *body.Stream || body.Thinking == nil ||
+					*body.Thinking || body.Tools != nil || body.Format.Type != "json_object" {
+					t.Fatal("expected one non-streaming JSON request with no thinking or tools")
+				}
+				var system string
+				var parts []struct {
+					Type, Text string
+					Image      struct{ URL string } `json:"image_url"`
+				}
+				if len(body.Messages) != 2 || body.Messages[0].Role != "system" || body.Messages[1].Role != "user" ||
+					json.Unmarshal(body.Messages[0].Content, &system) != nil || !strings.Contains(system, `"key_facts":"`) ||
+					json.Unmarshal(body.Messages[1].Content, &parts) != nil || len(parts) != 2 ||
+					parts[0].Type != "image_url" || parts[0].Image.URL != "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(jpeg) ||
+					parts[1].Type != "text" || parts[1].Text == "" || !strings.Contains(parts[1].Text, tc.question) {
+					t.Fatal("expected a system instruction and the normalized JPEG with a study request")
+				}
+				return visionResponse(200, visionBody(correctPaper)), nil
+			})
+			got, err := v.Analyze(t.Context(), photo, tc.question)
+			want, _ := parseAnalysis(correctPaper)
+			if err != nil || got != want || calls != 1 {
+				t.Errorf("expected one valid result, got %+v, %v, calls=%d", got, err, calls)
+			}
+		})
+	}
+}
+
+func TestVisionInvalidInputNeverSent(t *testing.T) {
+	v, err := NewVision("wss://"+testWorkspace, testVisionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.client.Transport = visionTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("unexpected remote call")
+		return nil, nil
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	photo := visionPhoto(t)
+	for _, tc := range []struct {
+		ctx      context.Context
+		photo    []byte
+		question string
+		want     error
+	}{
+		{t.Context(), []byte("private"), "", errInvalidPhoto},
+		{t.Context(), photo, strings.Repeat("字", 1025), ErrInvalidQuestion},
+		{t.Context(), photo, "\xff", ErrInvalidQuestion},
+		{ctx, photo, "", context.Canceled},
+	} {
+		if got, err := v.Analyze(tc.ctx, tc.photo, tc.question); err != tc.want || got != (Analysis{}) {
+			t.Errorf("expected no result and %v, got %+v, %v", tc.want, got, err)
+		}
+	}
+}
+
+func TestVisionFailureNoRetry(t *testing.T) {
+	photo := visionPhoto(t)
+	valid := visionBody(correctPaper)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"empty", 200, "", ErrInvalidAnalysis},
+		{"no_choices", 200, "{}", ErrInvalidAnalysis},
+		{"malformed", 200, "private", ErrInvalidAnalysis},
+		{"bad_content", 200, visionBody("private"), ErrInvalidAnalysis},
+		{"trailing", 200, valid + "{}", ErrInvalidAnalysis},
+		{"excessive", 200, valid + strings.Repeat(" ", 64<<10), ErrInvalidAnalysis},
+		{"truncated", 200, strings.Replace(valid, `"stop"`, `"length"`, 1), ErrInvalidAnalysis},
+		{"tool_calls", 200, strings.Replace(valid, `"content":`, `"tool_calls":[{}],"content":`, 1), ErrInvalidAnalysis},
+		{"wrong_role", 200, strings.Replace(valid, "assistant", "user", 1), ErrInvalidAnalysis},
+		{"redirect", 307, "", ErrVisionFailed},
+		{"http_error", 429, "private", ErrVisionFailed},
+		{"timeout", 0, "", context.DeadlineExceeded},
+		{"connection", 0, "", ErrVisionUnknown},
+		{"read_error", 200, "", ErrVisionUnknown},
+		{"cancel_during_request", 200, valid, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := NewVision("wss://"+testWorkspace, testVisionKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			v.client.Transport = visionTransport(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls > 1 {
+					t.Fatal("unexpected second submission")
+				}
+				resp := visionResponse(tc.status, tc.body)
+				switch tc.name {
+				case "redirect":
+					resp.Header.Set("Location", "https://example.invalid/")
+				case "connection":
+					return nil, errors.New("private network detail")
+				case "read_error":
+					resp.Body = io.NopCloser(iotest.ErrReader(errors.New("private detail")))
+				case "timeout":
+					return nil, context.DeadlineExceeded
+				case "cancel_during_request":
+					cancel()
+					if req.Context().Err() != context.Canceled {
+						t.Fatal("caller context was not propagated")
+					}
+				}
+				return resp, nil
+			})
+			if got, err := v.Analyze(ctx, photo, "private question"); err != tc.want || got != (Analysis{}) || calls != 1 {
+				t.Fatalf("expected one call, no result and %v, got calls=%d, %+v, %v", tc.want, calls, got, err)
+			}
+		})
+	}
+}
