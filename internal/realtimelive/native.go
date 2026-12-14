@@ -369,9 +369,17 @@ func (n *Native) Stream(ctx context.Context, pcm []byte, emit func(string, []byt
 //
 // The answer path submits the user's speech as audio. A rescue line is written
 // before that audio exists, so this path carries the item as text and appends no
-// audio at all. Only the rescue line uses it; answers stay on Stream.
-func (n *Native) StreamText(ctx context.Context, text string, emit func(string, []byte) error) (err error) {
-	audit, e := newIntent(n.dir, "live_rescue_line", n.cfg.Synthetic, n.cfg.MemoryOnly)
+// audio at all. Ordinary answers stay on Stream.
+func (n *Native) StreamText(ctx context.Context, text string, emit func(string, []byte) error) error {
+	return n.streamText(ctx, text, emit, nil)
+}
+
+func (n *Native) streamText(ctx context.Context, text string, emit func(string, []byte) error, homeworkAllowed func() bool) (err error) {
+	stage := "live_rescue_line"
+	if homeworkAllowed != nil {
+		stage = "homework_speech"
+	}
+	audit, e := newIntent(n.dir, stage, n.cfg.Synthetic, n.cfg.MemoryOnly)
 	if e != nil {
 		return e
 	}
@@ -391,8 +399,14 @@ func (n *Native) StreamText(ctx context.Context, text string, emit func(string, 
 		}
 	}()
 	item := map[string]any{"type": "conversation.item.create", "item": map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": text}}}}
+	if homeworkAllowed != nil && (ctx.Err() != nil || !homeworkAllowed()) {
+		return context.Canceled
+	}
 	if err = n.write(item); err != nil {
 		return err
+	}
+	if homeworkAllowed != nil && (ctx.Err() != nil || !homeworkAllowed()) {
+		return context.Canceled
 	}
 	if err = n.write(map[string]any{"type": "response.create", "response": map[string]any{"modalities": []string{"text", "audio"}}}); err != nil {
 		return err
@@ -432,7 +446,7 @@ func (n *Native) StreamText(ctx context.Context, text string, emit func(string, 
 				return er
 			}
 		case "response.audio_transcript.delta":
-			if event["response_id"] != identity {
+			if homeworkAllowed != nil || event["response_id"] != identity {
 				continue
 			}
 			if v, ok := event["delta"].(string); ok {
@@ -442,7 +456,7 @@ func (n *Native) StreamText(ctx context.Context, text string, emit func(string, 
 				return er
 			}
 		case "response.audio_transcript.done":
-			if event["response_id"] != identity {
+			if homeworkAllowed != nil || event["response_id"] != identity {
 				continue
 			}
 			if v, ok := event["transcript"].(string); ok {
@@ -462,7 +476,11 @@ func (n *Native) StreamText(ctx context.Context, text string, emit func(string, 
 			if r["status"] != "completed" || size == 0 {
 				return errors.New("response_terminal")
 			}
-			if er = audit.update(map[string]any{"state": "completed", "output_samples": size / 2, "text": transcript}); er != nil {
+			fields := map[string]any{"state": "completed", "output_samples": size / 2}
+			if homeworkAllowed == nil {
+				fields["text"] = transcript
+			}
+			if er = audit.update(fields); er != nil {
 				return er
 			}
 			completed = true

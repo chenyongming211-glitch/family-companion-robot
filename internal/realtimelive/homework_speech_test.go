@@ -1,0 +1,550 @@
+package realtimelive
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"familyrobot/internal/homework"
+	"familyrobot/internal/realtimestate"
+	"github.com/gorilla/websocket"
+)
+
+type homeworkSpeechRequest struct {
+	upstream *websocket.Conn
+	settings map[string]any
+	item     map[string]any
+}
+
+type homeworkSpeechClient struct {
+	*homeworkClient
+	session  *Session
+	scope    homework.Scope
+	calls    <-chan homeworkCall
+	requests chan homeworkSpeechRequest
+}
+
+func newHomeworkSpeechClient(t *testing.T, route string, panel bool) *homeworkSpeechClient {
+	c := newHomeworkClient(t)
+	h := &homeworkSpeechClient{homeworkClient: c, calls: c.calls(), requests: make(chan homeworkSpeechRequest, 4)}
+	var err error
+	c.app.product, err = realtimestate.LoadProduct("../../config/product-identity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		ws.WriteJSON(map[string]string{"type": "session.created"})
+		var settings, item map[string]any
+		for {
+			var event map[string]any
+			if ws.ReadJSON(&event) != nil {
+				return
+			}
+			switch event["type"] {
+			case "session.update":
+				settings = object(event["session"])
+				ws.WriteJSON(map[string]any{"type": "session.updated", "session": map[string]bool{"enable_search": false}})
+			case "conversation.item.create":
+				item = object(event["item"])
+			case "response.create":
+				h.requests <- homeworkSpeechRequest{ws, settings, item}
+			}
+		}
+	}))
+	t.Cleanup(provider.Close)
+	search := true
+	c.app.cfg.URL = "ws" + strings.TrimPrefix(provider.URL, "http")
+	c.app.cfg.Voice = "test-voice"
+	c.app.cfg.Search = &search
+	c.app.cfg.VoiceRouteForDevice = func(string) (string, error) { return route, nil }
+	c.connect(true)
+	if panel {
+		c.waitStatus("empty")
+	}
+	h.session, h.scope = c.app.homeworkSession(c.request("GET", "/homework", ""))
+	if h.session == nil {
+		t.Fatal("missing registered session")
+	}
+	return h
+}
+
+func (h *homeworkSpeechClient) submit(answer homework.Analysis) homework.Ref {
+	h.t.Helper()
+	h.do(h.request("POST", "/homework", ""), 200)
+	call := nextHomeworkCall(h.t, h.calls, hwFirst)
+	call.result <- answer
+	return call.ref
+}
+
+func (h *homeworkSpeechClient) speech() *websocket.Conn {
+	h.t.Helper()
+	select {
+	case req := <-h.requests:
+		settings := req.settings
+		if settings["enable_search"] != false || settings["tools"] != nil || object(object(settings["audio"])["output"])["voice"] != "test-voice" {
+			h.t.Fatal("explanation did not use the current voice with tools and search disabled")
+		}
+		task, err := h.app.homework.store.Current(h.scope)
+		if err != nil || task.Playback != "claimed" {
+			h.t.Fatal("voice requested before durable claim")
+		}
+		text, _ := settings["instructions"].(string)
+		if !strings.Contains(text, "小满") || !strings.Contains(text, "补拍") || strings.Contains(text, "private") || strings.Contains(text, "unrelated") {
+			h.t.Fatal("unexpected instructions or private study material mixed into instructions")
+		}
+		content, ok := req.item["content"].([]any)
+		if !ok || len(content) != 1 || req.item["role"] != "user" {
+			h.t.Fatal("expected one isolated data item")
+		}
+		var input homework.Analysis
+		raw, _ := object(content[0])["text"].(string)
+		if json.Unmarshal([]byte(raw), &input) != nil || input != task.Analysis {
+			h.t.Fatal("voice did not receive the verified analysis")
+		}
+		return req.upstream
+	case <-time.After(3 * time.Second):
+		h.t.Fatal("saved Mac result never reached the voice model")
+		return nil
+	}
+}
+
+func sendHomeworkAudio(t *testing.T, conn *websocket.Conn, packets int, complete bool) {
+	t.Helper()
+	for _, event := range []map[string]any{
+		{"type": "response.created", "response": map[string]string{"id": "hint"}},
+		{"type": "response.audio_transcript.done", "response_id": "hint", "transcript": "private-spoken-hint"},
+		{"type": "response.audio.delta", "response_id": "hint", "delta": base64.StdEncoding.EncodeToString(make([]byte, 2880*packets))},
+	} {
+		if err := conn.WriteJSON(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if complete {
+		if err := conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]string{"id": "hint", "status": "completed"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (h *homeworkSpeechClient) readAudio(terminal string) (int64, int64) {
+	h.t.Helper()
+	var id, sent int64
+	h.ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		kind, b, err := h.ws.ReadMessage()
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if kind == websocket.BinaryMessage {
+			if len(b) <= 4 || id == 0 || int64(binary.BigEndian.Uint32(b)) != id {
+				h.t.Fatal("bad audio packet")
+			}
+			sent += 1440
+			if terminal == "packet" {
+				return id, sent
+			}
+			continue
+		}
+		event, err := decodeObject(b)
+		if err != nil || event["session_id"] != h.sessionID || strings.Contains(string(b), "private") {
+			h.t.Fatal("bad scope or private transcript in wire event")
+		}
+		switch event["type"] {
+		case "begin":
+			id, _ = wireInteger(event["id"])
+		case "status":
+			if event["code"] == "turn_failed" {
+				h.t.Fatal("voice failed")
+			}
+		case terminal:
+			endID, _ := wireInteger(event["id"])
+			if id != endID || sent == 0 {
+				h.t.Fatal("empty or mismatched presentation")
+			}
+			return id, sent
+		default:
+			h.t.Fatalf("unexpected event %v", event["type"])
+		}
+	}
+}
+
+func (h *homeworkSpeechClient) receipt(id, completed, accepted int64, terminal string) {
+	h.t.Helper()
+	if err := h.ws.WriteJSON(map[string]any{"type": "receipt", "session_id": h.sessionID, "id": id, "completed": completed, "accepted": accepted, "basis": "CoreAudio_dataPlayedBack", "terminal": terminal}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *homeworkSpeechClient) playback(want string) homework.Task {
+	h.t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		task, err := h.app.homework.store.Current(h.scope)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if task.Playback == want {
+			return task
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("playback=%q want %q", task.Playback, want)
+		}
+	}
+}
+
+var homeworkHint = homework.Analysis{Problem: "private-24分给4组", Answer: "24×4", KeyFacts: "24是总数", Verdict: "incorrect", Reason: "平均分", Hint: "private-先想想总数"}
+
+func TestHomeworkSpeechOneClaimAndPlayback(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	ref := h.submit(homeworkHint)
+	sendHomeworkAudio(t, h.speech(), 2, true)
+	id, sent := h.readAudio("end")
+	if task, err := h.app.homework.store.Current(h.scope); err != nil || task.Playback != "claimed" {
+		t.Fatal("sending is not playback")
+	}
+	h.receipt(id, 0, sent, "progress")
+	h.receipt(id, 1440, sent, "progress")
+	h.playback(homework.Started)
+	h.receipt(id, sent, sent, "played")
+	task := h.playback(homework.Played)
+	if task.Ref != ref || task.Analysis != homeworkHint {
+		t.Fatal("playback changed saved analysis")
+	}
+	if _, err := h.app.homework.store.Claim(h.scope, ref); err != homework.ErrStale {
+		t.Fatal("replayed claim")
+	}
+	h.disconnect()
+	if err := filepath.WalkDir(h.session.directory, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if strings.Contains(string(b), "private-") {
+			t.Fatalf("study material leaked to %s", entry.Name())
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHomeworkSpeechWaitsForInputAndPlayback(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	s := h.session
+	old := s.addTurn()
+	s.mu.Lock()
+	old.turn.User = "unrelated-user"
+	old.turn.Begun, old.turn.Ended = true, true
+	old.turn.Sent, old.turn.Accepted, old.turn.Completed = 1440, 1440, 1440
+	close(old.done)
+	if s.homeworkIdleLocked() {
+		t.Error("all progress without played released the Mac player")
+	}
+	s.output = nil
+	if s.homeworkIdleLocked() {
+		t.Error("detached playback still awaits its receipt")
+	}
+	old.turn.SealForDrain()
+	s.mu.Unlock()
+	for _, terminal := range []string{"played", "drained"} {
+		if err := s.receiveReceipt(map[string]any{"id": int64(1), "completed": int64(1440), "accepted": int64(1440), "basis": "CoreAudio_dataPlayedBack", "terminal": terminal}); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		if s.homeworkIdleLocked() != (terminal == "drained") {
+			t.Error("played arrived before outstanding drain")
+		}
+		s.mu.Unlock()
+	}
+	if err := s.startInput(map[string]any{"item_id": "talk"}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	_ = s.ring.Append(make([]byte, 640))
+	s.mu.Unlock()
+	if err := s.stopInput(map[string]any{"item_id": "talk"}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	if s.lastInput == nil || !s.lastInput.ended || s.homeworkIdleLocked() {
+		t.Error("pending final transcript counted as idle")
+	}
+	s.mu.Unlock()
+	h.submit(homeworkHint)
+	h.waitStatus("ready")
+	if task, err := h.app.homework.store.Current(h.scope); err != nil || task.Playback != "waiting" {
+		t.Fatal("claimed during unresolved input")
+	}
+	if err := s.finishInput(map[string]any{"item_id": "talk", "transcript": ""}); err != nil {
+		t.Fatal(err)
+	}
+	sendHomeworkAudio(t, h.speech(), 1, true)
+	id, sent := h.readAudio("end")
+	if id <= old.turn.ID {
+		t.Fatal("reused prior id")
+	}
+	h.receipt(id, sent, sent, "played")
+	h.playback(homework.Played)
+	next := s.addTurn()
+	history, err := s.settle(next.ctx, next)
+	var data realtimestate.ConversationState
+	if err != nil || json.Unmarshal([]byte(history), &data) != nil || len(data.RecentTurns) != 1 || data.RecentTurns[0].User != "unrelated-user" {
+		t.Fatal("ordinary conversation did not isolate the explanation")
+	}
+}
+
+func TestHomeworkSpeechOnlyInitiatingMac(t *testing.T) {
+	for _, route := range []string{"A", "B", "C"} {
+		t.Run(route, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, route, false)
+			s := h.session
+			if (s.homeworkReady != nil) != (route == "C") {
+				t.Fatal("automatic delivery enabled on wrong route")
+			}
+			// Inspect the acceptance boundary without introducing a timer race
+			// between HTTP completion, a panel GET and the asynchronous worker.
+			worker := homeworkService{ctx: s.ctx, jobs: make(chan homeworkJob, 1)}
+			worker.replace(h.scope, homework.Ref{}, s)
+			if (<-worker.jobs).session != nil {
+				t.Fatal("voice-only upload acquired a delivery session")
+			}
+			h.waitStatus("empty")
+			worker.replace(h.scope, homework.Ref{}, s)
+			job := <-worker.jobs
+			if (job.session == s) != (route == "C") {
+				t.Fatal("panel attached wrong recipient")
+			}
+			worker.cancel()
+		})
+	}
+	t.Run("reconnect", func(t *testing.T) {
+		h := newHomeworkSpeechClient(t, "C", true)
+		h.do(h.request("POST", "/homework", ""), 200)
+		call := nextHomeworkCall(t, h.calls, hwFirst)
+		h.disconnect()
+		h.connect(true)
+		h.do(h.request("GET", "/homework", ""), 200)
+		call.result <- homeworkHint
+		h.waitStatus("ready")
+		if h.session.homeworkActive() {
+			t.Fatal("new lease revived previous speaker")
+		}
+		if task, err := h.app.homework.store.Current(h.scope); err != nil || task.Playback != "waiting" {
+			t.Fatal("reconnect auto-claimed earlier work")
+		}
+	})
+}
+
+func TestHomeworkSpeechStopsSending(t *testing.T) {
+	for _, action := range []string{"interrupt", "cancel", "clear", "replace", "disconnect", "revoke"} {
+		t.Run(action, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, "C", true)
+			ref := homeworkRef(h.submit(homeworkHint))
+			ws := h.speech()
+			sendHomeworkAudio(t, ws, 1, false)
+			id, sent := h.readAudio("packet")
+			s := h.session
+			s.mu.Lock()
+			rt := s.output
+			s.mu.Unlock()
+			if rt == nil || rt.asr != nil {
+				t.Fatal("private audio entered the ordinary output recognizer")
+			}
+			switch action {
+			case "interrupt":
+				if err := s.startInput(map[string]any{"item_id": "stop"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.previewInput(map[string]any{"item_id": "stop", "text": "等等"}); err != nil {
+					t.Fatal(err)
+				}
+			case "cancel":
+				h.do(h.request("POST", "/homework/cancel", ref), 200)
+			case "clear":
+				h.do(h.request("DELETE", "/homework", ref), 200)
+			case "replace":
+				r := h.request("POST", "/homework", ref)
+				r.Header.Set("X-Homework-Request", hwSecond)
+				h.do(r, 200)
+				nextHomeworkCall(t, h.calls, hwSecond).result <- homework.Analysis{Verdict: "insufficient", Reason: "private-blur", Clarification: "private-group-count"}
+				h.waitStatus("retake")
+			case "disconnect":
+				h.disconnect()
+				h.playback(homework.Unknown)
+				return
+			case "revoke":
+				h.app.mu.Lock()
+				h.app.leases[h.id].revoked = true
+				h.app.mu.Unlock()
+				if ok, _ := s.binary(rt, []byte{1}); ok {
+					t.Fatal("sent after lease withdrawal")
+				}
+				ws.WriteJSON(map[string]any{"type": "response.audio.delta", "response_id": "hint", "delta": base64.StdEncoding.EncodeToString(make([]byte, 2880))})
+			}
+			var drain map[string]any
+			if err := h.ws.ReadJSON(&drain); err != nil || drain["type"] != "drain" || drain["id"] != float64(id) || drain["sent"] != float64(sent) {
+				t.Fatalf("withdrawal did not seal exactly the old packets: %v", err)
+			}
+			h.receipt(id, sent, sent, "drained")
+			select {
+			case <-rt.turn.DrainDone:
+			case <-time.After(3 * time.Second):
+				t.Fatal("drain not settled")
+			}
+			if ok, _ := s.binary(rt, []byte{1}); ok {
+				t.Fatal("sent after withdrawal")
+			}
+			switch action {
+			case "interrupt", "revoke":
+				task := h.playback(homework.Unknown)
+				if task.Status != homework.Ready || task.Analysis != homeworkHint {
+					t.Fatal("interruption discarded analysis")
+				}
+				if _, err := h.app.homework.store.Claim(h.scope, task.Ref); err != homework.ErrStale {
+					t.Fatal("interruption rearmed explanation")
+				}
+			case "replace":
+				sendHomeworkAudio(t, h.speech(), 1, true)
+				newID, n := h.readAudio("end")
+				if newID == id {
+					t.Fatal("replacement reused the old playback identity")
+				}
+				h.receipt(newID, n, n, "played")
+				if task := h.playback(homework.Played); task.RequestID != hwSecond || task.Status != homework.Retake {
+					t.Fatal("old playback attached to new work")
+				}
+			case "clear":
+				h.waitStatus("empty")
+			case "cancel":
+				h.waitStatus("canceled")
+			}
+		})
+	}
+}
+
+func TestHomeworkSpeechRevokedBeforeReceipt(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	s := h.session
+	// Apply the exact receipt synchronously before the connection teardown.
+	rt := s.addTurn()
+	s.mu.Lock()
+	rt.turn.Sent, rt.turn.Begun, rt.turn.Ended = 1440, true, true
+	rt.homeworkAllowed = s.homeworkActive
+	s.mu.Unlock()
+	h.app.mu.Lock()
+	h.app.leases[h.id].revoked = true
+	h.app.mu.Unlock()
+	if err := s.receiveReceipt(map[string]any{"id": rt.turn.ID, "completed": int64(1440), "accepted": int64(1440), "basis": "CoreAudio_dataPlayedBack", "terminal": "played"}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rt.homeworkPlayed || !rt.turn.PlaybackFinal {
+		t.Fatal("revoked receipt counted as homework playback")
+	}
+
+}
+
+func TestHomeworkSpeechFailureLeavesVoiceRunning(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	h.submit(homeworkHint)
+	if err := h.speech().WriteJSON(map[string]string{"type": "error", "message": "private-provider-error"}); err != nil {
+		t.Fatal(err)
+	}
+	h.playback(homework.Unknown)
+	h.waitStatus("ready")
+	s := h.session
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil || !s.homeworkIdleLocked() || s.terminalFailure() != "" {
+		t.Error("provider failure stranded the voice session")
+	}
+}
+
+func TestHomeworkSpeechShutdown(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	h.submit(homeworkHint)
+	sendHomeworkAudio(t, h.speech(), 1, true)
+	id, sent := h.readAudio("end")
+	h.receipt(id, 1440, sent, "progress")
+	h.playback(homework.Started)
+	if err := h.app.CloseActive(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	store, err := homework.Open(filepath.Join(h.app.root, ".homework"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if task, err := store.Current(h.scope); err != nil || task.Playback != homework.Unknown {
+		t.Fatalf("shutdown lost final uncertainty: %q %v", task.Playback, err)
+	}
+}
+
+func TestHomeworkSpeechStoreLifetime(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".homework")
+	synctest.Test(t, func(t *testing.T) {
+		h, err := openHomework(Config{HomeworkDevice: "test", URL: "wss://dashscope.aliyuncs.com", Key: "synthetic"}, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Hold the last playback write across the analysis worker's exit.
+		h.speech.Add(1)
+		done := make(chan error, 1)
+		go func() { done <- h.close() }()
+		synctest.Wait()
+		if _, err := h.store.Current(homework.Scope{Owner: "test", Device: "test"}); err != homework.ErrNotFound {
+			t.Errorf("store closed before playback settlement: %v", err)
+		}
+		h.speech.Done()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestHomeworkSpeechNoSubmissionAfterHandshake(t *testing.T) {
+	server, client := testSocket(t)
+	n := NewNative(Config{Synthetic: true}, t.TempDir())
+	n.conn = server
+	if err := n.streamText(t.Context(), "private-photo", nil, func() bool { return false }); err != context.Canceled {
+		t.Fatal("revoked after handshake but before submission")
+	}
+	if err := server.WriteJSON(map[string]string{"type": "done"}); err != nil {
+		t.Fatal(err)
+	}
+	var event map[string]any
+	if err := client.ReadJSON(&event); err != nil || event["type"] != "done" {
+		t.Fatal("withdrawn task sent to provider")
+	}
+}
+
+func TestHomeworkSpeechMemoryIsolation(t *testing.T) {
+	s := NewSession(nil, Config{}, t.TempDir(), nil)
+	defer s.cancel()
+	s.memory = &sessionMemory{}
+	s.rec.owner.SessionID = strings.Repeat("a", 32)
+	s.addTurn().turn.User = "ordinary"
+	rt := s.addTurn()
+	rt.homeworkAllowed = func() bool { return true }
+	// Even an accidentally populated reference cannot become recall data.
+	rt.turn.User, rt.turn.Generated = "private-input", "private-spoken-hint"
+	rt.turn.Sent, rt.turn.Completed, rt.turn.Ended = 1440, 1440, true
+	if data := s.memorySnapshotLocked(); len(data.Turns) != 1 || data.Turns[0].User != "ordinary" {
+		t.Fatal("private turn entered recoverable memory")
+	}
+}

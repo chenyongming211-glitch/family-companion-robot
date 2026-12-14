@@ -21,9 +21,10 @@ import (
 var homeworkID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 
 type homeworkJob struct {
-	ctx   context.Context
-	scope homework.Scope
-	ref   homework.Ref
+	ctx     context.Context
+	scope   homework.Scope
+	ref     homework.Ref
+	session *Session // Only the initiating connection may announce this result.
 }
 
 // Only one device can be authorized. One worker runs at most one provider
@@ -35,8 +36,9 @@ type homeworkService struct {
 	stop    context.CancelFunc
 	done    chan struct{}
 	jobs    chan homeworkJob
-	upload  sync.Mutex // TryLock before reading, held through decoding.
-	mu      sync.Mutex // Order admission, cancel, delete and job replacement.
+	speech  sync.WaitGroup // Finish playback evidence before closing the store.
+	upload  sync.Mutex     // TryLock before reading, held through decoding.
+	mu      sync.Mutex     // Order admission, cancel, delete and job replacement.
 	cancel  context.CancelFunc
 	stops   atomic.Uint64 // Cancel/delete boundary for uploads already in flight.
 }
@@ -93,8 +95,17 @@ func (h *homeworkService) run() {
 				err = ctx.Err()
 			}
 			cancel()
-			if err := h.store.Complete(job.scope, job.ref, answer, err); err != nil && !errors.Is(err, homework.ErrStale) && !errors.Is(err, homework.ErrNotFound) {
-				log.Print("homework_result_save_failed")
+			if saveErr := h.store.Complete(job.scope, job.ref, answer, err); saveErr != nil {
+				if !errors.Is(saveErr, homework.ErrStale) && !errors.Is(saveErr, homework.ErrNotFound) {
+					log.Print("homework_result_save_failed")
+				}
+			} else if err == nil && job.session != nil && job.ctx.Err() == nil {
+				// Sole producer. A newer result always retires its predecessor.
+				select {
+				case <-job.session.homeworkReady:
+				default:
+				}
+				job.session.homeworkReady <- job
 			}
 		}
 	}
@@ -103,13 +114,14 @@ func (h *homeworkService) run() {
 func (h *homeworkService) close() error {
 	h.stop()
 	<-h.done
+	h.speech.Wait()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.store.Close()
 }
 
 // Caller holds h.mu. Superseded work is canceled only after durable admission.
-func (h *homeworkService) replace(scope homework.Scope, ref homework.Ref) {
+func (h *homeworkService) replace(scope homework.Scope, ref homework.Ref, session *Session) {
 	if h.cancel != nil {
 		h.cancel()
 	}
@@ -119,7 +131,10 @@ func (h *homeworkService) replace(scope homework.Scope, ref homework.Ref) {
 	}
 	ctx, cancel := context.WithCancel(h.ctx)
 	h.cancel = cancel
-	h.jobs <- homeworkJob{ctx, scope, ref}
+	if !session.homeworkPanel.Load() || session.homeworkReady == nil {
+		session = nil
+	}
+	h.jobs <- homeworkJob{ctx, scope, ref, session}
 }
 
 func (s *Server) enableHomework(session *Session) bool {
@@ -133,6 +148,15 @@ func (s *Server) enableHomework(session *Session) bool {
 	session.homeworkActive = func() bool {
 		owner := session.rec.owner
 		return s.activeHomeworkSession(owner.DeviceID, owner.SessionID) == session
+	}
+	if session.voiceRoute == "C" && session.product != nil {
+		session.homeworkReady = make(chan homeworkJob, 1)
+		session.homeworkWake = make(chan struct{}, 1)
+		s.homework.speech.Add(1)
+		session.spawn(func() {
+			defer s.homework.speech.Done()
+			session.runHomework(s.homework.store)
+		})
 	}
 	return true
 }
@@ -273,7 +297,7 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 			return empty, 503
 		}
 		if jpeg != nil {
-			h.replace(scope, task.Ref)
+			h.replace(scope, task.Ref, session)
 		}
 		return task, 200
 	}

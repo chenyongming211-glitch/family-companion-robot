@@ -133,6 +133,7 @@ func inputText(value any) (text string, bounded, meaningful bool) {
 func (s *Session) discardInputLocked() {
 	retireInputLocked(s.lastInput)
 	s.lastInput = nil
+	s.wakeHomework()
 }
 
 func (s *Session) closeInputs() {
