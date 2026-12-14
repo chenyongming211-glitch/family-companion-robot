@@ -100,3 +100,18 @@ picker{margin-top:16rpx;padding:26rpx 24rpx;min-height:96rpx;border:2rpx solid #
 .family-page .memory-source {background:#eeedfa; color:#5750a8; font-weight:500;}
 .family-page .memory-clear {background:rgba(161,61,89,.08); color:#a13d59; font-weight:500;}
 .family-page button[disabled] {background:#e4e7f3; color:#79809b;}
+
+.study-entry {display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; color:#5049ac; font-size:26rpx;}
+.study {max-width:720px; margin:0 auto; padding:24px 16px; font-size:16px;}
+.study .family-heading {font-size:26px; margin:0;}
+.study .family-card {padding:20px; margin:16px 0; border-radius:18px;}
+.study .family-title {font-size:20px;}
+.study .family-notice, .study .family-label {margin-top:12px; padding:0;}
+.study-note {color:#636987; line-height:1.6; margin-top:6px; font-size:15px;}
+.study button {margin:16px 0 0; font-size:17px; padding:12px; min-height:48px; width:100%; border-radius:12px;}
+.study .study-secondary {color:#5049ac; background:#eeedfa;}
+.study-actions, .study-counts {display:flex; gap:12px; text-align:center;}
+.study-actions button, .study-counts > view {flex:1;}
+.study-counts {margin:12px 0; padding:12px; background:#f4f6ff; color:#505677; border-radius:12px;}
+.study-counts > view > view {font-weight:600; color:#363277;}
+.study image {display:block; width:100%; margin-top:16px; border-radius:12px;}

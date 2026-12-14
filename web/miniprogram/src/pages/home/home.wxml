@@ -2,6 +2,10 @@
   <view class="family-heading">
     我的家庭
   </view>
+  <navigator class="family-card study-entry" url="/pages/study/study">
+    <view class="family-title">平板自检</view>
+    <view>试录放、拍题 · 无需登录 ›</view>
+  </navigator>
   <view class="family-error" wx:if="{{error}}">
     {{error}}
   </view>

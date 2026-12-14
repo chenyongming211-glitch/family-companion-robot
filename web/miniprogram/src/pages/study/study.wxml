@@ -1,0 +1,34 @@
+<view class="family-page study">
+  <view class="family-heading">平板自检</view>
+  <view class="study-note">仅本机测试，声音和照片不上传，离开清理。</view>
+  <view wx:if="{{device}}" class="study-note">{{device}}</view>
+  <view class="family-card">
+    <view class="family-title">试试边放边录</view>
+    <view class="study-note">打开外放。听到三声提示音时，试着说一句话。</view>
+    <view class="family-notice" wx:if="{{audioNote}}">{{audioNote}}</view>
+    <block wx:if="{{result}}">
+      <view class="study-counts">
+        <view>播放前<view>{{before ? before + ' 帧' : '未收到帧'}}</view></view>
+        <view>播放中<view>{{during ? during + ' 帧' : '未收到帧'}}</view></view>
+      </view>
+      <view class="study-note">帧数只表示收到麦克风数据，不能判断人声或回声消除效果。</view>
+      <view class="family-label">你听见提示音了吗？</view>
+      <view class="study-actions">
+        <button class="{{heard === 'yes' ? '' : 'study-secondary'}}" bindtap="confirmSound" data-answer="yes">听见了</button>
+        <button class="{{heard === 'no' ? '' : 'study-secondary'}}" bindtap="confirmSound" data-answer="no">没听见</button>
+      </view>
+    </block>
+    <button wx:if="{{testing}}" class="memory-clear" bindtap="stopAudio">停止测试</button>
+    <button wx:else bindtap="startAudio" disabled="{{taking}}">{{audioNote ? '再测一次' : '开始录放测试'}}</button>
+  </view>
+  <view class="family-card">
+    <view class="family-title">拍一道题</view>
+    <view class="study-note">对准纸面，拍全题目和作答。看看小字和符号是否清楚。</view>
+    <view class="family-notice" wx:if="{{photoNote}}">{{photoNote}}</view>
+    <image wx:if="{{photo}}" src="{{photo}}" mode="widthFix" binderror="photoError" data-path="{{photo}}"/>
+    <view class="study-actions">
+      <button bindtap="takePhoto" disabled="{{testing || taking}}">{{photo ? '重拍' : '打开相机'}}</button>
+      <button wx:if="{{photo}}" bindtap="removePhoto" class="study-secondary">移除预览</button>
+    </view>
+  </view>
+</view>
