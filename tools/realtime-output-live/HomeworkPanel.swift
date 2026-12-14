@@ -46,8 +46,6 @@ final class HomeworkPanel: NSView {
     private let endpoint: HomeworkEndpoint
     private let session = HomeworkTransport.open()
     private var flow = HomeworkFlow()
-    private var imageData: Data?
-    private var newQuestion = false
     private var poll: DispatchWorkItem?
     private var request: URLSessionDataTask?
     private var picker: NSOpenPanel?
@@ -127,27 +125,26 @@ final class HomeworkPanel: NSView {
         session.invalidateAndCancel()
         picker?.cancel(nil)
         if let sheet = confirmation?.window { window?.endSheet(sheet, returnCode: .cancel) }
-        imageData = nil
         preview.image = nil
         text.string = ""
         removeFromSuperview()
     }
 
     private func render(_ notice: String? = nil) {
-        let draft = imageData != nil
+        let draft = flow.draft != nil
         let hasTask = flow.current?.ref != nil
         title.stringValue = draft ? "检查前确认题图" : "一起看题"
         placeholder.isHidden = preview.image != nil || flow.current == nil
         placeholder.stringValue = hasTask ? "上次的题图仅在提交时预览" : "每次一道题，拍清题目和你的答案"
-        text.string = notice ?? flow.current?.message ?? "正在读取上一次的检查进度…"
+        text.string = notice ?? flow.message ?? "正在读取上一次的检查进度…"
         text.scrollToBeginningOfDocument(nil)
         choose.title = draft ? "重选" : (hasTask ? "改后再查" : "选题图")
-        choose.isHidden = flow.current == nil
+        choose.isHidden = flow.current == nil || (draft && flow.checkTitle == nil)
         change.isHidden = draft || !hasTask
-        check.title = newQuestion || !hasTask ? "检查" : "再检查"
-        check.isHidden = !draft
+        check.title = flow.checkTitle ?? "检查"
+        check.isHidden = flow.checkTitle == nil
         discard.isHidden = !draft
-        refresh.isHidden = draft
+        refresh.isHidden = draft && flow.current != nil
         stop.isHidden = draft || flow.current?.status != .pending
         clear.isHidden = draft || !hasTask
         for b in [choose, change, check, discard, refresh, stop, clear] { b.isEnabled = !flow.busy }
@@ -157,7 +154,7 @@ final class HomeworkPanel: NSView {
         guard let window, !flow.busy, flow.current != nil else { return }
         poll?.cancel()
         let token = flow.begin()
-        let changing = imageData == nil ? sender === change : newQuestion
+        let changing = flow.draft?.newQuestion ?? (sender === change)
         let panel = NSOpenPanel()
         picker = panel
         panel.allowedContentTypes = [.jpeg, .png]
@@ -180,8 +177,7 @@ final class HomeworkPanel: NSView {
                     do {
                         let data = try prepared.get()
                         guard let image = NSImage(data: data) else { throw HomeworkError.invalid }
-                        self.imageData = data
-                        self.newQuestion = changing
+                        self.flow.prepareDraft(data, newQuestion: changing)
                         self.previewRef = nil
                         self.preview.image = image
                         self.render("确认题目和作答清晰后再点检查。题图会发到云端分析，7 天后到期并定期清理。对话中可主动清除。")
@@ -195,7 +191,7 @@ final class HomeworkPanel: NSView {
     }
 
     @objc private func discardImage() {
-        imageData = nil
+        flow.discardDraft()
         preview.image = nil
         previewRef = nil
         render()
@@ -203,8 +199,7 @@ final class HomeworkPanel: NSView {
     }
 
     @objc private func submit() {
-        guard let data = imageData, !flow.busy, let action = try? flow.submit(data, newQuestion: newQuestion) else { return }
-        imageData = nil
+        guard let action = flow.confirmDraft() else { return }
         send(action)
     }
 
@@ -236,7 +231,7 @@ final class HomeworkPanel: NSView {
     func homeworkChanged() { scheduleRead(changed: true) }
 
     private func scheduleRead(changed: Bool = false) {
-        switch flow.nextRead(changed: changed, hasDraft: imageData != nil) {
+        switch flow.nextRead(changed: changed) {
         case .none: return
         case .now: send(.read, notice: "正在同步检查进度…"); return
         case .poll: break
@@ -265,19 +260,19 @@ final class HomeworkPanel: NSView {
                     self.request = nil
                     do {
                         let result = try outcome.get()
-                        guard self.flow.receive(result, for: token, action: action) else { throw HomeworkError.stale }
+                        guard self.flow.receive(result, for: token, action: action) else { throw HomeworkError.uncertain }
                         if case .submit = action { self.previewRef = result.ref }
-                        if self.previewRef != result.ref || result.ref == nil {
+                        if self.flow.draft == nil && (self.previewRef != result.ref || result.ref == nil) {
                             self.preview.image = nil
                             self.previewRef = nil
                         }
                         self.render()
                         self.scheduleRead()
-                    } catch { self.failure(error) }
+                    } catch { self.failure(error, action: action) }
                 }
             }
             request?.resume()
-        } catch { failure(error) }
+        } catch { failure(error, action: action) }
     }
 
     private func actionMessage(_ action: HomeworkAction) -> String {
@@ -285,15 +280,18 @@ final class HomeworkPanel: NSView {
         case .submit: return "正在提交题图…"
         case .cancel: return "正在取消检查…"
         case .clear: return "正在清除题目…"
+        case .read where flow.draft != nil: return "正在核对题目，新照片还没提交…"
         case .read: return flow.current?.message ?? "正在读取检查进度…"
         }
     }
 
-    private func failure(_ error: Error) {
-        flow.reset(keepingChanges: true)
+    private func failure(_ error: Error, action: HomeworkAction) {
+        let reason = error as? HomeworkError ?? .uncertain
+        if flow.failed(reason, action: action) { send(.read); return }
+        if flow.draft != nil { render(); return }
         preview.image = nil
         previewRef = nil
-        render((error as? HomeworkError ?? .uncertain).message)
+        render(reason.message)
         scheduleRead()
     }
 }

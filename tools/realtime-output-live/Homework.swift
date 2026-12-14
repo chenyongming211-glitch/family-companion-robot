@@ -78,19 +78,39 @@ struct HomeworkEndpoint {
 
 struct HomeworkResult: Decodable {
     enum Status: String, Decodable { case empty, pending, ready, retake, unknown, failed, canceled }
+    private enum AnswerSource: String, Decodable { case oral }
     let status: Status
     let ref, taskID, requestID, verdict, hint, clarification: String?
     let version: Int?
+    private let answerSource: AnswerSource?
+    private let oralCondition: Bool
     private enum CodingKeys: String, CodingKey {
         case status, ref, verdict, hint, clarification, version
         case taskID = "task_id", requestID = "request_id"
+        case answerSource = "answer_source", oralCondition = "oral_condition"
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        status = try fields.decode(Status.self, forKey: .status)
+        ref = try fields.decodeIfPresent(String.self, forKey: .ref)
+        taskID = try fields.decodeIfPresent(String.self, forKey: .taskID)
+        requestID = try fields.decodeIfPresent(String.self, forKey: .requestID)
+        version = try fields.decodeIfPresent(Int.self, forKey: .version)
+        verdict = try fields.decodeIfPresent(String.self, forKey: .verdict)
+        hint = try fields.decodeIfPresent(String.self, forKey: .hint)
+        clarification = try fields.decodeIfPresent(String.self, forKey: .clarification)
+        // Missing fields mean a photo-only check. Malformed fields must not silently change the source.
+        answerSource = fields.contains(.answerSource) ? try fields.decode(AnswerSource.self, forKey: .answerSource) : nil
+        oralCondition = fields.contains(.oralCondition) ? try fields.decode(Bool.self, forKey: .oralCondition) : false
     }
 
     static func parse(_ data: Data) throws -> Self {
         guard data.count <= 16 << 10 else { throw HomeworkError.invalid }
         let value = try JSONDecoder().decode(Self.self, from: data)
         if value.status == .empty {
-            guard value.ref == nil && value.taskID == nil else { throw HomeworkError.invalid }
+            guard value.ref == nil && value.taskID == nil && value.answerSource == nil && !value.oralCondition
+            else { throw HomeworkError.invalid }
             return value
         }
         guard let ref = value.ref, (1...2048).contains(ref.utf8.count),
@@ -111,14 +131,19 @@ struct HomeworkResult: Decodable {
     }
 
     var poll: Bool { status == .pending }
+    private var source: String {
+        if answerSource == .oral { return oralCondition ? "你说的条件和答案" : "你说的答案" }
+        return oralCondition ? "你补充的条件和照片上的答案" : "照片上的答案"
+    }
+
     var message: String {
         switch status {
         case .empty: return "选一张只含一道题的照片，确认后再发送。"
-        case .pending: return "正在检查这道题。你可以继续聊天。"
+        case .pending: return "正在检查\(source)。你可以继续聊天。"
         case .ready:
             let title = ["correct": "做对了", "incorrect": "再检查一下", "partial": "有一部分做对了", "unanswered": "一起想一想"]
-            return (title[verdict ?? ""] ?? "提示") + "\n" + (hint ?? "")
-        case .retake: return "需要补充信息\n" + (clarification ?? "")
+            return (title[verdict ?? ""] ?? "提示") + "（\(source)）\n" + (hint ?? "")
+        case .retake: return "需要补充信息（\(source)）\n" + (clarification ?? "")
         case .unknown: return "上次检查结果未确认，没有自动重试。"
         case .failed: return "这次没能完成检查，可以重新选图。"
         case .canceled: return "检查已取消。可以换题或清除这道题。"
@@ -132,14 +157,65 @@ struct HomeworkFlow {
     private(set) var generation = 0
     private(set) var current: HomeworkResult?
     private(set) var busy = false
+    private(set) var draft: (photo: Data, newQuestion: Bool, base: HomeworkResult)?
     private var refreshPending = false
     enum Read { case none, now, poll }
 
+    mutating func prepareDraft(_ photo: Data, newQuestion: Bool) {
+        guard let current else { return }
+        draft = (photo, newQuestion, current)
+    }
+
+    mutating func discardDraft() {
+        draft = nil
+        if current == nil { refreshPending = true }
+    }
+
+    var checkTitle: String? {
+        // A cleared task can be recreated with reused IDs and a new ref.
+        guard let draft, let current, draft.base.taskID == current.taskID,
+              draft.base.ref == current.ref || (current.version ?? 0) > (draft.base.version ?? 0) else { return nil }
+        return draft.newQuestion || current.ref == nil ? "检查" : "再检查"
+    }
+
+    var message: String? {
+        guard draft != nil else { return current?.message }
+        guard current != nil else { return "还没核对到最新题目。新照片还没提交，请点“刷新”。" }
+        guard let checkTitle else { return "原题已换或已清除。新照片还没提交，请取消选图后重选。" }
+        return "题目状态已更新。新照片还没提交，确认后请点“\(checkTitle)”。"
+    }
+
+    mutating func confirmDraft() -> HomeworkAction? {
+        guard !busy, let draft, checkTitle != nil else { return nil }
+        if refreshPending {
+            refreshPending = false
+            return .read
+        }
+        return try? submit(draft.photo, newQuestion: draft.newQuestion)
+    }
+
+    // Only a rejected upload (HTTP 409) asks for an immediate GET. If that
+    // read fails, keep the image but require a successful manual refresh.
+    mutating func failed(_ error: HomeworkError, action: HomeworkAction) -> Bool {
+        let selected = draft
+        reset(keepingChanges: error != .unavailable)
+        guard let selected, error != .unavailable else { return false }
+        let readNow: Bool
+        switch action {
+        case .submit where error == .stale: readNow = true
+        case .read: readNow = false
+        default: return false
+        }
+        draft = selected
+        refreshPending = false
+        return readNow
+    }
+
     // A voice change can invalidate even an in-flight GET. Finish the user's
     // operation first, then read once, without replaying any write.
-    mutating func nextRead(changed: Bool = false, hasDraft: Bool) -> Read {
+    mutating func nextRead(changed: Bool = false) -> Read {
         if changed { refreshPending = true }
-        guard !busy, !hasDraft else { return .none }
+        guard !busy, draft == nil else { return .none }
         if refreshPending {
             refreshPending = false
             return .now
@@ -161,6 +237,7 @@ struct HomeworkFlow {
         case .read: break
         case let .submit(_, task, id, _):
             guard result.taskID == task, result.requestID == id else { return false }
+            draft = nil
         case let .cancel(base):
             guard result.status == .canceled, result.ref == base else { return false }
         case .clear:
@@ -174,6 +251,7 @@ struct HomeworkFlow {
     mutating func reset(keepingChanges: Bool = false) {
         generation += 1
         current = nil
+        draft = nil
         finish()
         if !keepingChanges { refreshPending = false }
     }

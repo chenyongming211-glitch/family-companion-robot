@@ -57,6 +57,39 @@ import FoundationNetworking
         }
         let retake = try HomeworkResult.parse(response("retake", verdict: "insufficient", clarification: "请拍清组数"))
         check(retake.message.contains("请拍清组数") && !retake.poll, "ask for retake")
+        func withFields(_ data: Data, _ fields: [String: Any]) throws -> Data {
+            let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            return try JSONSerialization.data(withJSONObject: object.merging(fields) { _, value in value })
+        }
+        let both: [String: Any] = ["answer_source": "oral", "oral_condition": true]
+        let readyData = response("ready", verdict: "correct", hint: "先想一想")
+        let retakeData = response("retake", verdict: "insufficient", clarification: "请拍清组数")
+        for (fields, source): ([String: Any], String) in [
+            ([:], "照片上的答案"), (["answer_source": "oral"], "你说的答案"),
+            (["oral_condition": true], "你补充的条件和照片上的答案"), (both, "你说的条件和答案")
+        ] {
+            let checking = try HomeworkResult.parse(withFields(response("pending"), fields))
+            let ready = try HomeworkResult.parse(withFields(readyData, fields))
+            let incomplete = try HomeworkResult.parse(withFields(retakeData, fields))
+            check(checking.message == "正在检查\(source)。你可以继续聊天。", "checking \(source)")
+            check(ready.message == "做对了（\(source)）\n先想一想", "ready \(source)")
+            check(incomplete.message == "需要补充信息（\(source)）\n请拍清组数", "retake \(source)")
+        }
+        for (status, wording) in [("canceled", "已取消"), ("failed", "没能完成"), ("unknown", "未确认")] {
+            let ended = try HomeworkResult.parse(withFields(response(status), both))
+            check(!ended.poll && ended.message.contains(wording) && !ended.message.contains("正在检查"), "ended \(status)")
+        }
+        for fields: [String: Any] in [
+            ["answer_source": "other"], ["answer_source": true], ["answer_source": NSNull()],
+            ["oral_condition": "true"], ["oral_condition": 1], ["oral_condition": NSNull()]
+        ] {
+            let data = try withFields(readyData, fields)
+            check((try? HomeworkResult.parse(data)) == nil, "invalid source \(fields)")
+        }
+        for fields: [String: Any] in [["answer_source": "oral"], ["oral_condition": true]] {
+            let emptyWithSource = try withFields(Data(#"{"status":"empty"}"#.utf8), fields)
+            check((try? HomeworkResult.parse(emptyWithSource)) == nil, "empty result cannot claim oral work")
+        }
         for bad in [response("unsupported"), response("ready"), response("pending",ref:"v2\ninvalid"),
                     response("ready",verdict:"wrong",hint:"不确定"), response("ready",verdict:"correct"),
                     response("retake",verdict:"correct",clarification:"重拍"), response("retake",verdict:"insufficient"),
@@ -105,52 +138,139 @@ import FoundationNetworking
         check(HomeworkEvent(status: "homework_idle", active: true) == nil, "don't interrupt playback or drain")
         check(HomeworkEvent(status: "thinking", active: false) == nil, "leave unrelated status alone")
 
-        check(flow.nextRead(hasDraft: false) == .none, "no polling after clear")
-        check(flow.nextRead(changed: true, hasDraft: false) == .now, "refresh even without polling")
+        check(flow.nextRead() == .none, "no polling after clear")
+        check(flow.nextRead(changed: true) == .now, "refresh even without polling")
         let read = flow.begin()
-        check(flow.nextRead(changed: true, hasDraft: false) == .none, "do not interrupt GET")
-        check(flow.nextRead(changed: true, hasDraft: false) == .none, "coalesce while GET in flight")
+        check(flow.nextRead(changed: true) == .none, "do not interrupt GET")
+        check(flow.nextRead(changed: true) == .none, "coalesce while GET in flight")
         check(flow.receive(pending, for: read), "let first GET finish")
-        check(flow.nextRead(hasDraft: false) == .now, "refresh before ordinary poll")
+        check(flow.nextRead() == .now, "refresh before ordinary poll")
         let refresh = flow.begin()
         check(flow.receive(canceled, for: refresh), "read voice cancellation")
         check(!flow.receive(pending, for: read) && flow.current?.status == .canceled, "late GET cannot undo cancellation")
-        check(flow.nextRead(hasDraft: false) == .none, "coalesced changes consumed once")
+        check(flow.nextRead() == .none, "coalesced changes consumed once")
 
         _ = flow.begin()
-        check(flow.nextRead(changed: true, hasDraft: false) == .none, "wait for picker and preparation")
+        check(flow.nextRead(changed: true) == .none, "wait for picker and preparation")
         flow.finish()
-        check(flow.nextRead(hasDraft: true) == .none, "wait for preview decision")
-        check(flow.nextRead(changed: true, hasDraft: true) == .none && flow.current?.ref == "v2", "keep original draft base")
+        flow.prepareDraft(bytes, newQuestion: false)
+        check(flow.nextRead() == .none, "wait for preview decision")
+        check(flow.nextRead(changed: true) == .none && flow.current?.ref == "v2", "keep original draft base")
         let upload = flow.begin()
-        check(flow.nextRead(changed: true, hasDraft: false) == .none, "wait for upload")
+        check(flow.nextRead(changed: true) == .none, "wait for upload")
         check(flow.receive(pending, for: upload, action: expected), "accept upload receipt")
-        check(flow.nextRead(hasDraft: false) == .now, "read after upload")
+        check(flow.nextRead() == .now, "read after upload")
         let followUp = flow.begin()
-        check(flow.receive(pending, for: followUp) && flow.nextRead(hasDraft: false) == .poll, "resume normal polling")
-        check(flow.nextRead(changed: true, hasDraft: true) == .none, "pause polling for draft")
-        check(flow.nextRead(hasDraft: false) == .now, "read after discarding draft")
+        check(flow.receive(pending, for: followUp) && flow.nextRead() == .poll, "resume normal polling")
+        flow.prepareDraft(bytes, newQuestion: false)
+        check(flow.nextRead(changed: true) == .none, "pause polling for draft")
+        flow.discardDraft()
+        check(flow.nextRead() == .now, "read after discarding draft")
 
         let canceling = flow.begin()
-        check(flow.nextRead(changed: true, hasDraft: false) == .none, "wait for cancel")
+        check(flow.nextRead(changed: true) == .none, "wait for cancel")
         check(flow.receive(canceled, for: canceling, action: .cancel("v2")), "accept cancel receipt")
-        check(flow.nextRead(hasDraft: false) == .now, "read after cancel")
+        check(flow.nextRead() == .now, "read after cancel")
         _ = flow.begin()
-        check(flow.nextRead(changed: true, hasDraft: false) == .none, "wait for delete confirmation")
+        check(flow.nextRead(changed: true) == .none, "wait for delete confirmation")
         flow.finish()
-        check(flow.nextRead(hasDraft: false) == .now, "read after keeping task")
+        check(flow.nextRead() == .now, "read after keeping task")
         let clearing = flow.begin()
-        check(flow.nextRead(changed: true, hasDraft: false) == .none, "wait for clear")
+        check(flow.nextRead(changed: true) == .none, "wait for clear")
         flow.reset(keepingChanges: true)
         check(flow.current == nil && !flow.receive(empty, for: clearing), "failed action invalidates old state")
-        check(flow.nextRead(hasDraft: false) == .now, "still read after failed action")
+        check(flow.nextRead() == .now, "still read after failed action")
         _ = flow.begin()
         flow.reset(keepingChanges: true)
-        check(flow.nextRead(hasDraft: false) == .none, "no retry loop after failed refresh")
+        check(flow.nextRead() == .none, "no retry loop after failed refresh")
         let oldSession = flow.begin()
-        check(flow.nextRead(changed: true, hasDraft: false) == .none, "old connection has a deferred read")
+        check(flow.nextRead(changed: true) == .none, "old connection has a deferred read")
         flow.reset()
-        check(!flow.busy && !flow.receive(pending, for: oldSession) && flow.nextRead(hasDraft: false) == .none, "disconnect drops deferred read")
+        check(!flow.busy && !flow.receive(pending, for: oldSession) && flow.nextRead() == .none, "disconnect drops deferred read")
+
+        let beforePicker = flow.begin()
+        check(flow.receive(pending, for: beforePicker), "start from photo")
+        flow.prepareDraft(bytes, newQuestion: false)
+        check(flow.nextRead(changed: true) == .none, "keep selected image until confirmation")
+        let confirmation = try flow.confirmDraft().map(connection.request)
+        check(confirmation?.httpMethod == "GET" && confirmation?.httpBody == nil, "refresh before uploading a changed draft")
+        let verifying = flow.begin()
+        check(flow.confirmDraft() == nil, "no second click during verification")
+        let oral = try HomeworkResult.parse(withFields(response("pending", ref: "v3"),
+                    ["version": 3, "answer_source": "oral", "request_id": UUID().uuidString.lowercased()]))
+        check(flow.receive(oral, for: verifying) && flow.draft?.photo == bytes, "preserve preview while reading oral update")
+        check(flow.nextRead() == .none, "wait for explicit confirmation after refresh")
+        check(flow.message == "题目状态已更新。新照片还没提交，确认后请点“再检查”。", "do not label draft as oral")
+        let attempt = flow.confirmDraft()
+        let post = try attempt.map(connection.request)
+        check(post?.httpMethod == "POST" && post?.httpBody == bytes && post?.value(forHTTPHeaderField: "X-Homework-Base") == "v3"
+              && post?.value(forHTTPHeaderField: "X-Homework-Task") == task, "explicit click submits same photo at verified base")
+
+        // A new revision may also win after confirmation but before the upload reaches the server.
+        _ = flow.begin()
+        _ = flow.nextRead(changed: true)
+        check(flow.failed(.stale, action: attempt!) && !flow.busy && flow.draft?.photo == bytes, "409 keeps draft and requests read")
+        let reloading = flow.begin()
+        let newer = try HomeworkResult.parse(withFields(readyData, ["ref": "v4", "version": 4, "answer_source": "oral"]))
+        check(flow.receive(newer, for: reloading) && flow.draft?.photo == bytes && flow.nextRead() == .none, "409 does not retry upload")
+        check(flow.message?.contains("还没提交") == true && flow.message?.contains("做对了") == false, "draft hides old verdict")
+        let final = flow.confirmDraft()
+        let confirmed = try final.map(connection.request)
+        check(confirmed?.value(forHTTPHeaderField: "X-Homework-Base") == "v4" && confirmed?.httpBody == bytes, "reconfirm at latest base")
+        let accepted = try HomeworkResult.parse(withFields(response("pending", ref: "v5"),
+                    ["version": 5, "request_id": confirmed!.value(forHTTPHeaderField: "X-Homework-Request")!]))
+        let sending = flow.begin()
+        check(flow.receive(accepted, for: sending, action: final!) && flow.draft == nil && flow.message == accepted.message,
+              "matched receipt releases draft and shows photo progress")
+
+        let replaced = try HomeworkResult.parse(withFields(readyData,
+                ["ref": "other", "version": 6, "task_id": UUID().uuidString.lowercased()]))
+        let reused = try HomeworkResult.parse(withFields(readyData, ["ref": "other", "version": 5]))
+        for other in [empty, replaced, reused, newer] {
+            var changed = flow
+            changed.prepareDraft(bytes, newQuestion: false)
+            let token = changed.begin()
+            check(changed.receive(other, for: token) && changed.draft?.photo == bytes, "keep image when task disappears or changes")
+            check(changed.checkTitle == nil && changed.confirmDraft() == nil && changed.message?.contains("取消选图") == true,
+                  "never retarget draft to another task")
+            changed.discardDraft()
+            check(changed.message == other.message, "discard reveals latest result")
+        }
+        flow.prepareDraft(bytes, newQuestion: true)
+        _ = flow.nextRead(changed: true)
+        _ = flow.confirmDraft()
+        let sync = flow.begin()
+        check(flow.receive(accepted, for: sync) && flow.message?.contains("请点“检查”") == true, "preserve change-question choice")
+        let replacement = try flow.confirmDraft().map(connection.request)
+        check(replacement?.httpBody == bytes && replacement?.value(forHTTPHeaderField: "X-Homework-Task") != task,
+              "change-question still creates a new task")
+        _ = flow.begin()
+        check(!flow.failed(.uncertain, action: .read) && flow.draft?.photo == bytes && flow.checkTitle == nil
+              && flow.confirmDraft() == nil && flow.message?.contains("刷新") == true, "failed verification keeps image without enabling upload")
+        var dropped = flow
+        dropped.discardDraft()
+        check(dropped.nextRead() == .now, "discard after failed refresh restores progress")
+        let manualRefresh = flow.begin()
+        check(flow.receive(accepted, for: manualRefresh) && flow.checkTitle == "检查", "manual read restores confirmation")
+        for action: HomeworkAction in [attempt!, .read] {
+            var revoked = flow
+            _ = revoked.begin()
+            check(!revoked.failed(.unavailable, action: action) && revoked.draft == nil && revoked.current == nil, "lost access clears draft")
+        }
+        var uncertain = flow
+        _ = uncertain.begin()
+        check(!uncertain.failed(.uncertain, action: attempt!) && uncertain.draft == nil, "unknown write is never offered for replay")
+        let disconnecting = flow.begin()
+        flow.reset()
+        check(flow.draft == nil && !flow.receive(oral, for: disconnecting) && flow.confirmDraft() == nil, "disconnect drops prepared photo")
+        flow.prepareDraft(bytes, newQuestion: false)
+        check(flow.draft == nil, "no selection before authorized read")
+        let fresh = flow.begin()
+        check(flow.receive(empty, for: fresh), "fresh session with no task")
+        flow.prepareDraft(bytes, newQuestion: false)
+        let firstUpload = try flow.confirmDraft().map(connection.request)
+        check(firstUpload?.httpBody == bytes && firstUpload?.value(forHTTPHeaderField: "X-Homework-Base") == nil,
+              "unchanged draft needs just one confirmation")
 
         for (code, expected): (Int, HomeworkError) in [(401, .unavailable), (403, .unavailable),
                 (409, .stale), (413, .tooLarge), (429, .busy), (503, .uncertain)] {
