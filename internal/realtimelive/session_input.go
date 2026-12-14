@@ -1,6 +1,7 @@
 package realtimelive
 
 import (
+	"context"
 	"crypto/sha256"
 	"strings"
 	"time"
@@ -31,7 +32,10 @@ type pendingInput struct {
 	weakPreview                           string             // At most eight normalized runes until corroborated.
 	matchedEchoPreview                    bool               // An earlier preview matched this capture's playing output.
 	homeworkEcho                          *[sha256.Size]byte // Matched private preview only, until this input retires.
-	stopRequested                         bool               // An explicit stop_request preview already interrupted playback.
+	homework                              *homeworkTopic     // Snapshot at VAD open, never rebound by a late final.
+	homeworkLast                          string
+	cancelIntent                          context.CancelFunc
+	stopRequested                         bool // An explicit stop_request preview already interrupted playback.
 	lastHeldReason                        string
 	speakerState                          string
 	speakerLabel                          string
@@ -103,6 +107,10 @@ func retireInputLocked(p *pendingInput) {
 	p.outputAtStart = nil
 	p.weakPreview = ""
 	p.homeworkEcho = nil
+	if p.cancelIntent != nil {
+		p.cancelIntent()
+		p.cancelIntent = nil
+	}
 	p.retired = true
 }
 
@@ -175,7 +183,11 @@ func (s *Session) startInput(event map[string]any) error {
 	var carryFrom *pendingInput
 	var carryText string
 	var carryPCM []byte
-	if prev := s.lastInput; prev != nil && prev.ended && !prev.finalized && !prev.retired &&
+	topic := s.homeworkTopic.Load()
+	if topic != nil && topic.canceled {
+		topic = nil
+	}
+	if prev := s.lastInput; prev != nil && prev.homework == topic && prev.ended && !prev.finalized && !prev.retired &&
 		prev.hadPreview && len(prev.pcm) > 0 && start > prev.start && now.Sub(prev.stoppedAt) <= 2*time.Second {
 		if prev.carryFrom != nil {
 			retireInputLocked(prev.carryFrom)
@@ -192,10 +204,13 @@ func (s *Session) startInput(event map[string]any) error {
 	}
 	s.seq++
 	p := &pendingInput{
-		id: s.seq, item: item, start: start,
+		id: s.seq, item: item, start: start, homework: topic,
 		speakerStartValid: valid && pos >= 0 && pos*16 <= float64(s.providerEnd),
 		outputAtStart:     s.output, overlapped: s.speechPlayingLocked(), activeOutputAtStart: s.activeOutputLocked(),
 		carryFrom: carryFrom, carryText: carryText, carryPCM: carryPCM,
+	}
+	if topic != nil {
+		p.homeworkLast = s.lastPlaybackLocked(topic)
 	}
 	p.observePlayback(s.output, now)
 	s.lastInput = p
@@ -536,6 +551,9 @@ func (s *Session) finishInput(event map[string]any) error {
 		intoID := cur.id
 		retireInputLocked(p)
 		s.mu.Unlock()
+		if p.homework != nil {
+			return nil // A clause is still private until the joined utterance is classified.
+		}
 		return s.record("input_carried", map[string]any{"id": p.id, "into_id": intoID, "text": text, "input_decision": fields})
 	}
 	s.mu.Unlock()
@@ -566,9 +584,33 @@ func (s *Session) finishInput(event map[string]any) error {
 	clear(p.carryPCM)
 	p.carryPCM = nil
 	p.carryText = ""
-	if n := len(s.history); n > 0 {
+	if topic := p.homework; topic != nil {
+		if s.homeworkPlayerIdleLocked() {
+			if err := s.sendLocked(map[string]any{"type": "status", "code": "thinking"}); err != nil {
+				s.discardInputLocked()
+				s.mu.Unlock()
+				return err
+			}
+		}
+		ctx, cancel := context.WithCancel(topic.ctx)
+		p.cancelIntent = cancel
+		s.mu.Unlock()
+		s.spawn(func() { s.routeHomework(ctx, p, text, fields) })
+		return nil
+	}
+	return s.promoteInputLocked(p, text, fields, nil)
+}
+
+// Takes ownership of the input and releases Session.mu. Only confirmed
+// ordinary turns can enter the public archive and normal reply pipeline.
+func (s *Session) promoteInputLocked(p *pendingInput, text string, fields map[string]any, private *homeworkReply) error {
+	if n := len(s.history); n > 0 && private == nil {
 		prev := s.history[n-1]
-		if prev.turn.ID >= s.memoryFloor && !prev.media && prev.turn.User != "" &&
+		name := ""
+		if s.product != nil {
+			name = s.product.Name()
+		}
+		if prev.homeworkFor == p.homework && prev.turn.ID >= s.memoryFloor && !prev.media && prev.turn.User != "" &&
 			!prev.turn.Begun && prev.turn.Sent == 0 && prev.turn.Completed == 0 && prev.turn.Cut &&
 			!prev.stoppedAt.IsZero() && p.stoppedAt.Sub(prev.stoppedAt) <= 3*time.Second &&
 			!memoryClearCommand(prev.turn.User, name) && !memoryClearCommand(text, name) {
@@ -585,7 +627,14 @@ func (s *Session) finishInput(event map[string]any) error {
 	rt := s.activateTurnLocked(p.id, p.stoppedAt)
 	rt.overlapped = overlapped
 	rt.playbackSeen = playbackSeen
-	rt.turn.User = text
+	rt.homeworkFor = p.homework
+	if private == nil {
+		rt.turn.User = text
+	} else {
+		rt.homeworkFor = private.topic
+		rt.homeworkReceipt = make(chan struct{})
+		rt.homeworkAllowed = func() bool { return rt.homeworkFor.ctx.Err() == nil && s.homeworkActive() }
+	}
 	anchorLocked := ""
 	if !overlapped && !playbackSeen && !s.speakerFailed && s.speakerAnchor == "" && speakerState == "temporary" && speakerLabel != "" {
 		s.speakerAnchor = speakerLabel
@@ -597,8 +646,15 @@ func (s *Session) finishInput(event map[string]any) error {
 		// The anchor decides who may interrupt for the rest of the session, so
 		// record which label claimed it and from which input.
 		if err := s.record("speaker_anchor_locked", map[string]any{"id": rt.turn.ID, "label": anchorLocked, "audio_ms": len(pcm) / 32}); err != nil {
+			clear(pcm)
+			close(rt.done)
 			return err
 		}
+	}
+	if private != nil {
+		clear(pcm)
+		s.spawn(func() { defer close(rt.done); s.answerHomework(rt, *private) })
+		return nil
 	}
 	if err := s.record("user_text", map[string]any{"id": rt.turn.ID, "text": text, "input_decision": fields}); err != nil {
 		clear(pcm)

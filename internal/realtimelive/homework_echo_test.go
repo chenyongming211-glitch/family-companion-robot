@@ -26,6 +26,7 @@ func TestHomeworkEchoFinalAfterPlayback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHomeworkSpeechClient(t, "C", true)
+			ordinary := h.observeOrdinary()
 			h.submit(homeworkHint)
 			upstream := h.speech()
 			for _, event := range []map[string]any{
@@ -105,6 +106,12 @@ func TestHomeworkEchoFinalAfterPlayback(t *testing.T) {
 			}
 			if err := s.finishInput(map[string]any{"item_id": "echo", "transcript": tc.final}); err != nil {
 				t.Fatal(err)
+			}
+			if tc.admit {
+				// Echo admission precedes the homework classifier. Exercise
+				// the ordinary branch without assuming its semantic decision.
+				h.classify(tc.final, "ordinary")
+				h.expectOrdinary(ordinary, tc.final)
 			}
 			s.mu.Lock()
 			if !p.retired || s.lastInput != nil || p.homeworkEcho != nil {

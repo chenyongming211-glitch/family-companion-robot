@@ -178,6 +178,9 @@ func (h *homeworkSpeechClient) readAudio(terminal string) (int64, int64) {
 		case "begin":
 			id, _ = wireInteger(event["id"])
 		case "status":
+			if event["code"] == "homework_changed" {
+				h.t.Fatal("unexpected homework change notification")
+			}
 			if event["code"] == "turn_failed" {
 				h.t.Fatal("voice failed")
 			}
@@ -724,6 +727,7 @@ func TestHomeworkSpeechUnsealedProgressMustDrain(t *testing.T) {
 
 func TestHomeworkSpeechFailurePreservesInput(t *testing.T) {
 	h := newHomeworkSpeechClient(t, "C", true)
+	ordinary := h.observeOrdinary()
 	h.submit(homeworkHint)
 	ws := h.speech()
 	sendHomeworkAudio(t, ws, 1, false)
@@ -753,6 +757,8 @@ func TestHomeworkSpeechFailurePreservesInput(t *testing.T) {
 	if err := s.finishInput(map[string]any{"item_id": "user", "transcript": "我想听故事"}); err != nil {
 		t.Fatal(err)
 	}
+	h.classify("我想听故事", "ordinary")
+	h.expectOrdinary(ordinary, "我想听故事")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.output == nil || s.output.turn.User != "我想听故事" {

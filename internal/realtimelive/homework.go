@@ -296,11 +296,15 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 		case err != nil:
 			// A snapshot can commit before directory sync or pruning fails.
 			// Keep the old job only if its original base is still provable.
-			if current, check := h.store.Current(scope); h.cancel != nil && (check != nil || current.Ref != req.Base) {
-				h.cancel()
+			if current, check := h.store.Current(scope); check != nil || current.Ref != req.Base {
+				if h.cancel != nil {
+					h.cancel()
+				}
+				session.bindHomework(h, scope, empty)
 			}
 			return empty, 503
 		}
+		session.bindHomework(h, scope, task)
 		if jpeg != nil {
 			h.replace(scope, task.Ref, session)
 		}
@@ -309,33 +313,52 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 	if r.Method == "GET" {
 		task, err := h.store.Progress(scope)
 		if err != nil && !errors.Is(err, homework.ErrNotFound) {
+			session.bindHomework(h, scope, empty)
 			return empty, 503
 		}
 		// The new Mac panel always starts with a read. Older clients share
 		// the device registration but never open this UI.
 		session.homeworkPanel.Store(true)
+		// Progress keeps the ref of a missing photo for panel recovery.
+		// Only a real analysis failure still has an eligible snapshot.
+		current := task
+		if task.Status == homework.Failed {
+			current, _ = h.store.Current(scope)
+		}
+		session.bindHomework(h, scope, current)
 		return task, 200
 	}
-	var task homework.Task
-	var err error
-	if r.Method == "DELETE" {
-		err = h.store.ClearCurrent(scope, req.Base)
-	} else {
-		err = h.store.Cancel(scope, req.Base)
-		task = homework.Task{Ref: req.Base, Status: homework.Canceled}
-	}
+	task, err := h.stopCurrent(session, scope, req.Base, r.Method == "DELETE")
 	if errors.Is(err, homework.ErrStale) || errors.Is(err, homework.ErrNotFound) {
 		return empty, 409
+	}
+	if err != nil {
+		return empty, 503
+	}
+	return task, 200
+}
+
+// HTTP and an explicit voice cancellation share the same durable boundary.
+// Caller holds h.mu.
+func (h *homeworkService) stopCurrent(session *Session, scope homework.Scope, ref homework.Ref, clear bool) (homework.Task, error) {
+	var task homework.Task
+	var err error
+	if clear {
+		err = h.store.ClearCurrent(scope, ref)
+	} else {
+		err = h.store.Cancel(scope, ref)
+		task = homework.Task{Ref: ref, Status: homework.Canceled}
+	}
+	if errors.Is(err, homework.ErrStale) || errors.Is(err, homework.ErrNotFound) {
+		return homework.Task{}, err
 	}
 	h.stops.Add(1)
 	// A failed cleanup does not prove the snapshot survived DELETE.
 	if h.cancel != nil {
 		h.cancel()
 	}
-	if err != nil {
-		return empty, 503
-	}
-	return task, 200
+	session.bindHomework(h, scope, task)
+	return task, err
 }
 
 func readHomeworkPhoto(w http.ResponseWriter, r *http.Request) ([]byte, int) {

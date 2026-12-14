@@ -1,0 +1,776 @@
+package realtimelive
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"familyrobot/internal/homework"
+	"github.com/gorilla/websocket"
+)
+
+func (h *homeworkSpeechClient) capture(item string) {
+	h.t.Helper()
+	s := h.session
+	s.mu.Lock()
+	start := s.ring.End / 16
+	s.mu.Unlock()
+	if err := s.startInput(map[string]any{"item_id": item, "audio_start_ms": json.Number(strconv.FormatInt(start, 10))}); err != nil {
+		h.t.Fatal(err)
+	}
+	s.mu.Lock()
+	err := s.ring.Append(make([]byte, 640))
+	s.mu.Unlock()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := s.stopInput(map[string]any{"item_id": item}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+func (h *homeworkSpeechClient) final(item, text string) {
+	h.t.Helper()
+	if err := h.session.finishInput(map[string]any{"item_id": item, "transcript": text}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+func (h *homeworkSpeechClient) ask(item, text string) {
+	h.t.Helper()
+	h.capture(item)
+	h.final(item, text)
+}
+func (h *homeworkSpeechClient) nextRequest() (homeworkSpeechRequest, map[string]any) {
+	h.t.Helper()
+	select {
+	case req := <-h.requests:
+		content, _ := req.item["content"].([]any)
+		if req.settings["enable_search"] != false || len(content) != 1 || req.item["role"] != "user" {
+			h.t.Fatal("expected one private text item, search disabled")
+		}
+		var input map[string]any
+		raw, _ := object(content[0])["text"].(string)
+		if json.Unmarshal([]byte(raw), &input) != nil {
+			h.t.Fatal("invalid private input")
+		}
+		return req, input
+	case <-time.After(3 * time.Second):
+		h.t.Fatal("no request to private model")
+	}
+	return homeworkSpeechRequest{}, nil
+}
+func (h *homeworkSpeechClient) selector(text string) *websocket.Conn {
+	h.t.Helper()
+	req, data := h.nextRequest()
+	tools, _ := req.settings["tools"].([]any)
+	if len(tools) != 1 || object(object(tools[0])["function"])["name"] != "submit_homework_intent" ||
+		len(data) != 2 || data["current_request"] != text || data["last_playback"] == nil || strings.Contains(req.settings["instructions"].(string), "private-") {
+		h.t.Fatal("classifier received more than the utterance and playback kind, or wrong capabilities")
+	}
+	return req.upstream
+}
+func (h *homeworkSpeechClient) decide(ws *websocket.Conn, raw, status string) {
+	h.t.Helper()
+	call := map[string]any{"type": "function_call", "call_id": "call", "name": "submit_homework_intent", "arguments": raw}
+	for _, e := range []map[string]any{
+		{"type": "response.created", "response": map[string]string{"id": "route"}},
+		{"type": "response.function_call_arguments.done", "response_id": "route", "call_id": "call", "name": call["name"], "arguments": raw},
+		{"type": "response.done", "response": map[string]any{"id": "route", "status": status, "output": []any{call}}},
+	} {
+		if err := ws.WriteJSON(e); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+func (h *homeworkSpeechClient) classify(text, intent string) {
+	h.t.Helper()
+	h.decide(h.selector(text), `{"intent":"`+intent+`"}`, "completed")
+}
+func (h *homeworkSpeechClient) privateReply() (*websocket.Conn, map[string]any) {
+	h.t.Helper()
+	req, data := h.nextRequest()
+	if req.settings["tools"] != nil || object(object(req.settings["audio"])["output"])["voice"] != "test-voice" ||
+		strings.Contains(req.settings["instructions"].(string), "private-") {
+		h.t.Fatal("private speech enabled a tool, changed voice or included untrusted instructions")
+	}
+	return req.upstream, data
+}
+func (h *homeworkSpeechClient) play(ws *websocket.Conn) *liveTurn {
+	h.t.Helper()
+	sendHomeworkAudio(h.t, ws, 1, true)
+	id, n := h.readAudio("end")
+	s := h.session
+	s.mu.Lock()
+	rt := s.output
+	if rt == nil || rt.turn.ID != id || rt.turn.User != "" || rt.turn.Generated != "" || rt.asr != nil || rt.homeworkPlayed {
+		h.t.Error("private audio entered the ordinary transcript or was assumed played")
+	}
+	s.mu.Unlock()
+	if err := s.receiveReceipt(map[string]any{"id": id, "accepted": n, "completed": n, "terminal": "played", "basis": "CoreAudio_dataPlayedBack"}); err != nil {
+		h.t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !rt.homeworkPlayed || !rt.turn.PlaybackFinal {
+		h.t.Error("lost confirmed private playback")
+	}
+	return rt
+}
+func (h *homeworkSpeechClient) noPrivateRecords() {
+	h.t.Helper()
+	if err := filepath.WalkDir(h.session.directory, func(path string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if strings.Contains(string(b), "private-") {
+			h.t.Errorf("private material entered %s", e.Name())
+		}
+		return err
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+func (h *homeworkSpeechClient) observeOrdinary() <-chan string {
+	result := make(chan string, 1)
+	h.session.generate = func(ctx context.Context, id int64, prompt string, pcm []byte, emit func(string, []byte) error) error {
+		result <- prompt
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return result
+}
+func (h *homeworkSpeechClient) expectOrdinary(wait <-chan string, text string) {
+	h.t.Helper()
+	select {
+	case prompt := <-wait:
+		if !strings.Contains(prompt, text) || strings.Contains(prompt, "private-") {
+			h.t.Fatal("ordinary prompt missing its request or contains homework")
+		}
+	case <-time.After(3 * time.Second):
+		h.t.Fatal("ordinary speech did not reach the normal route")
+	}
+}
+func TestHomeworkFollowUpIsolated(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	ordinary := h.observeOrdinary()
+	ref := h.submit(homeworkHint)
+	h.play(h.speech())
+	h.playback(homework.Played)
+	const question = "private-为什么要这样算"
+	h.ask("why", question)
+	s := h.session
+	s.mu.Lock()
+	if len(s.history) != 1 || s.lastInput == nil {
+		t.Error("unclassified utterance entered ordinary history")
+	}
+	s.mu.Unlock()
+	h.noPrivateRecords()
+	h.classify(question, "explain")
+	ws, input := h.privateReply()
+	fields := object(input["analysis"])
+	if input["question"] != question || fields["problem"] != homeworkHint.Problem || fields["answer"] != homeworkHint.Answer ||
+		fields["verdict"] != homeworkHint.Verdict || fields["key_facts"] != homeworkHint.KeyFacts || fields["reason"] != homeworkHint.Reason {
+		t.Fatal("explanation failed to reuse the current analysis")
+	}
+	h.play(ws)
+	h.ask("repeat", "private-再说一次提示")
+	h.classify("private-再说一次提示", "repeat")
+	h.play(h.speechWithoutClaim())
+	task, err := h.app.homework.store.Current(h.scope)
+	if err != nil || task.Ref != ref || task.Playback != homework.Played || len(task.FollowUps) != 2 || task.FollowUps[0] != question || task.FollowUps[1] != "private-再说一次提示" {
+		t.Fatal("missing same-version follow-ups or changed initial evidence")
+	}
+	h.ask("ordinary", "我想听故事")
+	h.classify("我想听故事", "ordinary")
+	h.expectOrdinary(ordinary, "我想听故事")
+	h.disconnect()
+	h.noPrivateRecords()
+}
+func (h *homeworkSpeechClient) speechWithoutClaim() *websocket.Conn {
+	h.t.Helper()
+	ws, input := h.privateReply()
+	if len(input) != 2 || input["hint"] != homeworkHint.Hint || input["verdict"] != homeworkHint.Verdict {
+		h.t.Fatal("repeat exposed more than the initial hint")
+	}
+	return ws
+}
+
+func (h *homeworkSpeechClient) waitInputRetired() {
+	h.t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		h.session.mu.Lock()
+		retired := h.session.lastInput == nil
+		h.session.mu.Unlock()
+		if retired {
+			return
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatal("private classification stranded the capture")
+		}
+		runtime.Gosched()
+	}
+}
+
+func TestHomeworkFollowUpPending(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	h.do(h.request("POST", "/homework", ""), 200)
+	call := nextHomeworkCall(t, h.calls, hwFirst)
+	for _, intent := range []string{"progress", "explain", "repeat", "resubmit"} {
+		h.ask(intent, "private-问题")
+		h.classify("private-问题", intent)
+		ws, data := h.privateReply()
+		if data["intent"] != intent || (intent == "resubmit" && len(data) != 1) || (intent != "resubmit" && (len(data) != 2 || data["status"] != "pending")) {
+			t.Fatal("pending analysis leaked a guess or pretended to recheck")
+		}
+		h.play(ws)
+		if call.ctx.Err() != nil {
+			t.Fatal("follow-up canceled the running analysis")
+		}
+		if intent == "resubmit" && h.session.homeworkTopic.Load().announcement.Err() == nil {
+			t.Fatal("resubmission did not silence the obsolete first hint")
+		}
+	}
+	call.result <- homeworkHint
+	h.waitStatus("ready")
+	if task, err := h.app.homework.store.Current(h.scope); err != nil || task.Ref != call.ref || len(task.FollowUps) != 4 {
+		t.Fatal("new analysis or missing private associations")
+	}
+	h.ask("resubmit-again", "private-我改好了")
+	h.classify("private-我改好了", "resubmit")
+	ws, data := h.privateReply()
+	if data["intent"] != "resubmit" || len(data) != 1 {
+		t.Fatal("resubmission reused an obsolete analysis")
+	}
+	h.play(ws)
+	h.disconnect()
+	h.noPrivateRecords()
+}
+
+func TestHomeworkFollowUpOrdinaryKeepsAnalysis(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	ordinary := h.observeOrdinary()
+	h.do(h.request("POST", "/homework", ""), 200)
+	call := nextHomeworkCall(t, h.calls, hwFirst)
+	h.ask("ordinary", "二加三是多少")
+	h.classify("二加三是多少", "ordinary")
+	h.expectOrdinary(ordinary, "二加三是多少")
+	if call.ctx.Err() != nil {
+		t.Fatal("ordinary interruption canceled analysis")
+	}
+	call.result <- homeworkHint
+	h.waitStatus("ready")
+	if task, err := h.app.homework.store.Current(h.scope); err != nil || task.Ref != call.ref || len(task.FollowUps) != 0 || task.Playback != "waiting" {
+		t.Fatal("ordinary question claimed or edited the homework")
+	}
+	if err := h.session.interrupt(); err != nil {
+		t.Fatal(err)
+	}
+	h.play(h.speech())
+	h.playback(homework.Played)
+}
+
+func TestHomeworkFollowUpTakeover(t *testing.T) {
+	for _, intent := range []string{"stop", "explain", "repeat"} {
+		t.Run(intent, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, "C", true)
+			ref := h.submit(homeworkHint)
+			_ = h.speech() // Upstream has not yet supplied its first packet.
+			h.ask("direct", "private-话轮")
+			req, data := h.nextRequest()
+			if data["last_playback"] != "none" {
+				t.Fatal("claimed hint counted as playback")
+			}
+			h.decide(req.upstream, `{"intent":"`+intent+`"}`, "completed")
+			if intent == "stop" {
+				h.waitInputRetired()
+				h.session.mu.Lock()
+				idle := h.session.homeworkIdleLocked() && len(h.session.history) == 0
+				h.session.mu.Unlock()
+				if !idle {
+					t.Fatal("stopping explanation created another answer")
+				}
+				h.waitStatus("ready")
+				h.ask("again", "private-再说一次提示")
+				h.classify("private-再说一次提示", "repeat")
+				h.play(h.speechWithoutClaim())
+			} else if intent == "repeat" {
+				h.play(h.speechWithoutClaim())
+			} else {
+				ws, input := h.privateReply()
+				if object(input["analysis"])["problem"] != homeworkHint.Problem {
+					t.Fatal("direct explanation lost its question")
+				}
+				h.play(ws)
+			}
+			task := h.playback(homework.Unknown)
+			if task.Ref != ref || task.Status != homework.Ready || task.Analysis != homeworkHint || len(task.FollowUps) != 1 {
+				t.Fatal("direct speech retired the analysis or changed initial delivery")
+			}
+			if h.session.homeworkTopic.Load().announcement.Err() == nil {
+				t.Fatal("silent first hint still eligible after direct request")
+			}
+		})
+	}
+}
+
+func TestHomeworkFollowUpCancel(t *testing.T) {
+	for _, intent := range []string{"cancel", "switch"} {
+		t.Run(intent, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, "C", true)
+			h.do(h.request("POST", "/homework", ""), 200)
+			call := nextHomeworkCall(t, h.calls, hwFirst)
+			h.ask("cancel", "private-不用查了")
+			h.classify("private-不用查了", intent)
+			for {
+				var frame map[string]any
+				if err := h.ws.ReadJSON(&frame); err != nil {
+					t.Fatal(err)
+				}
+				if frame["type"] != "status" || frame["session_id"] != h.sessionID || len(frame) != 3 {
+					t.Fatal("cancellation must emit an empty scoped status")
+				}
+				if frame["code"] == "homework_changed" {
+					break
+				}
+				if frame["code"] != "listening" && frame["code"] != "thinking" {
+					t.Fatal("missing panel notification")
+				}
+			}
+			task, err := h.app.homework.store.Current(h.scope)
+			if err != nil || task.Ref != call.ref || task.Status != homework.Canceled || call.ctx.Err() == nil {
+				t.Fatal("panel signaled before cancellation was durable")
+			}
+			call.result <- homeworkHint
+			ws, input := h.privateReply()
+			if len(input) != 1 || input["intent"] != intent {
+				t.Fatal("cancellation acknowledgement leaked private material")
+			}
+			h.play(ws)
+			h.waitStatus("canceled")
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
+func TestHomeworkFollowUpNoGuess(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	answer := homework.Analysis{Verdict: "insufficient", Reason: "private-blur", Clarification: "请补拍■处的组数。"}
+	h.submit(answer)
+	h.play(h.expectSpeech("请补拍黑色方块处的组数。"))
+	h.playback(homework.Played)
+	h.ask("why", "private-解释一下")
+	h.classify("private-解释一下", "explain")
+	ws, input := h.privateReply()
+	if len(input) != 2 || input["verdict"] != "insufficient" || input["clarification"] != "请补拍黑色方块处的组数。" {
+		t.Fatal("blurred question was explained instead of clarified")
+	}
+	h.play(ws)
+	for _, tc := range []struct{ name, args, status string }{
+		{"duplicate", `{"intent":"cancel","intent":"ordinary"}`, "completed"},
+		{"extra", `{"intent":"ordinary","extra":"value"}`, "completed"},
+		{"unknown", `{"intent":"answer"}`, "completed"},
+		{"incomplete", `{"intent":"cancel"}`, "incomplete"},
+		{"ambiguous", `{"intent":"clarify"}`, "completed"},
+	} {
+		h.ask(tc.name, "private-这里呢")
+		h.decide(h.selector("private-这里呢"), tc.args, tc.status)
+		ws, data := h.privateReply()
+		if len(data) != 1 || data["intent"] != "clarify" {
+			t.Fatalf("unsafe fallback for %s", tc.name)
+		}
+		h.play(ws)
+	}
+	if task, err := h.app.homework.store.Current(h.scope); err != nil || task.Status != homework.Retake || len(task.FollowUps) != 1 {
+		t.Fatal("invalid intent mutated the task")
+	}
+	h.disconnect()
+	h.noPrivateRecords()
+}
+
+func TestHomeworkFollowUpReconnected(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	h.do(h.request("POST", "/homework", ""), 200)
+	call := nextHomeworkCall(t, h.calls, hwFirst)
+	h.disconnect()
+	h.connect(true)
+	h.session, h.scope = h.app.homeworkSession(h.request("GET", "/homework", ""))
+	if h.session == nil || h.session.homeworkTopic.Load() != nil {
+		t.Fatal("new connection inherited old panel")
+	}
+	call.result <- homeworkHint
+	h.waitStatus("ready")
+	h.ask("again", "private-这一步为什么")
+	h.classify("private-这一步为什么", "explain")
+	ws, input := h.privateReply()
+	if object(input["analysis"])["problem"] != homeworkHint.Problem {
+		t.Fatal("reconnect did not reuse saved analysis")
+	}
+	h.play(ws)
+	if task, err := h.app.homework.store.Current(h.scope); err != nil || task.Ref != call.ref || task.Playback != "waiting" || len(task.FollowUps) != 1 {
+		t.Fatal("reconnect claimed the old automatic delivery")
+	}
+	h.disconnect()
+	h.noPrivateRecords()
+}
+
+func TestHomeworkFollowUpStaleCapture(t *testing.T) {
+	for _, stage := range []string{"capture", "classification", "revoke", "newer-input"} {
+		t.Run(stage, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, "C", true)
+			ref := h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+			h.capture("old")
+			var selector *websocket.Conn
+			if stage != "capture" {
+				h.final("old", "private-这一步")
+				selector = h.selector("private-这一步")
+			}
+			switch stage {
+			case "revoke":
+				h.app.mu.Lock()
+				h.app.leases[h.id].revoked = true
+				h.app.mu.Unlock()
+				h.decide(selector, `{"intent":"cancel"}`, "completed")
+			case "newer-input":
+				h.ask("new", "private-现在呢")
+				h.classify("private-现在呢", "progress")
+				ws, data := h.privateReply()
+				if data["status"] != "ready" {
+					t.Fatal("newer question lost its topic")
+				}
+				h.play(ws)
+			default:
+				req := h.request("POST", "/homework", homeworkRef(ref))
+				req.Header.Set("X-Homework-Request", hwSecond)
+				h.do(req, 200)
+				next := nextHomeworkCall(t, h.calls, hwSecond)
+				if stage == "capture" {
+					h.final("old", "private-这一步")
+				}
+				h.waitInputRetired()
+				h.session.mu.Lock()
+				if len(h.session.history) != 1 {
+					t.Error("stale input became an ordinary turn")
+				}
+				h.session.mu.Unlock()
+				next.result <- homeworkHint
+				h.play(h.speech())
+				h.playback(homework.Played)
+				ref = next.ref
+			}
+			h.waitInputRetired()
+			h.disconnect()
+			task, err := h.app.homework.store.Current(h.scope)
+			want := 0
+			if stage == "newer-input" {
+				want = 1
+			}
+			if err != nil || task.Ref != ref || task.Status != homework.Ready || len(task.FollowUps) != want {
+				t.Fatal("stale input changed current task")
+			}
+			h.noPrivateRecords()
+		})
+	}
+}
+
+func TestHomeworkFollowUpWithdrawal(t *testing.T) {
+	for _, action := range []string{"clear", "cancel", "replace"} {
+		t.Run(action, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, "C", true)
+			ref := homeworkRef(h.submit(homeworkHint))
+			h.play(h.speech())
+			h.playback(homework.Played)
+			h.ask("direct", "private-这里怎么算")
+			h.classify("private-这里怎么算", "explain")
+			ws, _ := h.privateReply()
+			sendHomeworkAudio(t, ws, 1, true)
+			id, n := h.readAudio("end")
+			s := h.session
+			s.mu.Lock()
+			rt := s.output
+			s.mu.Unlock()
+			switch action {
+			case "clear":
+				h.do(h.request("DELETE", "/homework", ref), 200)
+			case "cancel":
+				h.do(h.request("POST", "/homework/cancel", ref), 200)
+			case "replace":
+				req := h.request("POST", "/homework", ref)
+				req.Header.Set("X-Homework-Request", hwSecond)
+				h.do(req, 200)
+			}
+			if rt.homeworkAllowed() {
+				t.Fatal("withdrawal left the old private answer eligible")
+			}
+			var drain map[string]any
+			if err := h.ws.ReadJSON(&drain); err != nil || drain["type"] != "drain" || drain["id"] != float64(id) || drain["sent"] != float64(n) {
+				t.Fatal("withdrawal did not drain the pending player")
+			}
+			h.receipt(id, n, n, "drained")
+			select {
+			case <-rt.turn.DrainDone:
+			case <-time.After(3 * time.Second):
+				t.Fatal("drain did not finish")
+			}
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
+func TestHomeworkFollowUpCarry(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		t.Run(strconv.FormatBool(replace), func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, "C", true)
+			ref := h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+			h.capture("a")
+			if err := h.session.previewInput(map[string]any{"item_id": "a", "text": "private-前半句"}); err != nil {
+				t.Fatal(err)
+			}
+			if replace {
+				req := h.request("POST", "/homework", homeworkRef(ref))
+				req.Header.Set("X-Homework-Request", hwSecond)
+				h.do(req, 200)
+				_ = nextHomeworkCall(t, h.calls, hwSecond)
+			}
+			h.capture("b")
+			h.final("a", "private-前半句")
+			h.noPrivateRecords()
+			h.final("b", "后半句")
+			want := "private-前半句，后半句"
+			if replace {
+				want = "后半句"
+			}
+			h.classify(want, "progress")
+			ws, _ := h.privateReply()
+			h.play(ws)
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
+func TestHomeworkFollowUpPlaybackAtCapture(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	h.submit(homeworkHint)
+	sendHomeworkAudio(t, h.speech(), 1, true)
+	id, n := h.readAudio("end")
+	s := h.session
+	h.capture("a")
+	// Completion arrived after the utterance, before its final transcript.
+	if err := s.receiveReceipt(map[string]any{"id": id, "accepted": n, "completed": n, "terminal": "played", "basis": "CoreAudio_dataPlayedBack"}); err != nil {
+		t.Fatal(err)
+	}
+	h.playback(homework.Played)
+	h.final("a", "private-继续")
+	req, data := h.nextRequest()
+	if data["last_playback"] != "none" {
+		t.Fatal("late receipt changed the context of an earlier utterance")
+	}
+	h.decide(req.upstream, `{"intent":"repeat"}`, "completed")
+	rt := h.play(h.speechWithoutClaim())
+	<-rt.done
+	if rt.ctx.Err() != nil {
+		t.Fatal("natural completion of a direct answer canceled generation")
+	}
+	h.ask("b", "private-继续")
+	req, data = h.nextRequest()
+	if data["last_playback"] != "homework" {
+		t.Fatal("ignored real playback")
+	}
+	h.decide(req.upstream, `{"intent":"progress"}`, "completed")
+	ws, _ := h.privateReply()
+	h.play(ws)
+}
+
+func TestHomeworkFollowUpFailedCancel(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	ref := h.submit(homeworkHint)
+	h.play(h.speech())
+	h.playback(homework.Played)
+	h.ask("old", "private-取消检查")
+	ws := h.selector("private-取消检查")
+	// Simulate the store losing the current photo before the tool terminal.
+	paths, err := filepath.Glob(filepath.Join(h.app.root, ".homework", "*-"+ref.Token+".jpg"))
+	if err != nil || len(paths) != 1 {
+		t.Fatal("expected one synthetic photo")
+	}
+	if err := os.Remove(paths[0]); err != nil {
+		t.Fatal(err)
+	}
+	h.decide(ws, `{"intent":"cancel"}`, "completed")
+	if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,turn_failed" {
+		t.Fatalf("wrong notification for failed cancellation: %s", codes)
+	}
+	h.disconnect()
+	h.noPrivateRecords()
+}
+
+// A barrier orders all status frames emitted for an already retired input.
+func (h *homeworkSpeechClient) statusFrames() []string {
+	h.t.Helper()
+	h.waitInputRetired()
+	if err := h.session.send(map[string]any{"type": "status", "code": "test_barrier"}); err != nil {
+		h.t.Fatal(err)
+	}
+	var codes []string
+	for {
+		var event map[string]any
+		if err := h.ws.ReadJSON(&event); err != nil {
+			h.t.Fatal(err)
+		}
+		if event["code"] == "test_barrier" {
+			return codes
+		}
+		if event["type"] != "status" || event["session_id"] != h.sessionID {
+			h.t.Fatal("unexpected output instead of status")
+		}
+		codes = append(codes, event["code"].(string))
+	}
+}
+
+func TestHomeworkFollowUpQuietStop(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	h.submit(homeworkHint)
+	h.play(h.speech())
+	h.playback(homework.Played)
+	h.ask("quiet", "private-先不要讲")
+	h.classify("private-先不要讲", "stop")
+	if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,homework_idle" {
+		t.Fatalf("silent stop left the Mac busy: %s", codes)
+	}
+}
+
+func TestHomeworkFollowUpMissingBeforeClassification(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	ref := h.submit(homeworkHint)
+	h.play(h.speech())
+	h.playback(homework.Played)
+	h.capture("stale")
+	// The store's own retention sweep can remove a question without HTTP.
+	if err := h.app.homework.store.ClearCurrent(h.scope, ref); err != nil {
+		t.Fatal(err)
+	}
+	h.final("stale", "private-这个要怎么算")
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		h.session.mu.Lock()
+		retired := h.session.lastInput == nil
+		h.session.mu.Unlock()
+		if len(h.requests) != 0 {
+			t.Fatal("sent an utterance after the task disappeared")
+		}
+		if retired {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expired capture did not retire")
+		}
+		runtime.Gosched()
+	}
+	codes := h.statusFrames()
+	if h.session.homeworkTopic.Load() != nil || len(codes) == 0 || codes[len(codes)-1] != "homework_idle" {
+		t.Fatal("expired topic kept capturing later turns")
+	}
+	h.disconnect()
+	h.noPrivateRecords()
+}
+
+func TestHomeworkFollowUpStopDuringDrain(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	h.submit(homeworkHint)
+	sendHomeworkAudio(t, h.speech(), 1, false)
+	id, n := h.readAudio("packet")
+	h.ask("stop", "private-先不要再讲下去了")
+	h.classify("private-先不要再讲下去了", "stop")
+	var drain map[string]any
+	if err := h.ws.ReadJSON(&drain); err != nil || drain["type"] != "drain" || drain["id"] != float64(id) {
+		t.Fatal("expected interrupted homework to drain")
+	}
+	for _, code := range h.statusFrames() {
+		if code == "homework_idle" {
+			t.Fatal("silent stop replaced the pending drain indication")
+		}
+	}
+	h.receipt(id, n, n, "drained")
+	h.playback(homework.Unknown)
+}
+
+func TestHomeworkFollowUpEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, route   string
+		panel, submit bool
+	}{
+		{"empty", "C", true, false}, {"legacy", "C", false, true}, {"other-route", "B", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, tc.route, tc.panel)
+			ordinary := h.observeOrdinary()
+			if tc.submit {
+				h.submit(homeworkHint)
+			}
+			if h.session.homeworkTopic.Load() != nil {
+				t.Fatal("ineligible session attached private topic")
+			}
+			h.ask("normal", "我想听故事")
+			h.expectOrdinary(ordinary, "我想听故事")
+		})
+	}
+}
+
+func TestHomeworkFollowUpLostPhoto(t *testing.T) {
+	for _, action := range []string{"clear", "replace"} {
+		t.Run(action, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, "C", true)
+			ordinary := h.observeOrdinary()
+			ref := h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+			paths, err := filepath.Glob(filepath.Join(h.app.root, ".homework", "*-"+ref.Token+".jpg"))
+			if err != nil || len(paths) != 1 {
+				t.Fatal("expected one synthetic photo")
+			}
+			if err := os.Remove(paths[0]); err != nil {
+				t.Fatal(err)
+			}
+			h.ask("lost", "private-这道题")
+			if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,turn_failed" || h.session.homeworkTopic.Load() != nil {
+				t.Fatalf("lost photo still owns speech: %s", codes)
+			}
+			for range 2 {
+				if task := h.waitStatus("failed"); task["ref"] != homeworkRef(ref) || h.session.homeworkTopic.Load() != nil {
+					t.Fatal("recovery-only panel query reactivated speech")
+				}
+			}
+			h.ask("chat", "讲个故事")
+			h.expectOrdinary(ordinary, "讲个故事")
+			if action == "clear" {
+				h.do(h.request("DELETE", "/homework", homeworkRef(ref)), 200)
+				h.waitStatus("empty")
+			} else {
+				req := h.request("POST", "/homework", homeworkRef(ref))
+				req.Header.Set("X-Homework-Request", hwSecond)
+				h.do(req, 200)
+				next := nextHomeworkCall(t, h.calls, hwSecond)
+				if topic := h.session.homeworkTopic.Load(); topic == nil || topic.ref != next.ref {
+					t.Fatal("new photo did not restore the topic")
+				}
+				next.result <- homeworkHint
+				h.waitStatus("ready")
+			}
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}

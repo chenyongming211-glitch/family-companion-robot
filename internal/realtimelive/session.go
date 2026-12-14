@@ -19,14 +19,16 @@ import (
 )
 
 type liveTurn struct {
-	homeworkAllowed         func() bool // Non-nil only for a private, one-shot explanation.
+	homeworkFor             *homeworkTopic // Capture version only. No study materials.
+	homeworkAllowed         func() bool    // Non-nil only for private homework speech.
 	homeworkBegan           chan struct{}
-	homeworkOpening         []rune // Session.mu; short echo reference, never a transcript.
-	homeworkPlayed          bool   // Session.mu; lease valid at the terminal receipt.
-	media                   bool   // Session.mu; media never supplies spoken text.
-	musicClassified         bool   // Session.mu; defer memory until music routing finishes.
-	overlapped              bool   // Session.mu; input started while device speech was playing.
-	playbackSeen            bool   // Session.mu; robot speech was observed playing during this capture.
+	homeworkReceipt         chan struct{} // A direct reply can be withdrawn until played.
+	homeworkOpening         []rune        // Session.mu; short echo reference, never a transcript.
+	homeworkPlayed          bool          // Session.mu; lease valid at the terminal receipt.
+	media                   bool          // Session.mu; media never supplies spoken text.
+	musicClassified         bool          // Session.mu; defer memory until music routing finishes.
+	overlapped              bool          // Session.mu; input started while device speech was playing.
+	playbackSeen            bool          // Session.mu; robot speech was observed playing during this capture.
 	turn                    *realtimestate.Turn
 	ctx                     context.Context
 	cancel                  context.CancelFunc
@@ -86,7 +88,8 @@ type Session struct {
 	homeworkActive   func() bool // Bound only after the authenticated Mac reaches ready.
 	homeworkReady    chan homeworkJob
 	homeworkWake     chan struct{}
-	homeworkPanel    atomic.Bool // Older voice-only clients never query the panel.
+	homeworkPanel    atomic.Bool                   // Older voice-only clients never query the panel.
+	homeworkTopic    atomic.Pointer[homeworkTopic] // Immutable per admitted version, including after reconnect.
 	failureMu        sync.Mutex
 	failureReason    string
 	transportClosed  bool
@@ -350,6 +353,8 @@ func (s *Session) interruptInput(expected *liveTurn, source string, input *pendi
 		t.MarkDrainDone()
 		if device {
 			err = s.sendLocked(map[string]any{"type": "status", "code": "listening"})
+		} else if source == "homework_withdrawn" && rt.homeworkReceipt != nil && s.homeworkIdleLocked() {
+			err = s.sendLocked(map[string]any{"type": "status", "code": "homework_idle"})
 		}
 	}
 	if expected != nil && source == "generation_error" && err == nil {
@@ -668,6 +673,9 @@ func (s *Session) receiveReceipt(event map[string]any) error {
 	term := normalized["terminal"]
 	if rt.homeworkAllowed != nil && term == "played" && !rt.turn.PlaybackFinal && !rt.turn.Cut && rt.turn.Completed > 0 {
 		rt.homeworkPlayed = rt.homeworkAllowed()
+		if rt.homeworkReceipt != nil {
+			close(rt.homeworkReceipt)
+		}
 	}
 	if term == "played" || term == "drained" {
 		rt.turn.PlaybackFinal = true
@@ -936,9 +944,11 @@ func (s *Session) reply(rt *liveTurn, pcm []byte) {
 	if e != nil {
 		return
 	}
-	if e = s.sendThinking(rt); e != nil {
-		s.fail()
-		return
+	if rt.homeworkFor == nil { // Panel turns manage status before classification and during drain.
+		if e = s.sendThinking(rt); e != nil {
+			s.fail()
+			return
+		}
 	}
 	prefetch := s.prefetchControls(rt)
 	defer prefetch.close()
@@ -1323,7 +1333,7 @@ func (s *Session) streamReply(rt *liveTurn, route musicRoute, musicAllowed func(
 			return
 		}
 		if !rt.turn.Begun {
-			if rt.homeworkAllowed != nil && !s.startHomeworkLocked(rt) {
+			if rt.homeworkBegan != nil && !s.startHomeworkLocked(rt) {
 				s.mu.Unlock()
 				return
 			}
