@@ -1,0 +1,70 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+// Only TestSwiftHomeworkBridge supplies these generated identities and images.
+@main struct HomeworkBridge {
+    static func main() async {
+        let endpoint = HomeworkEndpoint(url: URL(string: readLine()!)!, device: readLine()!,
+                                        credential: readLine()!, session: readLine()!)!
+        let original = Data(base64Encoded: readLine()!)!
+        let revision = Data(base64Encoded: readLine()!)!
+        let network = HomeworkTransport.open()
+        defer { network.invalidateAndCancel() }
+        var flow = HomeworkFlow()
+
+        func run(_ action: HomeworkAction) async throws -> HomeworkResult {
+            let token = flow.begin()
+            let (data, reply) = try await network.data(for: endpoint.request(action))
+            let result = try HomeworkTransport.result(data: data, response: reply, error: nil)
+            guard flow.receive(result, for: token, action: action) else { throw HomeworkError.invalid }
+            return result
+        }
+
+        func checked() async throws -> HomeworkResult {
+            while true {
+                let current = try await run(.read)
+                if !current.poll { return current }
+                // The parent test enforces the deadline.
+            }
+        }
+
+        var step = "read"
+        do {
+            guard try await run(.read).status == .empty else { throw HomeworkError.invalid }
+            step = "submit and retry"
+            let upload = try flow.submit(original, newQuestion: true)
+            let accepted = try await run(upload)
+            let replay = try await run(upload)
+            let first = try await checked()
+            guard accepted.ref == replay.ref, replay.ref == first.ref, first.version == 1,
+                  first.verdict == "incorrect", first.message.contains("想一想") else { throw HomeworkError.invalid }
+
+            step = "revise"
+            _ = try await run(flow.submit(revision, newQuestion: false))
+            let second = try await checked()
+            guard second.taskID == first.taskID, second.requestID != first.requestID,
+                  second.version == 2, second.verdict == "correct" else { throw HomeworkError.invalid }
+
+            step = "reject stale deletion"
+            do {
+                _ = try await run(.clear(first.ref!))
+                throw HomeworkError.invalid
+            } catch HomeworkError.stale {}
+
+            step = "change question"
+            let third = try await run(flow.submit(original, newQuestion: true))
+            guard third.taskID != second.taskID, third.poll else { throw HomeworkError.invalid }
+            step = "cancel"
+            let stopped = try await run(.cancel(third.ref!))
+            guard stopped.status == .canceled else { throw HomeworkError.invalid }
+            step = "clear"
+            _ = try await run(.clear(stopped.ref!))
+            guard try await run(.read).status == .empty else { throw HomeworkError.invalid }
+        } catch {
+            print("FAIL \(step)")
+            exit(1)
+        }
+    }
+}
