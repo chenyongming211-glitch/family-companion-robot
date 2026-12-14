@@ -2,7 +2,7 @@
 
 当前产品主线为**Go原生Realtime**，以已经验证的语音核心为基础，后续逐项适配旧Go业务模块。默认入口云端18040，Mac只作客户端；后端依赖、运行测试和部署均在云端。先读[开发交接](docs/DEVELOPMENT_HANDOFF.md)与[代码生命周期清单](docs/CODE_LIFECYCLE.md)。
 
-**当前交互终端（2026-12-14）**  本阶段聚焦华为平板和现有 Mac 客户端。平板面向孩子的家庭试用和长期使用，接入方式待定。Mac 沿用[现有语音客户端](tools/realtime-output-live/README.md)，方便联调和对照测试。暂不新增 ESP32 板型。详见[终端范围与验收](docs/DEVELOPMENT_HANDOFF.md#当前终端范围与验收)。
+**当前交互终端（2026-12-14）**  本阶段聚焦华为平板和现有 Mac 客户端。平板面向孩子的家庭试用和长期使用，先用微信小程序测试，尚未完成真机接入。Mac 沿用[现有语音客户端](tools/realtime-output-live/README.md)，方便联调和对照测试。暂不新增 ESP32 板型。详见[终端范围与验收](docs/DEVELOPMENT_HANDOFF.md#当前终端范围与验收)。
 
 - [管理平台](web/management/README.md)：Vue 3内部后台与家庭网页仅使用真实API，产品mock、样例数据、演示路由与构建开关已删除。支持真实账号、设备、聊天、近期记忆、在线状态、音量/亮度、昵称/位置、清除及回执；内部另有操作审计和长期A/B/C语音链路选择。未接入的写操作不提供模拟表单。当前发布及现场状态见[开发交接](docs/DEVELOPMENT_HANDOFF.md)；旧审计发布事务的防火墙摘要差异仍未收口，详见[原审计限制](docs/verification/2026-11-11-admin-audit.md)。
 

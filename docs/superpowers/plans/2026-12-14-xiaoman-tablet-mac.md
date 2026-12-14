@@ -6,7 +6,7 @@
 
 **Architecture** — 两端复用云端 Go 实时会话和家庭授权，图片走独立受限请求，分析结果交回同一声音。先把交付风险最高的外放插话、拍清字迹和真实识题做实测。系统和微信使用条件决定平板端唯一实现。
 
-**Tech Stack** — Go 1.25.0 及仓库现有依赖、Linux 云端、原生语音 C 路、Swift Mac 客户端。华为平板按实测在微信原生小程序或适配实际系统的独立 App 中选一。沿用现有管理端，不开第三条前端线。
+**Tech Stack** — Go 1.25.0 及仓库现有依赖、Linux 云端、原生语音 C 路、Swift Mac 客户端。用户确认华为平板可独立使用微信，本月先验证微信原生小程序。只在实际验证表明不可行时评估独立 App。沿用现有管理端，不开第三条前端线。
 
 ## Global Constraints
 
@@ -72,7 +72,7 @@ A/题1/v1 请求甲 → A/题1/v2 请求乙 → 乙完成 → 甲迟到
 
 **文件** `internal/management/server.go`、`internal/management/tablet.go`、`internal/realtimelive/server.go`、`tablet_wire.go` 及对应测试。小程序路径用 `web/miniprogram/src/pages/study/`、`src/app.json`、`tests/study.test.ts`；若微信不适用，按实机系统确定独立工程，记录路径和签名方式后只开发该端。
 
-- [ ] 最早核对能否独立使用微信、系统版本、相机和麦克风。验证前台连续录放、本人插问、旁音、相机返回和重连。先测现有 Mac 相同脚本作对照。17 日复核选择与风险。
+- [ ] 孩子能独立使用微信已确认，接着核对系统版本、相机和麦克风。验证前台连续录放、本人插问、旁音、相机返回和重连。先测现有 Mac 相同脚本作对照。17 日复核选择与风险。
 - [ ] 新增家庭会话授权的短期一次性票据及终端通道。锁定最小范围，过期、重放、越权、未绑定或撤权均拒绝。复用已部署 Go 会话，不让平板冒充 Mac，也不放开已有回环入口。音频进度不可靠时明确标记未知。隐藏、退出、拒绝授权时释放资源。
 - [ ] `go test -race ./internal/management ./internal/realtimelive -run 'Tablet|Ticket|Ownership|Origin'`，仅选择微信时在云端 `cd web/miniprogram && npm ci --ignore-scripts && npm test && npm run typecheck && npm run build`。用过期票据和旧回调做变异复测。提交 `feat: connect the selected tablet client to family voice sessions`。
 
@@ -97,7 +97,7 @@ A/题1/v1 请求甲 → A/题1/v2 请求乙 → 乙完成 → 甲迟到
 **文件** `internal/reminder/{store.go,scheduler.go}`、`internal/realtimelive/reminder.go`、`cmd/realtime-output-live/main.go`、对应测试与两个客户端。复用既有进程和回执，不另建服务。
 
 - [ ] 用可控时钟测试“北京时间今晚七点”缺对象、时间不明、取消、重启、重复触发、终端离线、投递超时、到点正在讲话。覆盖无人发起聊天仍然触发。
-- [ ] 模型提取意图和时间，服务核对对象、时区、未来时刻、授权与重复请求。保存后才能确认。查询与取消按归属执行。后台只将有效任务交给指定终端，已触发、已收到、已播放和本人确认分开。
+- [ ] 模型提取意图和时间，服务核对对象、时区、未来时刻、授权与重复请求。保存后才能确认。查询与取消按归属执行。后台只将有效任务交给指定终端。结束语音但仍在前台时，独立鉴权查询到期事项并按投递 ID 去重，确认麦克风已关闭且到点只播一次。退出后不伪报已送达。已触发、已收到、已播放和本人确认分开。
 - [ ] `go test -race -count=1 ./internal/reminder ./internal/realtimelive -run 'Reminder|Scheduler'`。反转去重、取消和错误回执条件并复测。两端验证在线、退后台、退出、重连及错过提醒的提示。提交 `feat: deliver one-time reminders with verifiable receipts`。
 
 ## Task 8 · 12 月 26–30 日，家庭验收与发布
