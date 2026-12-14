@@ -93,9 +93,13 @@ import FoundationNetworking
         check(!flow.receive(canceled, for: incoming, action: .cancel("old")), "old cancel receipt")
         check(flow.receive(canceled, for: incoming, action: .cancel("v2")), "cancel matched")
         check(flow.receive(empty, for: incoming, action: .clear("v2")), "clear matched")
-        for code in [401, 403, 409, 413, 429, 503] {
+        for (code, expected): (Int, HomeworkError) in [(401, .unavailable), (403, .unavailable),
+                (409, .stale), (413, .tooLarge), (429, .busy), (503, .uncertain)] {
             let response = HTTPURLResponse(url: endpoint, statusCode: code, httpVersion: nil, headerFields: nil)
-            check((try? HomeworkTransport.result(data: Data(#"{"status":"empty"}"#.utf8), response: response, error: nil)) == nil, "error rejected \(code)")
+            var rejected: HomeworkError?
+            do { _ = try HomeworkTransport.result(data: Data(#"{"status":"empty"}"#.utf8), response: response, error: nil) }
+            catch let error as HomeworkError { rejected = error }
+            check(rejected == expected, "error rejected \(code)")
         }
         let transport = HomeworkTransport.open()
         let example = transport.dataTask(with: get)

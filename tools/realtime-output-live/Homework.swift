@@ -176,7 +176,7 @@ final class HomeworkTransport: NSObject, URLSessionTaskDelegate, @unchecked Send
         case 401, 403, 404: throw HomeworkError.unavailable
         case 409: throw HomeworkError.stale
         case 413: throw HomeworkError.tooLarge
-        case 429, 503: throw HomeworkError.busy
+        case 429: throw HomeworkError.busy
         default: throw HomeworkError.uncertain
         }
     }

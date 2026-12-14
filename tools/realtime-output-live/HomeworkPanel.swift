@@ -185,7 +185,7 @@ final class HomeworkPanel: NSView {
                         self.newQuestion = changing
                         self.previewRef = nil
                         self.preview.image = image
-                        self.render("看清题目和作答后再点检查。题图会发到云端分析，最多保留 7 天，可随时清除。")
+                        self.render("确认题目和作答清晰后再点检查。题图会发到云端分析，7 天后到期并定期清理。对话中可主动清除。")
                     case .failure(let error):
                         self.discardImage()
                         self.render((error as? HomeworkError) == .tooLarge ? HomeworkError.tooLarge.message : "无法打开图片，请重选一张清晰的 JPEG 或 PNG。")
