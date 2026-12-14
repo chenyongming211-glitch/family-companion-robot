@@ -33,6 +33,8 @@ func (s *Session) speechPlayingLocked() bool {
 	switch s.wire.(type) {
 	case *xiaozhiWire:
 		return s.rec.owner.ClientType == "xiaozhi"
+	case *tabletWire:
+		return s.rec.owner.ClientType == tabletClient
 	case *macWire:
 		return s.rec.owner.ClientType == "mac_native"
 	default:
@@ -41,7 +43,7 @@ func (s *Session) speechPlayingLocked() bool {
 }
 
 func freshPlaybackProgress(rt *liveTurn, now time.Time) bool {
-	if rt == nil || (rt.turn.PlaybackBasis != "i2s_dma" && rt.turn.PlaybackBasis != "") || rt.turn.Completed <= 0 || rt.lastPlaybackProgress.IsZero() {
+	if rt == nil || (rt.turn.PlaybackBasis != "i2s_dma" && rt.turn.PlaybackBasis != realtimestate.WeChatPlayback && rt.turn.PlaybackBasis != "") || rt.turn.Completed <= 0 || rt.lastPlaybackProgress.IsZero() {
 		return false
 	}
 	age := now.Sub(rt.lastPlaybackProgress)

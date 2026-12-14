@@ -169,10 +169,13 @@ func main() {
 // The existing Unix listener is the sole transport for both private controls.
 // Exact dispatch avoids adding any private operation to the public handlers.
 func privateControlHandler(app *realtimelive.Server, configPath string) http.Handler {
+	tablet := app.TabletHandler(management.NewTabletGuard(configPath))
 	memory := app.MemoryControlHandler(management.NewMemoryClearGuard(configPath))
 	routes := app.VoiceRouteControlHandler(management.NewVoiceRouteGuard(configPath))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/tablet/live":
+			tablet.ServeHTTP(w, r)
 		case "/memory/clear":
 			memory.ServeHTTP(w, r)
 		case "/voice-route/status", "/voice-route/disconnect":

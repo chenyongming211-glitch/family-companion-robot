@@ -82,6 +82,13 @@ func (t *Turn) PlaybackTranscript() string {
 	return t.Generated
 }
 
+// WeChatPlayback identifies completed Web Audio sources, not hardware output.
+const WeChatPlayback = "wechat_audio_ended"
+
+func (t *Turn) fullyPlayed() bool {
+	return t.Ended && t.Sent > 0 && t.Completed == t.Sent && (t.PlaybackFinal || (t.PlaybackBasis != "i2s_dma" && t.PlaybackBasis != WeChatPlayback))
+}
+
 func (t *Turn) CanSend() bool {
 	window := WindowSamples
 	if t.PlaybackWindowSamples == ExtendedWindowSamples {
@@ -114,7 +121,7 @@ func (t *Turn) Receipt(event map[string]any) bool {
 // expectedBasis is selected by the authenticated terminal adapter, never by a
 // client-supplied field. Mac receipt semantics remain the default contract.
 func (t *Turn) ReceiptWithBasis(event map[string]any, expectedBasis string) bool {
-	if expectedBasis != "CoreAudio_dataPlayedBack" && expectedBasis != "i2s_dma" {
+	if expectedBasis != "CoreAudio_dataPlayedBack" && expectedBasis != "i2s_dma" && expectedBasis != WeChatPlayback {
 		return false
 	}
 	id, idOK := strictInt(event["id"])
@@ -138,7 +145,7 @@ func (t *Turn) ReceiptWithBasis(event map[string]any, expectedBasis string) bool
 		return false
 	}
 	t.Completed, t.Accepted = completed, accepted
-	if expectedBasis == "i2s_dma" {
+	if expectedBasis == "i2s_dma" || expectedBasis == WeChatPlayback {
 		t.PlaybackBasis = expectedBasis
 		if label == "played" || label == "drained" {
 			t.PlaybackFinal = true

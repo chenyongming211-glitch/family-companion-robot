@@ -202,7 +202,7 @@ func PlaybackEvidence(turn *Turn) Evidence {
 	if observed != nil {
 		aligned = EquivalentPrefix(transcript, *observed)
 	}
-	complete := turn.Ended && turn.Sent > 0 && turn.Completed == turn.Sent && (turn.PlaybackBasis != "i2s_dma" || turn.PlaybackFinal)
+	complete := turn.fullyPlayed()
 	spoken := aligned
 	if spoken == nil {
 		spoken = observed

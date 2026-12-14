@@ -85,7 +85,7 @@ func (s *Server) configureVoiceRoute(session *Session) {
 		return
 	}
 	route := "C"
-	if session.rec.owner.DeviceID != "" && s.cfg.VoiceRouteForDevice != nil {
+	if session.rec.owner.DeviceID != "" && session.rec.owner.ClientType != tabletClient && s.cfg.VoiceRouteForDevice != nil {
 		selected, err := s.cfg.VoiceRouteForDevice(session.rec.owner.DeviceID)
 		if errors.Is(err, ErrVoiceRouteUnknown) && developmentTerminal(session.rec.owner.ClientType) {
 			// The development terminal is not a managed family device, so it has

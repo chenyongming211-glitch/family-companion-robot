@@ -34,7 +34,7 @@ func ConfirmedPlayback(turn *Turn) PlayedSegments {
 		return result
 	}
 	result.PlayedSamples = turn.Completed
-	result.Complete = turn.Ended && turn.Sent > 0 && turn.Completed == turn.Sent && (turn.PlaybackBasis != "i2s_dma" || turn.PlaybackFinal)
+	result.Complete = turn.fullyPlayed()
 	// The observation contract caps text at 2048 runes. Do not truncate a clause
 	// or infer anchor uniqueness from only a prefix of a larger transcript.
 	transcript := turn.PlaybackTranscript()

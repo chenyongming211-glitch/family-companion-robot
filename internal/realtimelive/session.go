@@ -190,6 +190,9 @@ func (s *Session) sendThinking(rt *liveTurn) error {
 	return s.sendLocked(map[string]any{"type": "status", "code": "thinking"})
 }
 func (s *Session) pcmTransport() bool {
+	if _, ok := s.wire.(*tabletWire); ok {
+		return true
+	}
 	w, ok := s.wire.(*xiaozhiWire)
 	return ok && w.pcm
 }
@@ -326,7 +329,8 @@ func (s *Session) interruptInput(expected *liveTurn, source string, input *pendi
 	t := rt.turn
 	_, device := s.wire.(*xiaozhiWire)
 	playbackDone := closed(rt.done)
-	if device || rt.homeworkAllowed != nil {
+	_, tablet := s.wire.(*tabletWire)
+	if device || tablet || rt.homeworkAllowed != nil {
 		playbackDone = t.PlaybackFinal
 	}
 	if t.Sent > 0 && t.Completed == t.Sent && playbackDone {
@@ -650,6 +654,8 @@ func (s *Session) receiveReceipt(event map[string]any) error {
 	_, device := s.wire.(*xiaozhiWire)
 	if device {
 		basis = "i2s_dma"
+	} else if _, tablet := s.wire.(*tabletWire); tablet {
+		basis = realtimestate.WeChatPlayback
 	}
 	if err != nil || !rt.turn.ReceiptWithBasis(normalized, basis) {
 		if device {
@@ -695,6 +701,9 @@ func (s *Session) receiveReceipt(event map[string]any) error {
 			ms = time.Since(rt.drainStarted).Milliseconds()
 		}
 		fields = map[string]any{"id": rt.turn.ID, "terminal": term, "completed": rt.turn.Completed, "accepted": rt.turn.Accepted, "sent": rt.turn.Sent, "drain_ms": ms}
+		if basis == realtimestate.WeChatPlayback {
+			fields["basis"] = basis
+		}
 		if device {
 			fields["basis"] = basis
 			fields["raw_played_samples"] = event["played_samples"]
