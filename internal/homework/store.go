@@ -38,6 +38,7 @@ type snapshots interface {
 	Load(context.Context, string) (recordstore.Snapshot, error)
 	Save(string, recordstore.Snapshot) (<-chan error, error)
 	Clear(context.Context, string) error
+	ClearExcept(string) error
 	Close(context.Context) error
 }
 
@@ -387,6 +388,43 @@ func (s *Store) Cleanup() error {
 			continue
 		}
 		failures = append(failures, s.prune(key, r.name()))
+	}
+	return errors.Join(failures...)
+}
+
+// ClearExcept is for a dedicated single-binding archive. A zero scope
+// means revocation. Retire text even if a photo was independently lost.
+func (s *Store) ClearExcept(scope Scope) error {
+	var keep string
+	if scope != (Scope{}) {
+		key, err := scope.key()
+		if err != nil {
+			return err
+		}
+		keep = key
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.records.ClearExcept(keep); err != nil {
+		return err
+	}
+	for key := range s.issued {
+		if key != keep {
+			delete(s.issued, key)
+		}
+	}
+	files, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, f := range files {
+		if m := photoName.FindStringSubmatch(f.Name()); m != nil && m[1] != keep {
+			failures = append(failures, os.Remove(filepath.Join(s.dir, f.Name())))
+		}
+	}
+	if len(failures) > 0 {
+		failures = append(failures, s.syncDir())
 	}
 	return errors.Join(failures...)
 }

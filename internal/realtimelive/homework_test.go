@@ -78,9 +78,14 @@ type homeworkClient struct {
 	id, key, sessionID string
 	ws                 *websocket.Conn
 	photo              []byte
+	tablet             bool
 }
 
 func newHomeworkClient(t *testing.T) *homeworkClient {
+	return newHomeworkClients(t, nil)
+}
+
+func newHomeworkClients(t *testing.T, resolve func() (homework.Scope, error)) *homeworkClient {
 	t.Helper()
 	root := t.TempDir()
 	registry, err := voiceidentity.Open(filepath.Join(root, "devices.json"))
@@ -93,6 +98,10 @@ func newHomeworkClient(t *testing.T) *homeworkClient {
 	}
 	cfg := Config{URL: "wss://dashscope.aliyuncs.com", Key: "synthetic", Synthetic: true}
 	cfg.HomeworkDevice = device.ID
+	cfg.TabletHomework = resolve
+	if resolve != nil {
+		cfg.MaxSessions = 3
+	}
 	app := NewServer(cfg, nil, root, "test")
 	if err := app.InitializationError(); err != nil {
 		t.Fatal(err)
@@ -124,11 +133,16 @@ func newHomeworkClient(t *testing.T) *homeworkClient {
 		server.Close()
 		provider.Close()
 	})
+	return &homeworkClient{t: t, app: app, server: server, id: device.ID, key: key, photo: homeworkTestPhoto(t)}
+}
+
+func homeworkTestPhoto(t *testing.T) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 64, 64))); err != nil {
 		t.Fatal(err)
 	}
-	return &homeworkClient{t: t, app: app, server: server, id: device.ID, key: key, photo: buf.Bytes()}
+	return buf.Bytes()
 }
 
 func (c *homeworkClient) connect(enabled bool) {
@@ -185,6 +199,12 @@ func (c *homeworkClient) request(method, path, base string) *http.Request {
 	}
 	r.Header.Set("Authorization", "Bearer "+c.key)
 	r.Header.Set("X-Device-ID", c.id)
+	if c.tablet {
+		r.URL.Path = "/tablet" + path
+		r.Header.Del("Authorization")
+		r.Header.Del("X-Device-ID")
+		r.Header.Set("X-Tablet-ID", c.id)
+	}
 	r.Header.Set("X-Session-ID", c.sessionID)
 	if body != nil {
 		r.Header.Set("Content-Type", "image/png")
@@ -284,11 +304,18 @@ type homeworkCall struct {
 	result chan homework.Analysis
 }
 
+func (c *homeworkClient) service() *homeworkService {
+	if c.tablet {
+		return c.app.tabletHomework
+	}
+	return c.app.homework
+}
+
 func (c *homeworkClient) calls() <-chan homeworkCall {
 	calls := make(chan homeworkCall, 8)
 	stop := make(chan struct{})
 	c.t.Cleanup(func() { close(stop) })
-	c.app.homework.analyze = func(ctx context.Context, s *homework.Store, scope homework.Scope, ref homework.Ref) (homework.Analysis, error) {
+	c.service().analyze = func(ctx context.Context, s *homework.Store, scope homework.Scope, ref homework.Ref) (homework.Analysis, error) {
 		if _, ok := ctx.Deadline(); !ok {
 			c.t.Error("analysis without deadline")
 		}
@@ -560,6 +587,9 @@ func (c *homeworkClient) holdHomeworkUpload(upload *http.Request) func() int {
 	}
 	denied := start(c.request("POST", "/homework", ""))
 	denied.Header.Del("Authorization")
+	if c.tablet {
+		denied.Header.Del("X-Tablet-ID")
+	}
 	c.do(denied, 403)
 	select {
 	case <-reading:

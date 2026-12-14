@@ -35,6 +35,7 @@ func main() {
 	musicOnline := flag.Bool("music-online", false, "enable complete publicly playable online songs")
 	memory := flag.Bool("memory", true, "restore bounded recent conversation memory per authenticated device")
 	homeworkDevice := flag.String("homework-device", "", "optional registered native Mac ID allowed to submit homework")
+	homeworkTabletFamily := flag.String("homework-tablet-family", "", "optional family ID whose current tablet may submit homework")
 	parallelPlanning := flag.Bool("parallel-planning", false, "overlap silent music and device control planning (candidate)")
 	expressions := flag.Bool("expressions", false, "enable silent expression selection for negotiated face_expression_v1 devices")
 	diagnosticDevice := flag.String("diagnostics-device", "", "optional authenticated device ID for one diagnostic session")
@@ -77,6 +78,9 @@ func main() {
 	cfg.MaxSessions = *maxSessions
 	cfg.MemoryEnabled = *memory
 	cfg.HomeworkDevice = *homeworkDevice
+	if err := configureTabletHomework(&cfg, *managementConfig, *memorySocket, *homeworkTabletFamily); err != nil {
+		log.Fatal("tablet_homework_config_invalid")
+	}
 	cfg.ExpressionsEnabled = *expressions
 	cfg.ParallelPlanning = *parallelPlanning
 	cfg.DeviceProfilesPath = *deviceProfiles
@@ -170,12 +174,15 @@ func main() {
 // Exact dispatch avoids adding any private operation to the public handlers.
 func privateControlHandler(app *realtimelive.Server, configPath string) http.Handler {
 	tablet := app.TabletHandler(management.NewTabletGuard(configPath))
+	homework := app.TabletHomeworkHandler()
 	memory := app.MemoryControlHandler(management.NewMemoryClearGuard(configPath))
 	routes := app.VoiceRouteControlHandler(management.NewVoiceRouteGuard(configPath))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/tablet/live":
 			tablet.ServeHTTP(w, r)
+		case "/tablet/homework", "/tablet/homework/cancel":
+			homework.ServeHTTP(w, r)
 		case "/memory/clear":
 			memory.ServeHTTP(w, r)
 		case "/voice-route/status", "/voice-route/disconnect":
@@ -225,4 +232,26 @@ func withDevVoiceRoute(resolve func(string) (string, error), devRoute string) (f
 		}
 		return route, err
 	}, nil
+}
+
+func configureTabletHomework(cfg *realtimelive.Config, path, socket, family string) error {
+	if family == "" {
+		return nil
+	}
+	if path == "" || socket == "" {
+		return management.ErrInvalid
+	}
+	// A misspelled startup option must not look like a confirmed unbind
+	// and retire the previous archive. Later changes use the live resolver.
+	c, err := management.LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	for _, f := range c.Families {
+		if f.ID == family {
+			cfg.TabletHomework = management.NewTabletHomeworkResolver(path, family)
+			return nil
+		}
+	}
+	return management.ErrInvalid
 }

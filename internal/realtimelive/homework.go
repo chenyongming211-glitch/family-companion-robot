@@ -27,7 +27,7 @@ type homeworkJob struct {
 	session *Session // Only the initiating connection may announce this result.
 }
 
-// Only one device can be authorized. One worker runs at most one provider
+// Each service owns one authorized device. One worker runs at most one provider
 // call, retaining only the newest replacement while a canceled call unwinds.
 type homeworkService struct {
 	store   *homework.Store
@@ -36,17 +36,22 @@ type homeworkService struct {
 	stop    context.CancelFunc
 	done    chan struct{}
 	jobs    chan homeworkJob
-	speech  sync.WaitGroup // Finish playback evidence before closing the store.
-	upload  sync.Mutex     // TryLock before reading, held through decoding.
-	mu      sync.Mutex     // Order admission, cancel, delete and job replacement.
+	speech  sync.WaitGroup                 // Finish playback evidence before closing the store.
+	resolve func() (homework.Scope, error) // Tablet only. Never supplied by a request.
+	binding *homework.Scope                // Last successfully reconciled tablet binding, under mu.
+	mu      sync.Mutex                     // Order admission, cancel, delete and job replacement.
 	cancel  context.CancelFunc
 	stops   atomic.Uint64                // Cancel/delete boundary for uploads already in flight.
 	pending atomic.Pointer[homework.Ref] // Capture whether the exact job was still running at VAD open.
 }
 
 func openHomework(cfg Config, dir string) (*homeworkService, error) {
-	h := &homeworkService{done: make(chan struct{})}
-	if cfg.HomeworkDevice == "" {
+	return startHomework(cfg, dir, cfg.HomeworkDevice != "", nil)
+}
+
+func startHomework(cfg Config, dir string, enabled bool, resolve func() (homework.Scope, error)) (*homeworkService, error) {
+	h := &homeworkService{done: make(chan struct{}), resolve: resolve}
+	if !enabled {
 		// Keep retention running for an existing private archive without
 		// creating a directory, enabling uploads or configuring a provider.
 		info, err := os.Lstat(dir)
@@ -70,6 +75,11 @@ func openHomework(cfg Config, dir string) (*homeworkService, error) {
 	}
 	h.store = store
 	h.ctx, h.stop = context.WithCancel(context.Background())
+	if resolve != nil {
+		h.refreshTabletLocked()
+		h.speech.Add(1)
+		go h.watchTablet()
+	}
 	go h.run()
 	return h, nil
 }
@@ -91,7 +101,16 @@ func (h *homeworkService) run() {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(job.ctx, 45*time.Second)
-			answer, err := h.analyze(ctx, h.store, job.scope, job.ref)
+			var answer homework.Analysis
+			var err error
+			if h.authorized(job.scope) {
+				answer, err = h.analyze(ctx, h.store, job.scope, job.ref)
+			} else {
+				err = context.Canceled
+			}
+			if !h.authorized(job.scope) {
+				err = context.Canceled
+			}
 			if ctx.Err() != nil {
 				err = ctx.Err()
 			}
@@ -144,6 +163,15 @@ func (h *homeworkService) replace(scope homework.Scope, ref homework.Ref, sessio
 }
 
 func (s *Server) enableHomework(session *Session) bool {
+	h := s.homework
+	if session.rec.owner.ClientType == tabletClient {
+		h = s.tabletHomework
+		scope, err := h.resolve()
+		if err != nil || scope.Device != session.rec.owner.DeviceID || scope.Device == "" || s.devices.RegisteredNativeMac(scope.Device) {
+			return false
+		}
+		session.tabletScope = scope
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lease := s.leases[session.rec.owner.DeviceID]
@@ -153,15 +181,15 @@ func (s *Server) enableHomework(session *Session) bool {
 	lease.homework = session
 	session.homeworkActive = func() bool {
 		owner := session.rec.owner
-		return s.activeHomeworkSession(owner.DeviceID, owner.SessionID) == session
+		return s.activeHomeworkSession(owner.DeviceID, owner.SessionID) == session && h.authorized(session.tabletScope)
 	}
 	if session.voiceRoute == "C" && session.product != nil {
 		session.homeworkReady = make(chan homeworkJob, 1)
 		session.homeworkWake = make(chan struct{}, 1)
-		s.homework.speech.Add(1)
+		h.speech.Add(1)
 		session.spawn(func() {
-			defer s.homework.speech.Done()
-			session.runHomework(s.homework.store)
+			defer h.speech.Done()
+			session.runHomework(h.store)
 		})
 	}
 	return true
@@ -203,9 +231,9 @@ func homeworkRef(ref homework.Ref) string {
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
-func (s *Server) serveHomework(w http.ResponseWriter, r *http.Request) {
+func (s *Server) serveHomework(w http.ResponseWriter, r *http.Request, h *homeworkService) {
 	w.Header().Set("Cache-Control", "no-store")
-	task, status := s.homeworkRequest(w, r)
+	task, status := s.homeworkRequest(w, r, h)
 	if status != http.StatusOK {
 		if r.ContentLength != 0 {
 			// Do not drain an unauthorized or busy upload for connection reuse.
@@ -238,19 +266,22 @@ func (s *Server) serveHomework(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, out)
 }
 
-func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homework.Task, int) {
+func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request, h *homeworkService) (homework.Task, int) {
 	var empty homework.Task
-	h := s.homework
+	identify, path := s.homeworkSession, "/homework"
+	if h.resolve != nil {
+		identify, path = s.tabletHomeworkSession, "/tablet/homework"
+	}
 	stops := h.stops.Load()
-	session, scope := s.homeworkSession(r)
+	session, scope := identify(r)
 	if session == nil {
 		return empty, 403
 	}
 	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
 		return empty, 400
 	}
-	upload := r.Method == "POST" && r.URL.Path == "/homework"
-	if r.Method != "POST" && (r.URL.Path != "/homework" || (r.Method != "GET" && r.Method != "DELETE")) {
+	upload := r.Method == "POST" && r.URL.Path == path
+	if r.Method != "POST" && (r.URL.Path != path || (r.Method != "GET" && r.Method != "DELETE")) {
 		return empty, 405
 	}
 	if !upload && r.ContentLength != 0 {
@@ -274,10 +305,10 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 			!homeworkID.MatchString(req.TaskID) || !homeworkID.MatchString(req.RequestID) {
 			return empty, 400
 		}
-		if !h.upload.TryLock() {
+		if !s.homeworkUpload.TryLock() {
 			return empty, 429
 		}
-		defer h.upload.Unlock()
+		defer s.homeworkUpload.Unlock()
 		var status int
 		req.Photo, status = readHomeworkPhoto(w, r)
 		if status != 200 {
@@ -288,7 +319,10 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 	// mutation. Neither the voice session nor the server lock covers disk I/O.
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if current, _ := s.homeworkSession(r); current != session {
+	if h.resolve != nil && (!h.refreshTabletLocked() || *h.binding != scope) {
+		return empty, 403
+	}
+	if current, _ := identify(r); current != session {
 		return empty, 403
 	}
 	if upload {
@@ -316,7 +350,10 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 			session.bindHomework(h, scope, empty)
 			return empty, 503
 		}
-		// The new Mac panel always starts with a read. Older clients share
+		if h.resolve != nil && !session.homeworkActive() {
+			return empty, 403
+		}
+		// The panel always starts with a read. Older clients share
 		// the device registration but never open this UI.
 		session.homeworkPanel.Store(true)
 		// Progress keeps the ref of a missing photo for panel recovery.
@@ -356,6 +393,22 @@ func (h *homeworkService) accept(ctx context.Context, session *Session, scope ho
 			session.bindHomework(h, scope, homework.Task{})
 		}
 		return homework.Task{}, err
+	}
+	if h.resolve != nil && !h.authorized(scope) {
+		// The snapshot may already be durable. A temporary authority error
+		// must not leave a new task pending forever without a worker.
+		if jpeg != nil {
+			if h.cancel != nil {
+				h.cancel()
+			}
+			h.pending.Store(nil)
+			session.bindHomework(h, scope, homework.Task{})
+			if err := h.store.Complete(scope, task.Ref, homework.Analysis{}, context.Canceled); err != nil {
+				log.Print("homework_result_save_failed")
+			}
+		}
+		h.refreshTabletLocked()
+		return homework.Task{}, context.Canceled
 	}
 	session.bindHomework(h, scope, task)
 	if jpeg != nil {

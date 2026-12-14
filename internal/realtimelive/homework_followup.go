@@ -355,7 +355,12 @@ func (s *Session) answerHomework(rt *liveTurn, r homeworkReply) {
 		data := map[string]any{"intent": r.intent}
 		switch {
 		case r.intent == "select_photo":
-			prompt += "只说一句“还缺题图，请在作业面板选好完整照片，再确认检查”。不要说具体按钮名称，不加其他开场白。不能说成孩子要求取消或暂停，也不能声称已经看到题目或开始检查。"
+			if s.rec.owner.ClientType == tabletClient {
+				prompt += "只说一句“还缺题图，请用平板拍清一道题，预览后再确认检查”。"
+			} else {
+				prompt += "只说一句“还缺题图，请在作业面板选好完整照片，再确认检查”。"
+			}
+			prompt += "不要说具体按钮名称，不加其他开场白。不能说成孩子要求取消或暂停，也不能声称已经看到题目或开始检查。"
 		case r.intent == "clarify" && !r.topic.hasPhoto():
 			prompt += "现在没有有效题图，只问孩子是想先选题图检查作业，还是聊别的。"
 		case r.analysis.Verdict != "":

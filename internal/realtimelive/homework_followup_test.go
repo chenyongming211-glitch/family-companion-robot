@@ -113,7 +113,11 @@ func (h *homeworkSpeechClient) play(ws *websocket.Conn) *liveTurn {
 		h.t.Error("private audio entered the ordinary transcript or was assumed played")
 	}
 	s.mu.Unlock()
-	if err := s.receiveReceipt(map[string]any{"id": id, "accepted": n, "completed": n, "terminal": "played", "basis": "CoreAudio_dataPlayedBack"}); err != nil {
+	basis := "CoreAudio_dataPlayedBack"
+	if h.tablet {
+		basis = "wechat_audio_ended"
+	}
+	if err := s.receiveReceipt(map[string]any{"id": id, "accepted": n, "completed": n, "terminal": "played", "basis": basis}); err != nil {
 		h.t.Fatal(err)
 	}
 	s.mu.Lock()

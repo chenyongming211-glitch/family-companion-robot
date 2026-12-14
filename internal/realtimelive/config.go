@@ -3,6 +3,7 @@ package realtimelive
 
 import (
 	"errors"
+	"familyrobot/internal/homework"
 	"familyrobot/internal/music"
 	"familyrobot/internal/speakerlive"
 	"net/url"
@@ -24,6 +25,7 @@ type Config struct {
 	MaxSessions                    int
 	MemoryEnabled                  bool
 	HomeworkDevice                 string
+	TabletHomework                 func() (homework.Scope, error)
 	ParallelPlanning               bool
 	ExpressionsEnabled             bool
 	MemoryOnly                     bool

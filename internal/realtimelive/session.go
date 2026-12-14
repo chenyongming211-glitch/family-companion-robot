@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"familyrobot/internal/homework"
 	"familyrobot/internal/music"
 	"familyrobot/internal/realtimeaudio"
 	"familyrobot/internal/realtimestate"
@@ -86,7 +87,8 @@ type Session struct {
 	ownerErr         error
 	serverStopping   func() bool
 	enableHomework   func(*Session) bool
-	homeworkActive   func() bool // Bound only after the authenticated Mac reaches ready.
+	homeworkActive   func() bool // Bound only after the authenticated client reaches ready.
+	tabletScope      homework.Scope
 	homeworkReady    chan homeworkJob
 	homeworkWake     chan struct{}
 	homeworkPanel    atomic.Bool                   // Older voice-only clients never query the panel.
@@ -648,6 +650,9 @@ func (s *Session) receiveReceipt(event map[string]any) error {
 		s.mu.Unlock()
 		return errors.New("invalid_playback_receipt")
 	}
+	// WeChat seals terminal playback inside ReceiptWithBasis. A first
+	// valid receipt must still reach the private homework ledger.
+	finalBefore := rt.turn.PlaybackFinal
 	completedBefore := rt.turn.Completed
 	normalized, err := s.wire.normalizeReceipt(rt.turn, event)
 	basis := "CoreAudio_dataPlayedBack"
@@ -678,7 +683,7 @@ func (s *Session) receiveReceipt(event map[string]any) error {
 		rt.lastPlaybackProgress = time.Now()
 	}
 	term := normalized["terminal"]
-	if rt.homeworkAllowed != nil && term == "played" && !rt.turn.PlaybackFinal && !rt.turn.Cut && rt.turn.Completed > 0 {
+	if rt.homeworkAllowed != nil && term == "played" && !finalBefore && !rt.turn.Cut && rt.turn.Completed > 0 {
 		rt.homeworkPlayed = rt.homeworkAllowed()
 		if rt.homeworkReceipt != nil {
 			close(rt.homeworkReceipt)

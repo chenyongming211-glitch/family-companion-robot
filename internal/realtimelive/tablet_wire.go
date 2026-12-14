@@ -112,6 +112,9 @@ func (w *tabletWire) sendEvent(e map[string]any) error {
 	out := map[string]any{"type": e["type"], "session_id": e["session_id"]}
 	switch e["type"] {
 	case "ready":
+		if e["homework"] == true {
+			out["homework"] = true
+		}
 		out["input_rate"], out["output_rate"], out["packet_samples"] = 16000, 24000, 1440
 	case "status":
 		out["code"] = e["code"]

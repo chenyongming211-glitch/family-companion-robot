@@ -35,6 +35,19 @@ type homeworkSpeechClient struct {
 
 func newHomeworkSpeechClient(t *testing.T, route string, panel bool) *homeworkSpeechClient {
 	c := newHomeworkClient(t)
+	h := setupHomeworkSpeech(t, c, route)
+	c.connect(true)
+	if panel {
+		c.waitStatus("empty")
+	}
+	h.session, h.scope = c.app.homeworkSession(c.request("GET", "/homework", ""))
+	if h.session == nil {
+		t.Fatal("missing registered session")
+	}
+	return h
+}
+
+func setupHomeworkSpeech(t *testing.T, c *homeworkClient, route string) *homeworkSpeechClient {
 	h := &homeworkSpeechClient{homeworkClient: c, calls: c.calls(), requests: make(chan homeworkSpeechRequest, 4)}
 	var err error
 	c.app.product, err = realtimestate.LoadProduct("../../config/product-identity.json")
@@ -71,14 +84,6 @@ func newHomeworkSpeechClient(t *testing.T, route string, panel bool) *homeworkSp
 	c.app.cfg.Voice = "test-voice"
 	c.app.cfg.Search = &search
 	c.app.cfg.VoiceRouteForDevice = func(string) (string, error) { return route, nil }
-	c.connect(true)
-	if panel {
-		c.waitStatus("empty")
-	}
-	h.session, h.scope = c.app.homeworkSession(c.request("GET", "/homework", ""))
-	if h.session == nil {
-		t.Fatal("missing registered session")
-	}
 	return h
 }
 
@@ -102,7 +107,7 @@ func (h *homeworkSpeechClient) expectSpeech(spokenClarification string) *websock
 		if settings["enable_search"] != false || settings["tools"] != nil || object(object(settings["audio"])["output"])["voice"] != "test-voice" {
 			h.t.Fatal("explanation did not use the current voice with tools and search disabled")
 		}
-		task, err := h.app.homework.store.Current(h.scope)
+		task, err := h.service().store.Current(h.scope)
 		if err != nil || task.Playback != "claimed" {
 			h.t.Fatal("voice requested before durable claim")
 		}
@@ -207,7 +212,7 @@ func (h *homeworkSpeechClient) playback(want string) homework.Task {
 	h.t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		task, err := h.app.homework.store.Current(h.scope)
+		task, err := h.service().store.Current(h.scope)
 		if err != nil {
 			h.t.Fatal(err)
 		}

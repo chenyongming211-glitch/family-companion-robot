@@ -234,6 +234,9 @@ func (p *Product) snapshot(cfg map[string]any, context string, connected bool) (
 		value := capability{"not_connected", pair[1]}
 		if pair[0] == "image_analysis" && connected && cfg["homework_enabled"] == true {
 			value = capability{"available", "电脑端选图检查一道题并在窗口查看提示"}
+			if cfg["homework_tablet"] == true {
+				value.Description = "平板拍题检查一道题并查看提示"
+			}
 			channels = append(channels, "homework_photo")
 		}
 		if pair[0] == "live_information" && cfg["enable_search"] == true {
@@ -327,8 +330,11 @@ func (p *Product) InstructionsFor(cfg map[string]any, context string, connected 
 	imageGuidance := "这个入口只有语音输入。图片相关可以请用户口述画面，基于描述交流；照片无法传给你看。"
 	for _, cap := range snapshot.Capabilities {
 		if cap.key == "image_analysis" && cap.value.Status == "available" {
-			imageGuidance = "电脑对话窗口可用“选题图”选一道题，预览确认后点“检查”才会上传，改好后可点“改后再查”。提示或补拍要求显示在窗口里。" +
-				"没有本题的有效分析结果时，不能声称看过照片、已经开始检查或知道判定。不能代替用户选图、提交或清除。"
+			imageGuidance = "电脑对话窗口可用“选题图”选一道题，预览确认后点“检查”才会上传，改好后可点“改后再查”。提示或补拍要求显示在窗口里。"
+			if cfg["homework_tablet"] == true {
+				imageGuidance = "平板可拍题，先拍清一道题并预览，开始语音后点“检查”才会上传。可查看提示、补拍或改后再查。"
+			}
+			imageGuidance += "没有本题的有效分析结果时，不能声称看过照片、已经开始检查或知道判定。不能代替用户选图、提交或清除。"
 		}
 		if cap.key == "screen_expressions" && cap.value.Status == "available" {
 			screenGuidance = "语音输入和屏幕输出是不同能力；这些是当前机器人屏幕上的表情，不是给手机发送的表情图片。" +

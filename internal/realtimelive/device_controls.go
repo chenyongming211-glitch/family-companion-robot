@@ -389,6 +389,9 @@ func (s *Session) sessionFacts() map[string]any {
 	facts := s.voiceRouteFacts()
 	if s.homeworkPanel.Load() && s.homeworkActive != nil && s.homeworkActive() {
 		facts["homework_enabled"] = true
+		if s.rec.owner.ClientType == tabletClient {
+			facts["homework_tablet"] = true
+		}
 	}
 	if w, ok := s.wire.(*xiaozhiWire); ok && w.expression && s.cfg.ExpressionsEnabled && s.ownerErr == nil && s.rec.owner.ClientType == "xiaozhi" && s.rec.owner.DeviceID != "" {
 		facts["screen_expression_emotions"] = append([]string(nil), expressionEmotions[:]...)

@@ -557,3 +557,33 @@ func TestIdleExpiryPhysicallyRemovesSnapshot(t *testing.T) {
 	}
 	t.Fatal("expired snapshot remains physically present with idle worker")
 }
+
+func TestTabletHomeworkClearExcept(t *testing.T) {
+	dir := t.TempDir()
+	s := openTest(t, dir)
+	for _, device := range []string{"old", "new"} {
+		saveTest(t, s, device, sample())
+	}
+	if err := s.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s = openTest(t, dir)
+	if err := s.ClearExcept(" "); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	if err := s.ClearExcept("new"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Load(t.Context(), "old"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("old snapshot retained")
+	}
+	if _, err := s.Load(t.Context(), "new"); err != nil {
+		t.Fatal("new snapshot removed")
+	}
+	if err := s.ClearExcept(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Load(t.Context(), "new"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("revoked snapshot retained")
+	}
+}

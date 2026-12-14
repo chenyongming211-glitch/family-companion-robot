@@ -556,3 +556,27 @@ func TestStoreCompletionFailureEndsPending(t *testing.T) {
 		t.Fatal("duplicate revoked valid result", err)
 	}
 }
+
+func TestTabletHomeworkRetireOldScopes(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	for _, scope := range []Scope{{Owner: "other", Device: family.Device}, {Owner: family.Owner, Device: "old"}} {
+		acceptTask(t, s, scope, submission(t))
+	}
+	if err := os.Remove(files(t, dir, "*.jpg")[0]); err != nil {
+		t.Fatal(err)
+	}
+	current := acceptTask(t, s, family, submission(t))
+	if err := s.ClearExcept(Scope{Owner: "bad"}); !errors.Is(err, ErrInvalidTask) || len(files(t, dir, "*.json")) != 3 {
+		t.Fatal("invalid keep cleared scopes")
+	}
+	if err := s.ClearExcept(family); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Current(family); err != nil || got.Ref != current.Ref || len(files(t, dir, "*.json")) != 1 || len(files(t, dir, "*.jpg")) != 1 {
+		t.Fatal("wrong scope retained")
+	}
+	if err := s.ClearExcept(Scope{}); err != nil || len(files(t, dir, "*.json")) != 0 || len(files(t, dir, "*.jpg")) != 0 {
+		t.Fatal("revoked material retained")
+	}
+}

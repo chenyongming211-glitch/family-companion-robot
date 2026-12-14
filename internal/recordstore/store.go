@@ -452,3 +452,33 @@ func (s *Store) work() {
 		}
 	}
 }
+
+// ClearExcept retires all but one device in a dedicated store. The empty
+// string explicitly clears all. Use the worker's index, including snapshots
+// recovered at startup, without exposing any other device's contents.
+func (s *Store) ClearExcept(device string) error {
+	var keep string
+	if device != "" {
+		key, err := deviceKey(device)
+		if err != nil {
+			return err
+		}
+		keep = key
+	}
+	done := make(chan error, 1)
+	err := s.enqueue(func() {
+		var failures []error
+		for key := range s.devices {
+			if key != keep {
+				if err := s.remove(key); err != nil && !errors.Is(err, ErrNotFound) {
+					failures = append(failures, err)
+				}
+			}
+		}
+		done <- errors.Join(failures...)
+	})
+	if err != nil {
+		return err
+	}
+	return <-done
+}

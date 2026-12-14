@@ -217,3 +217,24 @@ func TestSelectedMemoryGuidanceDoesNotUseOldRepliesAsTemplates(t *testing.T) {
 		}
 	}
 }
+
+func TestTabletHomeworkGuidance(t *testing.T) {
+	p, err := LoadProduct("../../config/product-identity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{false, true} {
+		prompt, err := p.InstructionsFor(map[string]any{"homework_enabled": enabled, "homework_tablet": true}, ContextFor(nil), true, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, fragment := range []string{"平板", "拍题", "预览", "点“检查”才会上传", "不能声称看过"} {
+			if strings.Contains(prompt, fragment) != enabled {
+				t.Errorf("wrong tablet capability %t for %q", enabled, fragment)
+			}
+		}
+		if strings.Contains(prompt, "电脑") || strings.Contains(prompt, "选题图") {
+			t.Error("tablet offered Mac instructions")
+		}
+	}
+}

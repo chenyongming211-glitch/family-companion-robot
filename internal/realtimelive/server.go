@@ -30,6 +30,8 @@ type Server struct {
 	tickets            map[string]ticketBinding
 	devices            *voiceidentity.Store
 	homework           *homeworkService
+	tabletHomework     *homeworkService
+	homeworkUpload     sync.Mutex // One in-flight image across Mac and tablet, through decoding.
 	memory             *recordstore.Store
 	memoryErr          error
 	initErr            error
@@ -73,6 +75,17 @@ func NewServer(cfg Config, product *realtimestate.Product, root, build string) *
 			if cfg.HomeworkDevice == "" && s.initErr != nil {
 				// Historical cleanup is independent of voice availability.
 				log.Print("homework_cleanup_unavailable")
+				s.initErr = nil
+			}
+		}
+	}
+	if s.initErr == nil {
+		if cfg.TabletHomework != nil && cfg.MemoryOnly {
+			s.initErr = errors.New("invalid_tablet_homework")
+		} else {
+			s.tabletHomework, s.initErr = startHomework(cfg, filepath.Join(root, ".homework-tablet"), cfg.TabletHomework != nil, cfg.TabletHomework)
+			if cfg.TabletHomework == nil && s.initErr != nil {
+				log.Print("tablet_homework_cleanup_unavailable")
 				s.initErr = nil
 			}
 		}
@@ -121,7 +134,8 @@ func (s *Server) newSession(ws *websocket.Conn, dir string) *Session {
 	}
 	s.configureVoiceRoute(session)
 	s.attachMemory(session)
-	if s.homework != nil && session.rec.owner.ClientType == "mac_native" && session.rec.owner.DeviceID == s.cfg.HomeworkDevice {
+	if (s.homework != nil && session.rec.owner.ClientType == "mac_native" && session.rec.owner.DeviceID == s.cfg.HomeworkDevice) ||
+		(s.tabletHomework != nil && s.cfg.TabletHomework != nil && session.rec.owner.ClientType == tabletClient) {
 		session.enableHomework = s.enableHomework
 	}
 	return session
@@ -150,7 +164,7 @@ type sessionLease struct {
 	route    string
 	revoked  bool
 	cancel   context.CancelFunc
-	homework *Session // Set only when the authenticated native Mac reaches ready.
+	homework *Session // Set only when the authenticated homework client reaches ready.
 }
 
 func ownerKey(owner Ownership) string {
@@ -205,6 +219,9 @@ func (s *Server) CloseActive(ctx context.Context) error {
 	var homeworkErr error
 	if s.homework != nil {
 		homeworkErr = s.homework.close()
+	}
+	if s.tabletHomework != nil {
+		homeworkErr = errors.Join(homeworkErr, s.tabletHomework.close())
 	}
 	// Wait for destructive writes even if the shutdown deadline expires.
 	s.clearWG.Wait()
@@ -311,7 +328,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/homework" || r.URL.Path == "/homework/cancel" {
-			s.serveHomework(w, r)
+			s.serveHomework(w, r, s.homework)
 			return
 		}
 		standard.ServeHTTP(w, r)
