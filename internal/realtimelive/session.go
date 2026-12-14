@@ -74,6 +74,7 @@ type Session struct {
 	seq              int64
 	output           *liveTurn
 	lastInput        *pendingInput
+	heldHomework     *pendingInput // One validated utterance while a newer capture is undecided.
 	items            map[string]*pendingInput
 	itemOrder        []string
 	changed          chan struct{}

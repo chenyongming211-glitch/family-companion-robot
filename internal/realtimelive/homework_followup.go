@@ -114,32 +114,65 @@ type homeworkReply struct {
 }
 
 // A retention sweep or a lost photo need not pass through the HTTP handler.
-// Verify the snapshot before sending even the current utterance upstream.
-func (s *Session) currentHomework(ctx context.Context, t *homeworkTopic) (bool, error) {
+// Caller holds t.service.mu, never Session.mu. A stale caller must not
+// withdraw the speech binding of a replacement.
+func (s *Session) currentHomeworkLocked(ctx context.Context, t *homeworkTopic) (homework.Task, error) {
 	h := t.service
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if ctx.Err() != nil || !s.homeworkActive() || s.homeworkTopic.Load() != t {
-		return false, nil
+		return homework.Task{}, nil
 	}
 	task, err := h.store.Current(t.scope)
 	if err != nil || task.Ref != t.ref || task.Status == homework.Canceled {
 		s.bindHomework(h, t.scope, homework.Task{})
 		if errors.Is(err, homework.ErrNotFound) {
-			return false, nil
+			err = nil
 		}
-		return false, err
+		return homework.Task{}, err
 	}
-	return true, nil
+	if ctx.Err() != nil || !s.homeworkActive() {
+		return homework.Task{}, nil
+	}
+	return task, nil
+}
+
+// Wait only when a new capture has actually opened. Its rejection immediately
+// restores the old input. Bound a missing final by the existing capture limit.
+// Called and returned with Session.mu held, released throughout the wait.
+func (s *Session) waitHomeworkInputLocked(p *pendingInput) {
+	if s.heldHomework != p {
+		return
+	}
+	deadline := time.NewTimer(inputPCMLimit / 32000 * time.Second)
+	defer deadline.Stop()
+	for s.heldHomework == p {
+		ready := make(chan struct{})
+		p.resumeIntent = ready
+		s.mu.Unlock()
+		select {
+		case <-ready:
+		case <-p.homework.ctx.Done():
+		case <-deadline.C:
+		}
+		s.mu.Lock()
+		if p.resumeIntent == ready {
+			s.releaseHeldHomeworkLocked(false)
+		}
+	}
 }
 
 func (s *Session) routeHomework(ctx context.Context, p *pendingInput, text string, fields map[string]any) {
 	var intent string
 	var reply *homeworkReply
-	current, checkErr := s.currentHomework(ctx, p.homework)
-	if current {
+	h := p.homework.service
+	h.mu.Lock()
+	current, checkErr := s.currentHomeworkLocked(ctx, p.homework)
+	h.mu.Unlock()
+	if current.Status != "" {
 		intent = s.homeworkIntent(ctx, text, p.homeworkLast)
-		reply = s.resolveHomework(ctx, p.homework, intent, text)
+		s.mu.Lock()
+		s.waitHomeworkInputLocked(p)
+		s.mu.Unlock()
+		reply, checkErr = s.resolveHomework(ctx, p.homework, intent, text)
 	}
 	cancel := intent == "cancel" || intent == "switch"
 	s.mu.Lock()
@@ -150,6 +183,8 @@ func (s *Session) routeHomework(ctx context.Context, p *pendingInput, text strin
 			return
 		}
 	}
+	// A second capture can also arrive during the durable decision.
+	s.waitHomeworkInputLocked(p)
 	if s.lastInput != p || p.retired {
 		s.mu.Unlock()
 		return
@@ -180,34 +215,36 @@ func (s *Session) routeHomework(ctx context.Context, p *pendingInput, text strin
 
 // Serialize only the durable decision with panel mutations. A capture that
 // started on another version can neither cancel this one nor ask it a question.
-func (s *Session) resolveHomework(ctx context.Context, t *homeworkTopic, intent, text string) *homeworkReply {
+func (s *Session) resolveHomework(ctx context.Context, t *homeworkTopic, intent, text string) (*homeworkReply, error) {
 	h := t.service
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if ctx.Err() != nil || !s.homeworkActive() || s.homeworkTopic.Load() != t {
-		return nil
+	if current, err := s.currentHomeworkLocked(ctx, t); current.Status == "" {
+		return nil, err
 	}
 	r := &homeworkReply{topic: t, intent: intent}
 	switch intent {
 	case "ordinary", "clarify":
-		return r
+		return r, nil
 	case "cancel", "switch":
 		if _, err := h.stopCurrent(s, t.scope, t.ref, false); err != nil {
-			return nil
+			return nil, err
 		}
 		r.topic = s.homeworkTopic.Load()
-		return r
+		return r, nil
 	case "stop":
 		t.silence()
-		return r
+		return r, nil
 	}
-	if h.store.FollowUp(t.scope, t.ref, text) != nil {
-		r.intent = "clarify"
-		return r
+	writeErr := h.store.FollowUp(t.scope, t.ref, text)
+	// A failed write can mean that the snapshot disappeared. Retire any
+	// invalid hint even when there is no follow-up to speak.
+	task, err := s.currentHomeworkLocked(ctx, t)
+	if task.Status == "" {
+		return nil, err
 	}
-	task, err := h.store.Current(t.scope)
-	if err != nil || task.Ref != t.ref || task.Status == homework.Canceled {
-		return nil
+	if writeErr != nil {
+		return nil, writeErr
 	}
 	r.status = task.Status
 	if intent == "resubmit" {
@@ -217,7 +254,7 @@ func (s *Session) resolveHomework(ctx context.Context, t *homeworkTopic, intent,
 		r.analysis = task.Analysis
 		r.question = text
 	}
-	return r
+	return r, nil
 }
 
 func (s *Session) answerHomework(rt *liveTurn, r homeworkReply) {

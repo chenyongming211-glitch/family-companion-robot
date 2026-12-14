@@ -9,9 +9,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"familyrobot/internal/homework"
+	"familyrobot/internal/speakerlive"
 	"github.com/gorilla/websocket"
 )
 
@@ -773,4 +775,232 @@ func TestHomeworkFollowUpLostPhoto(t *testing.T) {
 			h.noPrivateRecords()
 		})
 	}
+}
+
+func TestHomeworkFollowUpUnconfirmedInput(t *testing.T) {
+	for _, tc := range []struct{ intent, text, noise string }{
+		{"ordinary", "讲个故事", ""},
+		{"cancel", "private-取消检查", "旁人说话"},
+	} {
+		t.Run(tc.intent, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, "C", true)
+			ordinary := h.observeOrdinary()
+			h.submit(homeworkHint)
+			first := h.play(h.speech())
+			<-first.done
+			h.playback(homework.Played)
+			s := h.session
+			if tc.noise != "" {
+				s.cfg.Speaker = &speakerlive.Config{}
+				s.speakerFailed = true
+			}
+			h.ask("valid", tc.text)
+			ws := h.selector(tc.text)
+			s.mu.Lock()
+			original := s.lastInput
+			s.mu.Unlock()
+			h.capture("noise")
+			if tc.noise != "" {
+				s.mu.Lock()
+				s.lastInput.speakerReason = "low_energy"
+				s.mu.Unlock()
+			}
+			h.final("noise", tc.noise)
+			s.mu.Lock()
+			restored := s.lastInput == original && !original.retired && len(original.pcm) > 0
+			s.mu.Unlock()
+			if !restored {
+				t.Fatal("rejected capture erased a confirmed utterance awaiting classification")
+			}
+			h.decide(ws, `{"intent":"`+tc.intent+`"}`, "completed")
+			if tc.intent == "ordinary" {
+				h.expectOrdinary(ordinary, tc.text)
+			} else {
+				ack, data := h.privateReply()
+				if data["intent"] != "cancel" || h.waitStatus("canceled")["status"] != "canceled" {
+					t.Fatal("noise defeated an explicit cancellation")
+				}
+				if codes := strings.Join(h.statusFrames(), ","); !strings.Contains(codes, "homework_changed") {
+					t.Fatal("silent cancellation")
+				}
+				h.play(ack)
+			}
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
+func TestHomeworkFollowUpLostDuringClassification(t *testing.T) {
+	for _, action := range []string{"missing", "expired", "ordinary"} {
+		t.Run(action, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, "C", true)
+			ordinary := h.observeOrdinary()
+			ref := h.submit(homeworkHint)
+			_ = h.speech() // Claimed but not yet begun.
+			old := h.session.homeworkTopic.Load()
+			h.ask("old", "private-这一步")
+			ws := h.selector("private-这一步")
+			if action == "missing" {
+				paths, err := filepath.Glob(filepath.Join(h.app.root, ".homework", "*-"+ref.Token+".jpg"))
+				if err != nil || len(paths) != 1 {
+					t.Fatal("expected one synthetic photo")
+				}
+				if err := os.Remove(paths[0]); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := h.app.homework.store.ClearCurrent(h.scope, ref); err != nil {
+				t.Fatal(err)
+			}
+			intent := "explain"
+			if action == "ordinary" {
+				intent = "ordinary"
+			}
+			h.decide(ws, `{"intent":"`+intent+`"}`, "completed")
+			h.waitInputRetired()
+			if old.ctx.Err() == nil || old.announcement.Err() == nil || h.session.homeworkTopic.Load() != nil {
+				t.Fatal("disappeared materials still own the old hint or the next utterance")
+			}
+			h.session.mu.Lock()
+			leaked := len(h.session.history) > 0
+			h.session.mu.Unlock()
+			if leaked || len(h.requests) != 0 {
+				t.Fatal("invalidated input went to another model")
+			}
+			h.ask("chat", "讲个故事")
+			h.expectOrdinary(ordinary, "讲个故事")
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
+func TestHomeworkFollowUpDecisionWhileCapturing(t *testing.T) {
+	for _, next := range []string{"empty", "valid", "revoke", "replace"} {
+		t.Run(next, func(t *testing.T) {
+			h := newHomeworkSpeechClient(t, "C", true)
+			ref := h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+			s := h.session
+			h.ask("cancel", "private-取消这道题")
+			selector := h.selector("private-取消这道题")
+			s.mu.Lock()
+			original := s.lastInput
+			s.mu.Unlock()
+			h.capture("new")
+			h.decide(selector, `{"intent":"cancel"}`, "completed")
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				s.mu.Lock()
+				held := s.heldHomework == original && original.resumeIntent != nil && !original.retired
+				lost := original.retired || s.lastInput == original || len(s.history) != 1
+				s.mu.Unlock()
+				if held {
+					break
+				}
+				if lost || time.Now().After(deadline) {
+					t.Fatal("classification did not yield to the newer capture")
+				}
+				runtime.Gosched()
+			}
+			if task, err := h.app.homework.store.Current(h.scope); err != nil || task.Status != homework.Ready || len(h.requests) > 0 {
+				t.Fatal("canceled or spoke during an undecided capture")
+			}
+			switch next {
+			case "empty":
+				h.final("new", "")
+				ws, data := h.privateReply()
+				if data["intent"] != "cancel" || h.waitStatus("canceled")["status"] != "canceled" {
+					t.Fatal("did not resume after the invalid capture")
+				}
+				if codes := strings.Join(h.statusFrames(), ","); !strings.Contains(codes, "homework_changed") {
+					t.Fatal("missing resumed cancellation status")
+				}
+				h.play(ws)
+			case "valid":
+				h.final("new", "private-进度")
+				h.classify("private-进度", "progress")
+				ws, data := h.privateReply()
+				if data["status"] != homework.Ready {
+					t.Fatal("superseded cancellation defeated a valid question")
+				}
+				h.play(ws)
+			case "revoke":
+				h.app.mu.Lock()
+				h.app.leases[h.id].revoked = true
+				h.app.mu.Unlock()
+				h.final("new", "")
+				h.waitInputRetired()
+				if task, err := h.app.homework.store.Current(h.scope); err != nil || task.Status != homework.Ready {
+					t.Fatal("resumed a revoked cancellation")
+				}
+			case "replace":
+				req := h.request("POST", "/homework", homeworkRef(ref))
+				req.Header.Set("X-Homework-Request", hwSecond)
+				h.do(req, 200)
+				call := nextHomeworkCall(t, h.calls, hwSecond)
+				h.final("new", "")
+				call.result <- homeworkHint
+				h.play(h.speech())
+				h.playback(homework.Played)
+			}
+			s.mu.Lock()
+			if s.heldHomework != nil || !original.retired || original.pcm != nil || original.resumeIntent != nil {
+				t.Error("old input retained after the decision")
+			}
+			s.mu.Unlock()
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
+func TestHomeworkFollowUpUnresolvedCaptureLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewSession(nil, Config{}, t.TempDir(), nil)
+		defer s.cancel()
+		prev := &pendingInput{homework: &homeworkTopic{ctx: s.ctx}, pcm: []byte{1, 2}}
+		newer := &pendingInput{}
+		s.heldHomework, s.lastInput = prev, newer
+		done := make(chan struct{})
+		go func() {
+			s.mu.Lock()
+			s.waitHomeworkInputLocked(prev)
+			s.mu.Unlock()
+			close(done)
+		}()
+		synctest.Wait()
+		s.mu.Lock()
+		waiting := !closed(done) && !prev.retired && prev.resumeIntent != nil
+		s.mu.Unlock()
+		if !waiting {
+			t.Fatal("did not wait for the competing capture")
+		}
+		// The fake clock advances to the capture limit only while all
+		// goroutines are blocked. No wall clock sleep or speculative reply.
+		<-done
+		if s.heldHomework != nil || !prev.retired || prev.pcm != nil || s.lastInput != newer {
+			t.Fatal("unbounded parked input, or retired the newer capture")
+		}
+	})
+}
+
+func TestHomeworkFollowUpWriteFailure(t *testing.T) {
+	h := newHomeworkSpeechClient(t, "C", true)
+	ref := h.submit(homeworkHint)
+	h.play(h.speech())
+	h.playback(homework.Played)
+	text := "private-" + strings.Repeat("问", 1025)
+	h.ask("invalid", text)
+	h.classify(text, "explain")
+	if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,turn_failed" {
+		t.Fatalf("writing failure still produced a model request: %s", codes)
+	}
+	task, err := h.app.homework.store.Current(h.scope)
+	if err != nil || len(task.FollowUps) > 0 || task.Ref != ref || len(h.requests) > 0 {
+		t.Fatal("failed write spoke or changed a task")
+	}
+	h.disconnect()
+	h.noPrivateRecords()
 }

@@ -13,7 +13,8 @@ const inputPCMLimit = 16000 * 2 * 25
 const inputItemLimit = 64
 const inputTextLimit = 4096
 
-// Only the current input may retain PCM. Retired entries are bounded item-ID
+// Only the current capture and one confirmed input awaiting classification
+// may retain PCM. Retired entries are bounded item-ID
 // tombstones so late provider events cannot be reassigned to the next capture.
 // Session.mu owns all fields. Observer PCM is a different owned allocation.
 type pendingInput struct {
@@ -35,6 +36,7 @@ type pendingInput struct {
 	homework                              *homeworkTopic     // Snapshot at VAD open, never rebound by a late final.
 	homeworkLast                          string
 	cancelIntent                          context.CancelFunc
+	resumeIntent                          chan struct{}
 	stopRequested                         bool // An explicit stop_request preview already interrupted playback.
 	lastHeldReason                        string
 	speakerState                          string
@@ -147,10 +149,35 @@ func (s *Session) discardInputLocked() {
 	s.wakeHomework()
 }
 
+// A VAD opening is not a confirmed interruption. Preserve one validated
+// utterance until the newer capture passes or fails normal admission.
+func (s *Session) releaseHeldHomeworkLocked(restore bool) {
+	p := s.heldHomework
+	if p == nil {
+		return
+	}
+	s.heldHomework = nil
+	if restore && p.homework.ctx.Err() == nil && !p.retired {
+		s.lastInput = p
+	} else {
+		retireInputLocked(p)
+	}
+	if p.resumeIntent != nil {
+		close(p.resumeIntent)
+		p.resumeIntent = nil
+	}
+}
+
+func (s *Session) rejectInputLocked() {
+	s.discardInputLocked()
+	s.releaseHeldHomeworkLocked(true)
+}
+
 func (s *Session) closeInputs() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.discardInputLocked()
+	s.releaseHeldHomeworkLocked(false)
 	for _, p := range s.items {
 		retireInputLocked(p)
 	}
@@ -187,6 +214,13 @@ func (s *Session) startInput(event map[string]any) error {
 	if topic != nil && topic.canceled {
 		topic = nil
 	}
+	if s.heldHomework != nil && s.heldHomework.homework != topic {
+		s.releaseHeldHomeworkLocked(false)
+	}
+	if prev := s.lastInput; prev != nil && prev.cancelIntent != nil && prev.homework == topic {
+		s.heldHomework = prev
+		s.lastInput = nil
+	}
 	if prev := s.lastInput; prev != nil && prev.homework == topic && prev.ended && !prev.finalized && !prev.retired &&
 		prev.hadPreview && len(prev.pcm) > 0 && start > prev.start && now.Sub(prev.stoppedAt) <= 2*time.Second {
 		if prev.carryFrom != nil {
@@ -220,6 +254,9 @@ func (s *Session) startInput(event map[string]any) error {
 		evicted := s.items[s.itemOrder[0]]
 		if evicted != nil && evicted == p.carryFrom {
 			p.carryFrom = nil
+		}
+		if evicted == s.heldHomework {
+			s.releaseHeldHomeworkLocked(false)
 		}
 		retireInputLocked(evicted)
 		delete(s.items, s.itemOrder[0])
@@ -278,7 +315,7 @@ func (s *Session) stopInput(event map[string]any) error {
 		// must never clear or reuse that allocation.
 		p.pcm = append([]byte(nil), pcm...)
 	} else {
-		s.discardInputLocked()
+		s.rejectInputLocked()
 	}
 	idle := !s.activeOutputLocked()
 	// Before the session has an anchor, a short non-overlapping turn is still
@@ -428,7 +465,7 @@ func (s *Session) finishInput(event map[string]any) error {
 			}
 			retireInputLocked(p)
 		} else {
-			s.discardInputLocked()
+			s.rejectInputLocked()
 		}
 		s.mu.Unlock()
 		reason := "empty_transcript"
@@ -520,7 +557,7 @@ func (s *Session) finishInput(event map[string]any) error {
 			}
 			retireInputLocked(p)
 		} else {
-			s.discardInputLocked()
+			s.rejectInputLocked()
 		}
 		s.mu.Unlock()
 		return s.record("input_rejected", fields)
@@ -570,6 +607,7 @@ func (s *Session) finishInput(event map[string]any) error {
 		s.mu.Unlock()
 		return nil
 	}
+	s.releaseHeldHomeworkLocked(false)
 	name := ""
 	if s.product != nil {
 		name = s.product.Name()
