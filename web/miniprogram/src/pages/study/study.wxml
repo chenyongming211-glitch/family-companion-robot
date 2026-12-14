@@ -33,9 +33,12 @@
     <view class="family-title">拍一道题</view>
     <view class="study-note">对准纸面，拍全题目和作答。看看小字和符号是否清楚。</view>
     <view class="family-notice" wx:if="{{photoNote}}">{{photoNote}}</view>
+    <canvas wx:for="{{canvases}}" wx:key="*this" id="photo-{{item}}" type="2d"
+      style="position:fixed;left:-100px;top:0;width:1px;height:1px;"/>
     <image wx:if="{{photo}}" src="{{photo}}" mode="widthFix" binderror="photoError" data-path="{{photo}}"/>
     <view class="study-actions">
       <button bindtap="takePhoto" disabled="{{testing || taking}}">{{photo ? '重拍' : '打开相机'}}</button>
+      <button wx:if="{{taking}}" bindtap="cancelCapture" class="study-secondary">取消</button>
       <button wx:if="{{photo}}" bindtap="removePhoto" class="study-secondary">移除预览</button>
     </view>
   </view>

@@ -2,13 +2,14 @@ import { familySession } from "../../family.ts";
 import { binding } from "../../tablet.ts";
 import { VoiceCall } from "./call.ts";
 import { AudioCheck, discard } from "./audio.ts";
+import { localPhoto, photoCanvas, photoErrorMessage, preparePhoto } from "./photo.ts";
 
 Page({
   data: {
     bound: false, calling:false, callNote:"",
     device: "",
     testing: false, audioNote: "", result: false, before: 0, during: 0, heard: "",
-    taking: false, photo: "", photoNote: "",
+    taking: false, photo: "", photoNote: "", canvases: [],
   },
   onLoad(this: any) {
     this.api = familySession(wx);
@@ -21,7 +22,7 @@ Page({
   onShow(this: any) {
     this.active = true;
     this.setData({bound:!!binding(), parent:this.api.authenticated});
-    this.showCapture();
+    return this.showCapture();
   },
   onHide(this: any) {
     this.endCall();
@@ -32,7 +33,7 @@ Page({
     this.removePhoto();
     // The native camera may hide the page. Only its first return may
     // consume this operation, with success either before or after onShow.
-    if (this.camera?.hidden) this.cancelCapture();
+    if (this.camera?.processing || this.camera?.hidden) this.cancelCapture();
     if (this.camera) this.camera.hidden = true;
   },
   onUnload(this: any) {
@@ -73,12 +74,13 @@ Page({
       this.setData({ photoNote: "当前微信不支持拍照，请更新后再试。" });
       return;
     }
+    this.removePhoto();
     const camera = this.camera = { hidden: false, result: null as any };
-    this.setData({ taking: true, photoNote: "" });
-    const finish = (photo: string, photoNote: string) => {
-      if (camera !== this.camera) return discard(photo);
-      camera.result = { photo, photoNote };
-      this.showCapture();
+    this.setData({ taking: true });
+    const finish = (path: string, note: string) => {
+      if (camera !== this.camera || camera.result) return discard(path);
+      camera.result = { path, note };
+      return this.showCapture();
     };
     const failed = (error: any) => finish("", /cancel/i.test(error?.errMsg)
       ? "已取消，可以再拍。"
@@ -87,26 +89,50 @@ Page({
       wx.chooseMedia({
         count: 1, camera: "back", sourceType: ["camera"], mediaType: ["image"],
         success: (res: any) => {
-          const path = res.tempFiles?.[0]?.tempFilePath;
-          if (typeof path === "string" && /^(wxfile:\/\/|file:\/\/|http:\/\/tmp\/|\/(?!\/))/.test(path))
-            finish(path, "");
-          else finish("", "无法预览，请重拍。");
+          const files = Array.isArray(res?.tempFiles) ? res.tempFiles : [];
+          const path = files[0]?.tempFilePath;
+          if (res?.type === "image" && files.length === 1 && localPhoto(path))
+            return finish(path, "");
+          for (const file of files) if (localPhoto(file?.tempFilePath)) discard(file.tempFilePath);
+          return finish("", "无法预览，请重拍。");
         },
         fail: failed,
       });
     } catch (error) { failed(error); }
   },
-  showCapture(this: any) {
-    const result = this.camera?.result;
-    if (!this.active || !result) return;
+  async showCapture(this: any) {
+    const camera = this.camera;
+    if (!this.active || !camera?.result || camera.processing) return;
+    const { path, note } = camera.result;
+    if (!path) return this.finishCapture("", note);
+    camera.processing = true;
+    const current = () => this.camera === camera && this.active;
+    // Each attempt mounts a fresh canvas. A late export must never read
+    // pixels from a newer capture, even if the user immediately retries.
+    const id = this.photoId = (this.photoId || 0) + 1;
+    try {
+      await new Promise<void>(done => this.setData({ canvases: [id], photoNote: "正在整理照片…" }, done));
+      if (!current()) return;
+      camera.canvas = await photoCanvas(id);
+      if (!current()) return;
+      const preview = await preparePhoto(camera.canvas, path, current);
+      if (!current()) return discard(preview);
+      this.finishCapture(preview, "");
+    } catch (error) {
+      if (current()) this.finishCapture("", photoErrorMessage(error));
+    }
+  },
+  finishCapture(this: any, photo: string, photoNote: string) {
+    const camera = this.camera;
     this.camera = undefined;
-    if (result.photo && this.data.photo !== result.photo) this.removePhoto();
-    this.setData({ taking: false, photo: result.photo || this.data.photo, photoNote: result.photoNote });
+    discard(camera?.result?.path);
+    try {
+      if (camera?.canvas) camera.canvas.width = camera.canvas.height = 1;
+    } catch {} // The native canvas may already be detached on unload.
+    this.setData({ taking: false, canvases: [], photo, photoNote });
   },
   cancelCapture(this: any) {
-    discard(this.camera?.result?.photo);
-    this.camera = undefined;
-    this.setData({ taking: false });
+    if (this.camera) this.finishCapture("", "已取消，可以再拍。");
   },
   removePhoto(this: any) {
     discard(this.data.photo);

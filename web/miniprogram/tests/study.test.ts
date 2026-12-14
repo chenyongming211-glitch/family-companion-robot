@@ -1,3 +1,4 @@
+import { photos } from "./photo-fixture.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -15,6 +16,8 @@ test("the family home links directly to the local check before either login bran
   assert.match(markup, /不上传/);
   assert.match(markup, /听见了/);
   assert.match(markup, /没听见/);
+  assert.match(markup, /<canvas[^>]*type="2d"/);
+  assert.match(markup, /bindtap="cancelCapture"/);
   assert.match(markup, /<image[^>]*src="{{photo}}"/);
 });
 
@@ -26,7 +29,7 @@ function page() {
   const p = {
     ...definition,
     data: { ...definition.data },
-    setData(fields: any) { Object.assign(this.data, fields); },
+    setData(fields: any, done?: Function) { Object.assign(this.data, fields); done?.(); },
   };
   p.onLoad({});
   p.onShow();
@@ -40,18 +43,18 @@ function tablet(t: any) {
     request: (r: any) => requests.push(r),
     uploadFile: (r: any) => requests.push(r),
     chooseMedia: (options: any) => shots.push(options),
-    getFileSystemManager: () => ({ unlinkSync: (path: string) => removed.push(path) }),
   };
   (globalThis as any).wx = platform;
   (globalThis as any).getApp = () => app;
   t.after(() => assert.deepEqual(requests, [], "the check must stay local"));
-  return { app, platform, removed, shots };
+  return { app, platform, removed, shots, ...photos(platform, removed) };
 }
 
+const preview1 = "wxfile://preview1.jpg", preview2 = "wxfile://preview2.jpg";
 const first = "wxfile://tmp_one.jpg", second = "wxfile://tmp_two.jpg";
 const capture = (tempFilePath: string) => ({ type: "image", tempFiles: [{ tempFilePath }] });
 
-test("capture only one rear-camera image, replace it and remove the preview", (t) => {
+test("capture only one rear-camera image, replace it and remove the preview", async (t) => {
   const { app, shots, removed } = tablet(t);
   const p = page();
   assert.ok(p.api && p.api === app.familyApi);
@@ -64,43 +67,43 @@ test("capture only one rear-camera image, replace it and remove the preview", (t
   assert.deepEqual(shots[0].mediaType, ["image"]);
   assert.equal(shots[0].count, 1);
   assert.equal(shots[0].camera, "back");
-  shots[0].success(capture(first));
-  assert.equal(p.data.photo, first);
+  await shots[0].success(capture(first));
+  assert.equal(p.data.photo, preview1);
   p.takePhoto();
-  shots[1].success(capture(second));
-  p.photoError({ currentTarget: { dataset: { path: first } } });
-  assert.equal(p.data.photo, second);
+  await shots[1].success(capture(second));
+  p.photoError({ currentTarget: { dataset: { path: preview1 } } });
+  assert.equal(p.data.photo, preview2);
   p.removePhoto();
   assert.equal(p.data.photo, "");
-  assert.deepEqual(removed, [first, second]);
+  assert.deepEqual(removed, [first, preview1, second, preview2]);
 });
 
-test("camera results can arrive either side of onShow, never render in background or after unload", (t) => {
+test("camera results can arrive either side of onShow, never render in background or after unload", async (t) => {
   const { shots, removed } = tablet(t);
   const p = page();
   assert.equal(typeof p.takePhoto, "function");
   p.takePhoto();
   p.onHide();
-  shots[0].success(capture(first));
+  await shots[0].success(capture(first));
   assert.equal(p.data.photo, "");
-  p.onShow();
-  assert.equal(p.data.photo, first);
+  await p.onShow();
+  assert.equal(p.data.photo, preview1);
   p.onHide();
   p.onShow();
   assert.equal(p.data.photo, "");
   p.takePhoto();
   p.onHide();
   p.onShow();
-  shots[1].success(capture(second));
-  assert.equal(p.data.photo, second);
+  await shots[1].success(capture(second));
+  assert.equal(p.data.photo, preview2);
   p.takePhoto();
   p.onUnload();
-  shots[2].success(capture("wxfile://late.jpg"));
+  await shots[2].success(capture("wxfile://late.jpg"));
   assert.equal(p.data.photo, "");
-  assert.deepEqual(removed, [first, second, "wxfile://late.jpg"]);
+  assert.deepEqual(removed, [first, preview1, second, preview2, "wxfile://late.jpg"]);
 });
 
-test("camera cancel, denial, unsupported API and failed previews remain retryable", (t) => {
+test("camera cancel, denial, unsupported API and failed previews remain retryable", async (t) => {
   const { shots, platform } = tablet(t);
   const p = page();
   assert.equal(typeof p.takePhoto, "function");
@@ -111,11 +114,11 @@ test("camera cancel, denial, unsupported API and failed previews remain retryabl
   shots[1].fail({ errMsg: "chooseMedia:fail auth deny" });
   assert.match(p.data.photoNote, /权限/);
   p.takePhoto();
-  shots[2].success(capture("https://example.invalid/a"));
+  await shots[2].success(capture("https://example.invalid/a"));
   assert.equal(p.data.photo, "");
   p.takePhoto();
-  shots[3].success(capture(first));
-  p.photoError({ currentTarget: { dataset: { path: first } } });
+  await shots[3].success(capture(first));
+  p.photoError({ currentTarget: { dataset: { path: preview1 } } });
   assert.equal(p.data.photo, "");
   assert.match(p.data.photoNote, /重拍/);
   delete platform.chooseMedia;
@@ -224,15 +227,15 @@ test("user starts real PCM after permission, counts nonempty frames only inside 
   assert.ok(!JSON.stringify(p.data).includes("wxfile"));
 });
 
-test("a real end without any frames reports missing input, and voiceChat is requested only if supported", (t) => {
+test("a real end without any frames reports missing input, and voiceChat is requested only if supported", async (t) => {
   const { p, auth, platform, starts, sounds, shots } = audio(t);
   platform.canIUse = (value: string) => value === "RecorderManager.start.object.audioMode.voiceChat";
   p.takePhoto();
   p.startAudio();
   assert.equal(auth.length, 0);
   p.onHide();
-  shots[0].success(capture(first));
-  p.onShow();
+  await shots[0].success(capture(first));
+  await p.onShow();
   p.startAudio();
   auth[0].success();
   assert.equal(starts[0].audioMode, "voiceChat");
@@ -449,7 +452,7 @@ test("report the actual local model, OS and WeChat library without querying fami
   assert.match(read("pages/study/study.wxml"), /{{device}}/);
 });
 
-test("a second hide invalidates a pending camera result before a new capture", (t) => {
+test("a second hide invalidates a pending camera result before a new capture", async (t) => {
   const { shots, removed } = tablet(t);
   const p = page();
   p.takePhoto();
@@ -458,11 +461,11 @@ test("a second hide invalidates a pending camera result before a new capture", (
   p.onHide();
   p.onShow();
   p.takePhoto();
-  shots[0].success(capture(first));
+  await shots[0].success(capture(first));
   assert.equal(p.data.photo, "");
   assert.deepEqual(removed, [first]);
-  shots[1].success(capture(second));
-  assert.equal(p.data.photo, second);
+  await shots[1].success(capture(second));
+  assert.equal(p.data.photo, preview1);
 });
 
 test("a late audio context resume cannot play sound after hiding the page", async (t) => {
@@ -484,4 +487,67 @@ test("a late audio context resume cannot play sound after hiding the page", asyn
   resume!();
   await Promise.resolve();
   assert.equal(sounds[0].source.started, false);
+});
+
+test("cancel, hide and unload invalidate pending export even when a new shot finishes first", async (t) => {
+  const { shots, removed, platform } = tablet(t);
+  const p = page();
+  const save = platform.canvasToTempFilePath;
+  for (const action of ["cancelCapture", "onHide", "onUnload"]) {
+    const pending = Promise.withResolvers<any>();
+    platform.canvasToTempFilePath = pending.resolve;
+    p.takePhoto();
+    const done = shots.at(-1).success(capture(first));
+    const job = await pending.promise;
+    assert.equal(p.data.taking, true);
+    assert.equal(p.data.photo, "");
+    const count = shots.length;
+    p.takePhoto();
+    assert.equal(shots.length, count);
+    p[action]();
+    assert.equal(p.data.taking, false);
+    assert.ok(job.canvas.width <= 1, "release the hidden canvas");
+    if (action !== "onUnload") {
+      p.onShow();
+      platform.canvasToTempFilePath = save;
+      p.takePhoto();
+      await shots.at(-1).success(capture(second));
+      assert.match(p.data.photo, /preview/);
+    }
+    const latest = { ...p.data };
+    const late = "wxfile://late-" + action;
+    job.success({ tempFilePath: late });
+    await done;
+    assert.ok(removed.includes(late));
+    assert.deepEqual(p.data, latest);
+    p.removePhoto();
+  }
+});
+
+test("reject unsupported format, missing canvas API, export failure, extra files and remote output", async (t) => {
+  const { shots, platform, removed, state } = tablet(t);
+  const p = page();
+  const take = async (result = capture(first)) => {
+    p.takePhoto();
+    await shots.at(-1).success(result);
+    assert.equal(p.data.taking, false);
+    assert.equal(p.data.photo, "");
+  };
+  await take({ type: "image", tempFiles: [...capture(first).tempFiles, ...capture(second).tempFiles] });
+  assert.ok(removed.includes(first) && removed.includes(second));
+  const input = state.input;
+  state.input = new ArrayBuffer(20);
+  await take();
+  assert.match(p.data.photoNote, /JPEG/);
+  state.input = input;
+  platform.canvasToTempFilePath = (o: any) => o.fail({ errMsg: "private" });
+  await take();
+  assert.match(p.data.photoNote, /重拍/);
+  assert.doesNotMatch(p.data.photoNote, /private/);
+  platform.canvasToTempFilePath = (o: any) => o.success({ tempFilePath: "https://example.invalid/a" });
+  await take();
+  assert.equal(removed.some(url => url.startsWith("https:")), false);
+  delete platform.createSelectorQuery;
+  await take();
+  assert.match(p.data.photoNote, /不支持/);
 });
