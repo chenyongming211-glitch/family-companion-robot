@@ -239,8 +239,20 @@ func TestRevisionConsistency(t *testing.T) {
 	t.Run("condition", func(t *testing.T) {
 		checkVisionConsistency(t, s, condition)
 	})
-	task := acceptTask(t, s, family, revision(condition.Ref, "eight", OralAnswer, "改成每组八支"))
+	t.Run("spoken_after_condition", func(t *testing.T) {
+		task := acceptTask(t, s, family, revision(condition.Ref, "eight", OralAnswer, "改成每组八支"))
+		if task.OralAnswer != "改成每组八支" || task.OralCondition != "分四组" {
+			t.Fatal("expected a spoken answer with the prior condition")
+		}
+		checkVisionConsistency(t, s, task)
+	})
 	t.Run("spoken", func(t *testing.T) {
+		s := openTasks(t, t.TempDir())
+		photo := acceptTask(t, s, family, submission(t))
+		task := acceptTask(t, s, family, revision(photo.Ref, "eight", OralAnswer, "改成每组八支"))
+		if task.OralAnswer != "改成每组八支" || task.OralCondition != "" {
+			t.Fatal("expected a spoken answer without a prior condition")
+		}
 		checkVisionConsistency(t, s, task)
 	})
 }
