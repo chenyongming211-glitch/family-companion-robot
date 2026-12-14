@@ -1,0 +1,119 @@
+# 小满华为平板与 Mac 家庭试用版 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal** — 2026 年 12 月 30 日前交付能在指定平板独立使用、在 Mac 复核的连续交流、单题拍照辅导、近期续聊和一次性到点提醒。12 月 31 日仅留应急回归与结项。
+
+**Architecture** — 两端复用云端 Go 实时会话和家庭授权，图片走独立受限请求，分析结果交回同一声音。先把交付风险最高的外放插话、拍清字迹和真实识题做实测。系统和微信使用条件决定平板端唯一实现。
+
+**Tech Stack** — Go 1.25.0 及仓库现有依赖、Linux 云端、原生语音 C 路、Swift Mac 客户端。华为平板按实测在微信原生小程序或适配实际系统的独立 App 中选一。沿用现有管理端，不开第三条前端线。
+
+## Global Constraints
+
+[开发方案](../specs/2026-12-14-xiaoman-tablet-mac-design.md) · [执行记录](../../verification/2026-12-14-xiaoman-tablet-mac.md) · [单题 R01–R10](../specs/2026-10-25-realtime-homework-collaboration-requirements.md)
+
+- 北京时间执行。每次恢复先看执行记录、最新用户消息、工作区和已推送提交。下列日期是最迟目标，可以提前。遇到单条路径被阻，继续不依赖它的任务。只把改变产品取舍、账户权限、真实设备不可替代的步骤交给用户。
+- 只在 main 指定文件提交并由独立人员评审，修复后重审再推。Mac 只做代码、Git 与客户端，使用 Go 时设置 `GOCACHE="${TMPDIR:-/tmp}/gocache-dsh"`。所有服务构建、依赖和运行测试在云端隔离目录，原始录音、照片、令牌、私有配置与构建物不得提交。
+- 每项先写失败测试，确认具体原因，再实现。为关键条件在隔离副本反转一次，确认同一个断言会失败；恢复后再跑。时序测试使用可控时钟、通道和同步状态。每批保留云端结果、变异位置、独立评审和剩余风险。只做真实功能，模拟数据仅用于自动测试。
+- 首期交付按下方 8 个任务组织。T1–T3 可在无平板时推进，T4 最早启动真机条件核实，T5 后合并语音和图片，T6–T7 可独立开展，T8 贯穿全程。每个具体改动的测试与代码随 Git 提交保存，执行记录是进度依据。
+
+```sh
+# 云端独立检出目录内。所有 go test 预期通过，缺依赖与实际失败分别记。
+umask 022
+export PATH=/opt/family-robot/toolchains/go1.27.3/bin:$PATH
+go test -count=1 ./internal/realtimeaudio ./internal/realtimestate ./internal/realtimelive
+go test -count=1 ./internal/realtimelive -run 'TestSpeaker(VerdictGateOnFinalTranscript|PendingTurnBlocksBystanderPreviewAndFinal|PreviewStopRequestNotRejectedAtFinal)$'
+```
+
+## Task 1 · 12 月 14 日，作业照片的共用输入边界
+
+**文件** 新增 `internal/homework/photo.go`、`internal/homework/photo_test.go`。单图只允许 JPEG 和 PNG，限制为本次试用版工程默认值。照片由用户明确选择后交给这一步，HTTP 请求体另有限制。无网络调用、无文件写入。
+
+- [ ] 先测 `TestNormalizePhoto`。生成带注释的 JPEG、透明 PNG、伪装与截断输入、空输入、过大文件及像素超限图。预期合法图完整解码，去除附加元数据，透明区域合成白色；非法入参给固定错误且不带原始内容。
+- [ ] 云端运行 `go test -count=1 ./internal/homework -run TestNormalizePhoto`，确认失败后实现以下唯一入口。约束输入和输出各不超过 8 MiB，像素不超过 1600 万，单边不超过 8192。先 DecodeConfig 防止超大分配。两端需按相机方向转正后上传，返回标准 JPEG 供后续直接消费。不通过文件名判断类型。
+- [ ] 再跑 `go test -race -count=1 ./internal/homework && go vet ./internal/homework`。在隔离副本取消像素、体积限制和透明底处理分别验证红灯，恢复后全部通过。提交 `feat: normalize bounded single-question photos`。
+
+```go
+func NormalizePhoto(raw []byte) ([]byte, error)
+// 核心反例
+if b, err := NormalizePhoto([]byte("not an image")); err == nil || len(b) != 0 {
+    t.Fatal("invalid input must not produce a usable photo")
+}
+```
+
+## Task 2 · 12 月 14–16 日，用一张真图走到结构化讲解
+
+**文件** `internal/homework/analysis.go`、`analysis_test.go`、`vision.go`、`vision_test.go`。复用云端现有视觉接口权限，不引入 SDK。只读受保护的服务端设置。测试中使用本地隔离 HTTP 服务模拟接口错误，真实试验用自制、无个人信息的算术纸。
+
+- [ ] 测清晰正确、计算错误、条件不足和无作答。要求关键数值和依据非空，信息不足给出具体补拍问题。拒绝空响应、未知判定、无法解析的内容、超长回复、截断、错误状态、重定向和超时；不盲重试。图片字句没有工具执行权。
+- [ ] 实现 `Analyze(ctx context.Context, photo []byte, question string) (Analysis, error)`，固定可信服务地址，发送转正后的 JPEG 和学习请求，按上下文取消。结果字段覆盖题干、学生作答、判定、依据、提示和澄清问题，禁止向普通日志回显正文、图片、密钥或供应商原始错误。
+- [ ] `go test -race ./internal/homework -run 'Analysis|Vision'`。反转“资料不全不强判”和“超时不重试”验证失败。云端分别检查识字、作答、对错、解释和调用次数。保存汇总。提交 `feat: analyze a single question with guarded vision results`。
+
+```text
+24 支铅笔平均分给 4 组，写 24 ÷ 4 = 6   → 正确，不能捏造错误
+同一题写 24 × 4 = 96                   → 运算选择错误，第一句引导理解总数
+遮住组数                               → 指出缺少组数，请求补拍
+```
+
+## Task 3 · 12 月 15–18 日，同题追问和重连
+
+**文件** `internal/homework/task.go`、`store.go` 及对应 `_test.go`。参照 `internal/recordstore/store.go` 的提交回执和私有目录规则，照片单独保存，不塞进 1 MiB 文字快照。
+
+- [ ] 先测两个用户同题号、连续补拍、修改答案、重复请求、取消后迟到、断线恢复和删除。用可控分析器封住旧请求，先放行新结果再放旧结果，断言当前版本和待播列表。
+- [ ] 归属由会话鉴权提供。记录题目、当前版本、请求唯一标识、分析状态、追问和已讲证据。写入成功再确认受理。新题或改题使旧版本失效。重启中的未决调用按未知处理，不自动补交。私有路径受限、7 天回收、授权清除。
+- [ ] `go test -race -count=1 ./internal/homework`。去掉版本比较、取消检查、归属验证各应变红。提交 `feat: persist and revise scoped homework tasks`。
+
+```text
+A/题1/v1 请求甲 → A/题1/v2 请求乙 → 乙完成 → 甲迟到
+当前 = v2，主动讲解 = 乙一次，B 无权读取，重连后不再发起分析
+```
+
+## Task 4 · 12 月 14–19 日，验证并接通唯一平板端
+
+**文件** `internal/management/server.go`、`internal/management/tablet.go`、`internal/realtimelive/server.go`、`tablet_wire.go` 及对应测试。小程序路径用 `web/miniprogram/src/pages/study/`、`src/app.json`、`tests/study.test.ts`；若微信不适用，按实机系统确定独立工程，记录路径和签名方式后只开发该端。
+
+- [ ] 最早核对能否独立使用微信、系统版本、相机和麦克风。验证前台连续录放、本人插问、旁音、相机返回和重连。先测现有 Mac 相同脚本作对照。17 日复核选择与风险。
+- [ ] 新增家庭会话授权的短期一次性票据及终端通道。锁定最小范围，过期、重放、越权、未绑定或撤权均拒绝。复用已部署 Go 会话，不让平板冒充 Mac，也不放开已有回环入口。音频进度不可靠时明确标记未知。隐藏、退出、拒绝授权时释放资源。
+- [ ] `go test -race ./internal/management ./internal/realtimelive -run 'Tablet|Ticket|Ownership|Origin'`，仅选择微信时在云端 `cd web/miniprogram && npm ci --ignore-scripts && npm test && npm run typecheck && npm run build`。用过期票据和旧回调做变异复测。提交 `feat: connect the selected tablet client to family voice sessions`。
+
+## Task 5 · 12 月 18–23 日，两端完成拍题、讲解与再检查
+
+**文件** `internal/realtimelive/homework.go`、`session.go`、`internal/realtimestate/identity.go` 及测试，`tools/realtime-output-live/{LiveClient.swift,main.swift}`，T4 所选平板入口。配置关闭或没有授权时维持当前能力说明。
+
+- [ ] 设计独立受限图片请求，绑定认证会话、单题、版本、请求号。测试无图、过大、请求重复、换题和断网。Mac 用文件选择器，平板拍照后先预览，用户可重拍和取消。
+- [ ] 把已核实结果作为资料交给当前语音模型。模型决定澄清、复述、再分析或换题。保留被插问的检查，结果等到空闲再说，不向另一设备抢播。保存依据、讲解状态和播放证据。
+- [ ] `go test -race -count=1 ./internal/homework ./internal/realtimelive ./internal/realtimestate`。对照真实原题和最终听到的数值。缺图、模糊、正确、错误、改后、等待插话、取消、重连各一轮，两端分记。提交 `feat: teach and recheck the selected question in the active conversation`。
+
+## Task 6 · 12 月 19–25 日，自然交流、记忆和陪伴回归
+
+**文件** `internal/realtimelive/{session_input.go,speaker_observation.go,memory_selection.go}` 及测试，`tools/speaker-lab/session_protocol_test.go`，两端交互状态。只对能复现的问题修改实现。
+
+- [ ] 修正已记录的实时短音频边界旧用例，验证 0.8 秒上下两个样本。运行 `(cd tools/speaker-lab && go test -count=1 ./...)`，缺真实模型的项目单列。不得靠放宽产品门限通过。
+- [ ] 复核本人、旁人、电视声、回声、重说、长回复、撤销、记忆清除与迟到选择。检查未播内容、私人作业和旧故事不污染普通新问答。保留工作中的音乐、时钟、表情和控制路径，未支持的端不显示虚假开关。
+- [ ] `go test -race -count=1 ./internal/realtimelive ./internal/speakerlive ./internal/realtimestate`。至少三组“故事 → 插问 → 继续”，其中一组带背景声；分别记录原话被误切、本人未成功打断、内容未交付和话尾到可闻首音。提交具体现象及证据。
+
+## Task 7 · 12 月 21–26 日，兑现一次性提醒
+
+**文件** `internal/reminder/{store.go,scheduler.go}`、`internal/realtimelive/reminder.go`、`cmd/realtime-output-live/main.go`、对应测试与两个客户端。复用既有进程和回执，不另建服务。
+
+- [ ] 用可控时钟测试“北京时间今晚七点”缺对象、时间不明、取消、重启、重复触发、终端离线、投递超时、到点正在讲话。覆盖无人发起聊天仍然触发。
+- [ ] 模型提取意图和时间，服务核对对象、时区、未来时刻、授权与重复请求。保存后才能确认。查询与取消按归属执行。后台只将有效任务交给指定终端，已触发、已收到、已播放和本人确认分开。
+- [ ] `go test -race -count=1 ./internal/reminder ./internal/realtimelive -run 'Reminder|Scheduler'`。反转去重、取消和错误回执条件并复测。两端验证在线、退后台、退出、重连及错过提醒的提示。提交 `feat: deliver one-time reminders with verifiable receipts`。
+
+## Task 8 · 12 月 26–30 日，家庭验收与发布
+
+**文件** 更新执行记录、`README.md`、`docs/DEVELOPMENT_HANDOFF.md` 和所选客户端说明。按下表逐项登记版本、场景、成功数/尝试数、复现条件、责任端及结论。
+
+- [ ] 26–27 日，云端 `go test -count=1 ./... && go vet ./... && go build ./...`，另跑独立声纹模块、受影响包 race 和选定客户端构建。已知基线失败与新增失败分列。独立评审，修正后重跑。
+- [ ] 27–28 日，小范围试用。用同一组非敏感题图两端比较，另取获准真题检验孩子独立使用，记下家长介入次数。核对撤权、删除、重连和外部错误。错误归属、虚假成功、取消后播旧答案、重复调用、未授权访问均阻断交付。
+- [ ] 29 日，锁定候选，演练回退，确认无活跃家庭会话再按方案发布。30 日复核真实入口、会话、权限、版本、回执，提交安装方式、使用说明、问题清单。31 日应急和交付核对；现场不足按实标记未验，不能宣布通过。
+
+| 验收组 | 试用版建议通过条件 |
+| --- | --- |
+| 家庭使用 | 平板可独立进入和结束；同一轮提问可插话再续讲，Mac 可独立复核，另一端不串音 |
+| 语音 | 每端 3 组完整故事与插问、至少 10 次本人插话和 10 次背景声对照。本人至少 9 次生效，背景声不得切断原答。记录首音中位数和慢样本，区分日志与人耳 |
+| 作业 | 清楚、错误、模糊、改后各 3 个样本，关键数值、对错和解释逐项核实。信息不足不得强判。至少一轮由孩子独立拍题、追问、修改、复核 |
+| 记忆与隐私 | 清除后新会话不能恢复已清资料，跨家庭与旧绑定访问均拒绝。普通聊天仍可用 |
+| 提醒 | 在线准时触发一次，取消后零触发，重启不重复，离线显示未送达，单独说明锁屏和退出可用范围 |
+
+以上数量是本轮建议的验收样本，不能据此推断所有家庭中的可靠率。
