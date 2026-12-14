@@ -1,6 +1,7 @@
 package realtimelive
 
 import (
+	"crypto/sha256"
 	"strings"
 	"time"
 	"unicode"
@@ -23,13 +24,14 @@ type pendingInput struct {
 	stoppedAt                             time.Time
 	pcm                                   []byte
 	outputAtStart                         *liveTurn
-	overlapped                            bool   // Device speech was playing when VAD opened this capture.
-	activeOutputAtStart                   bool   // An active reply turn was in flight when VAD opened this capture.
-	playbackSeen                          bool   // Device speech was observed playing at some point during this capture.
-	overlapSamples                        int64  // First confirmed playhead observed during this capture.
-	weakPreview                           string // At most eight normalized runes until corroborated.
-	matchedEchoPreview                    bool   // An earlier preview matched this capture's playing output.
-	stopRequested                         bool   // An explicit stop_request preview already interrupted playback.
+	overlapped                            bool               // Device speech was playing when VAD opened this capture.
+	activeOutputAtStart                   bool               // An active reply turn was in flight when VAD opened this capture.
+	playbackSeen                          bool               // Device speech was observed playing at some point during this capture.
+	overlapSamples                        int64              // First confirmed playhead observed during this capture.
+	weakPreview                           string             // At most eight normalized runes until corroborated.
+	matchedEchoPreview                    bool               // An earlier preview matched this capture's playing output.
+	homeworkEcho                          *[sha256.Size]byte // Matched private preview only, until this input retires.
+	stopRequested                         bool               // An explicit stop_request preview already interrupted playback.
 	lastHeldReason                        string
 	speakerState                          string
 	speakerLabel                          string
@@ -100,6 +102,7 @@ func retireInputLocked(p *pendingInput) {
 	p.carryText = ""
 	p.outputAtStart = nil
 	p.weakPreview = ""
+	p.homeworkEcho = nil
 	p.retired = true
 }
 

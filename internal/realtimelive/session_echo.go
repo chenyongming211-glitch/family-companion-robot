@@ -1,6 +1,7 @@
 package realtimelive
 
 import (
+	"crypto/sha256"
 	"familyrobot/internal/realtimestate"
 	"strings"
 	"time"
@@ -167,8 +168,18 @@ func (s *Session) playbackInputLocked(p *pendingInput, text, stable string, fina
 	}
 	runes := echoOpeningRunes(text)
 	normalized := string(runes)
+	// CoreAudio may finish and drop both references before ASR finalizes
+	// this same capture. Only an exact repeat of a previously held private
+	// preview can use this fallback. A revised final is judged normally.
+	if p.homeworkEcho != nil && (!final || p.shortEchoCapture()) && sha256.Sum256([]byte(normalized)) == *p.homeworkEcho {
+		return inputDecision{reason: "suspected_opening_echo", match: true}
+	}
 	shortAudio := len(p.pcm) > 0 && len(p.pcm) <= 32000 // one second of 16 kHz PCM16
 	if (!final || shortAudio) && s.suspectedOpeningEchoLocked(p, text, now) {
+		if !final && p.outputAtStart.homeworkAllowed != nil {
+			digest := sha256.Sum256([]byte(normalized))
+			p.homeworkEcho = &digest
+		}
 		if !final && len(runes) <= 2 {
 			p.weakPreview = normalized
 		}
