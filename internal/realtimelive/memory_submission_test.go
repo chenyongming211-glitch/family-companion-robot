@@ -329,6 +329,16 @@ func TestMemorySelectionClearBeforeSubmission(t *testing.T) {
 			if action != "cut" && strings.Contains(reply, "当前会话已播上下文") {
 				t.Error("old history outlived clear")
 			}
+			if action == "older_clear" {
+				snapshot, e := s.memory.store.Load(s.ctx, memoryDeviceA)
+				var data memoryData
+				if e != nil || json.Unmarshal(snapshot.Data, &data) != nil || len(data.Turns) != 0 {
+					t.Fatal("expected cleared snapshot", e)
+				}
+				if err != nil || !strings.Contains(receipt, "failed_or_unknown") || strings.Contains(receipt, "verified_saved") {
+					t.Error("newer turn must continue without a stale save receipt", err)
+				}
+			}
 			if (action == "clear" || action == "failed_clear") && strings.Contains(receipt, "verified_saved") {
 				t.Error("superseded turn still reports saved")
 			}

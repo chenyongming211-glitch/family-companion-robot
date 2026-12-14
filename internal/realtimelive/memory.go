@@ -144,21 +144,21 @@ func (s *Session) saveMemoryLocked(data memoryData) error {
 }
 
 func (s *Session) checkpointMemory() error {
-	_, err := s.checkpointMemoryInput(0)
+	_, _, err := s.checkpointMemoryInput(0)
 	return err
 }
 
 // Inclusion is measured in the exact snapshot whose durable save was awaited;
 // a successful write of older turns does not prove this input was retained.
-func (s *Session) checkpointMemoryInput(turnID int64) (bool, error) {
+func (s *Session) checkpointMemoryInput(turnID int64) (bool, uint64, error) {
 	m := s.memory
 	if m == nil {
-		return false, nil
+		return false, 0, nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.loaded {
-		return false, errors.New("memory_not_loaded")
+		return false, 0, errors.New("memory_not_loaded")
 	}
 	snapshot := s.memorySnapshotLocked()
 	included := false
@@ -168,7 +168,7 @@ func (s *Session) checkpointMemoryInput(turnID int64) (bool, error) {
 			break
 		}
 	}
-	return included, s.saveMemoryLocked(snapshot)
+	return included, m.epoch, s.saveMemoryLocked(snapshot)
 }
 
 // record() only schedules work. Disk latency never holds the audio/session lock.
@@ -482,9 +482,12 @@ func (s *Session) routeMemory(rt *liveTurn, history string) (string, string, err
 	s.mu.Unlock()
 	if !memoryClearCommand(text, s.product.Name()) {
 		outcome := "transcript_unavailable"
+		var savedEpoch uint64
 		if text != "" {
 			outcome = "verified_saved"
-			if included, err := s.checkpointMemoryInput(rt.turn.ID); err != nil {
+			included, epoch, err := s.checkpointMemoryInput(rt.turn.ID)
+			savedEpoch = epoch
+			if err != nil {
 				outcome = "failed_or_unknown"
 			} else if !included {
 				outcome = "not_saved"
@@ -496,16 +499,25 @@ func (s *Session) routeMemory(rt *liveTurn, history string) (string, string, err
 		if rt.ctx.Err() != nil {
 			return "", "", rt.ctx.Err()
 		}
+		history, err := s.selectMemoryContext(rt, history, text)
+		if err != nil {
+			return "", "", err
+		}
+		if outcome == "verified_saved" {
+			// A delayed clear may remove even a newer turn's checkpoint.
+			// Preserve that turn, but don't promise it is still recoverable.
+			s.memory.mu.Lock()
+			if savedEpoch != s.memory.epoch {
+				outcome = "failed_or_unknown"
+			}
+			s.memory.mu.Unlock()
+		}
 		status := "本轮新输入尚未核实保存，不要承诺已经记住。"
 		if outcome == "not_saved" {
 			status = "本轮输入未保存到可恢复记忆，不要承诺已经记住或下次还能记得。"
 		}
 		if outcome == "verified_saved" {
 			status = "本轮新输入已核实保存到当前设备的有界近期记忆。"
-		}
-		history, err := s.selectMemoryContext(rt, history, text)
-		if err != nil {
-			return "", "", err
 		}
 		return history, "\n本轮用户输入的近期记忆写入回执：" + outcome + "。" + status + "不保证永久记住，不编造保存或删除成功。不要念后台状态，依据已有对话自然回答。\n", nil
 	}
