@@ -28,21 +28,18 @@ type Analysis struct {
 	Clarification string `json:"clarification"`
 }
 
-func parseAnalysis(content string, oral bool) (Analysis, error) {
+func parseAnalysis(content string) (Analysis, error) {
 	if !utf8.ValidString(content) || !json.Valid([]byte(content)) {
 		return Analysis{}, ErrInvalidAnalysis
 	}
 	// Require every field exactly once. Unmarshal alone silently accepts a
 	// second verdict overwriting the first, even when the two conflict.
 	var a Analysis
+	var comparison string
 	fields := map[string]*string{
 		"problem": &a.Problem, "answer": &a.Answer, "verdict": &a.Verdict,
 		"key_facts": &a.KeyFacts, "reason": &a.Reason, "hint": &a.Hint,
-		"clarification": &a.Clarification,
-	}
-	var comparison string
-	if oral {
-		fields["comparison"] = &comparison
+		"clarification": &a.Clarification, "comparison": &comparison,
 	}
 	dec := json.NewDecoder(strings.NewReader(content))
 	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
@@ -64,16 +61,14 @@ func parseAnalysis(content string, oral bool) (Analysis, error) {
 	if len(fields) > 0 || !a.valid() {
 		return Analysis{}, ErrInvalidAnalysis
 	}
-	if oral {
-		// Check a closed comparison against the final judgment from the same
-		// response, without interpreting free text or making a second call.
-		verdict := map[string]string{
-			"match": VerdictCorrect, "mismatch": VerdictIncorrect, "partial": VerdictPartial,
-			"unknown": VerdictInsufficient, "unanswered": VerdictUnanswered,
-		}
-		if verdict[comparison] != a.Verdict {
-			return Analysis{}, ErrInvalidAnalysis
-		}
+	// Check a closed comparison against the final judgment from the same
+	// response, without interpreting free text or making a second call.
+	verdict := map[string]string{
+		"match": VerdictCorrect, "mismatch": VerdictIncorrect, "partial": VerdictPartial,
+		"unknown": VerdictInsufficient, "unanswered": VerdictUnanswered,
+	}
+	if verdict[comparison] != a.Verdict {
+		return Analysis{}, ErrInvalidAnalysis
 	}
 	return a, nil
 }

@@ -125,10 +125,15 @@ func TestVisionRequest(t *testing.T) {
 					parts[1].Type != "text" || parts[1].Text == "" || !strings.Contains(parts[1].Text, tc.question) {
 					t.Fatal("expected a system instruction and the normalized JPEG with a study request")
 				}
+				facts, comparison, verdict := strings.Index(system, `"key_facts":`), strings.Index(system, `"comparison":`), strings.Index(system, `"verdict":`)
+				if facts < 0 || comparison < facts || verdict < comparison || !strings.Contains(system, "独立核算") ||
+					!strings.Contains(system, "mismatch 对应 incorrect") || strings.Contains(system, "口述") {
+					t.Error("photo must require an independent calculation and comparison before the verdict without oral material")
+				}
 				return visionResponse(200, visionBody(correctPaper)), nil
 			})
 			got, err := v.Analyze(t.Context(), photo, tc.question)
-			want, _ := parseAnalysis(correctPaper, false)
+			want, _ := parseAnalysis(correctPaper)
 			if err != nil || got != want || calls != 1 {
 				t.Errorf("expected one valid result, got %+v, %v, calls=%d", got, err, calls)
 			}
@@ -155,7 +160,7 @@ func TestVisionResponseFields(t *testing.T) {
 		"function": replace(`"content":`, `"function_call":{},"function_call":null,`),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got, err := parseVisionResponse([]byte(data), false); got != (Analysis{}) || err != ErrInvalidAnalysis {
+			if got, err := parseVisionResponse([]byte(data)); got != (Analysis{}) || err != ErrInvalidAnalysis {
 				t.Fatal("conflicting provider fields must not return a judgment")
 			}
 		})
@@ -164,8 +169,8 @@ func TestVisionResponseFields(t *testing.T) {
 		data := replace(`"choices":`, `"usage":{"choices":[],"total_tokens":120},`)
 		data = strings.Replace(data, `"message":`, `"index":0,"message":`, 1)
 		data = strings.Replace(data, `"role":`, `"annotations":[{"content":"extra"}],"role":`, 1)
-		got, err := parseVisionResponse([]byte(data), false)
-		want, _ := parseAnalysis(correctPaper, false)
+		got, err := parseVisionResponse([]byte(data))
+		want, _ := parseAnalysis(correctPaper)
 		if err != nil || got != want {
 			t.Fatal("unexpected rejection of unrelated provider metadata")
 		}

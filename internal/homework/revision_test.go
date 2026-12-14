@@ -221,7 +221,7 @@ func TestRevisionVisionData(t *testing.T) {
 			if facts < 0 || comparison < facts || verdict < comparison {
 				t.Fatal("oral verification must compare the current answer before giving the verdict and distinguish the photo")
 			}
-			return visionResponse(200, visionBody(strings.Replace(correctPaper, `"verdict":`, `"comparison":"match","verdict":`, 1))), nil
+			return visionResponse(200, visionBody(correctPaper)), nil
 		})
 		if _, err := v.AnalyzeStored(t.Context(), s, family, task.Ref); err != nil || calls != 1 {
 			t.Fatal("expected one analysis of stored photo and oral material")
@@ -232,30 +232,44 @@ func TestRevisionVisionData(t *testing.T) {
 func TestRevisionConsistency(t *testing.T) {
 	s := openTasks(t, t.TempDir())
 	base := acceptTask(t, s, family, submission(t))
-	task := acceptTask(t, s, family, revision(base.Ref, "eight", OralAnswer, "改成每组八支"))
+	t.Run("photo", func(t *testing.T) {
+		checkVisionConsistency(t, s, base)
+	})
+	condition := acceptTask(t, s, family, revision(base.Ref, "groups", OralCondition, "分四组"))
+	t.Run("condition", func(t *testing.T) {
+		checkVisionConsistency(t, s, condition)
+	})
+	task := acceptTask(t, s, family, revision(condition.Ref, "eight", OralAnswer, "改成每组八支"))
+	t.Run("spoken", func(t *testing.T) {
+		checkVisionConsistency(t, s, task)
+	})
+}
+
+func checkVisionConsistency(t *testing.T, s *Store, task Task) {
 	v, err := NewVision("wss://"+testWorkspace, testVisionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const conflict = `{"problem":"24支平分给4组","answer":"8支","key_facts":"24÷4=6，6≠8","reason":"每组8支与平均分的数量不符","comparison":"mismatch","verdict":"correct","hint":"你答对了","clarification":""}`
 	const blank = `{"problem":"24支平分给4组","answer":"","key_facts":"24支，4组","reason":"图上未答","comparison":"unanswered","verdict":"unanswered","hint":"想想平均分","clarification":""}`
-	if a, err := parseAnalysis(blank, true); err != nil || a.Verdict != VerdictUnanswered {
-		t.Fatal("a condition-only correction may still have a blank answer")
+	blankVerdict := VerdictUnanswered
+	if task.OralAnswer != "" {
+		blankVerdict = ""
 	}
 	for _, tc := range []struct {
-		name, content string
-		reject        bool
+		name, content, wantVerdict string
 	}{
-		{"missing comparison", correctPaper, true},
-		{"spoken answer ignored", blank, true},
-		{"contradictory", conflict, true},
-		{"bad enum", strings.Replace(conflict, "mismatch", "aligned", 1), true},
-		{"empty", strings.Replace(conflict, "mismatch", "", 1), true},
-		{"duplicate", strings.Replace(conflict, `"comparison":`, `"comparison":"match","comparison":`, 1), true},
-		{"match", strings.Replace(correctPaper, `"verdict":`, `"comparison":"match","verdict":`, 1), false},
-		{"mismatch", strings.NewReplacer(`"correct"`, `"incorrect"`, "你答对了", "想想平均分").Replace(conflict), false},
-		{"partial", strings.NewReplacer(`"correct"`, `"partial"`, "mismatch", "partial", "你答对了", "想想平均分").Replace(conflict), false},
-		{"unknown", `{"problem":"","answer":"","key_facts":"","reason":"看不清","comparison":"unknown","verdict":"insufficient","hint":"","clarification":"请补拍题干"}`, false},
+		{"missing comparison", strings.Replace(correctPaper, `"comparison":"match",`, "", 1), ""},
+		{"blank", blank, blankVerdict},
+		{"contradictory", conflict, ""},
+		{"match marked incorrect", strings.Replace(correctPaper, `"correct"`, `"incorrect"`, 1), ""},
+		{"bad enum", strings.Replace(conflict, "mismatch", "aligned", 1), ""},
+		{"empty", strings.Replace(conflict, "mismatch", "", 1), ""},
+		{"duplicate", strings.Replace(conflict, `"mismatch"`, `"match","comparison":"match"`, 1), ""},
+		{"match", correctPaper, VerdictCorrect},
+		{"mismatch", strings.NewReplacer(`"correct"`, `"incorrect"`, "你答对了", "想想平均分").Replace(conflict), VerdictIncorrect},
+		{"partial", strings.NewReplacer(`"correct"`, `"partial"`, "mismatch", "partial", "你答对了", "想想平均分").Replace(conflict), VerdictPartial},
+		{"unknown", `{"problem":"","answer":"","key_facts":"","reason":"看不清","comparison":"unknown","verdict":"insufficient","hint":"","clarification":"请补拍题干"}`, VerdictInsufficient},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -267,12 +281,12 @@ func TestRevisionConsistency(t *testing.T) {
 			if calls != 1 {
 				t.Fatal("unexpected retry")
 			}
-			if tc.reject {
+			if tc.wantVerdict == "" {
 				if !errors.Is(err, ErrInvalidAnalysis) || got != (Analysis{}) {
 					t.Fatal("published an unchecked or conflicting verdict")
 				}
-			} else if err != nil || got.Verdict == "" {
-				t.Fatal("lost consistent spoken analysis")
+			} else if err != nil || got.Verdict != tc.wantVerdict {
+				t.Fatalf("got %q, %v, want %q", got.Verdict, err, tc.wantVerdict)
 			}
 		})
 	}
