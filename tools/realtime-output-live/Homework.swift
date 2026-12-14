@@ -10,6 +10,18 @@ enum HomeworkAction {
     case clear(String)
 }
 
+enum HomeworkEvent {
+    case ready(HomeworkEndpoint), changed, idle
+
+    init?(status: String?, active: Bool) {
+        switch status {
+        case "homework_changed": self = .changed
+        case "homework_idle" where !active: self = .idle
+        default: return nil
+        }
+    }
+}
+
 enum HomeworkError: Error {
     case invalid, tooLarge, stale, unavailable, busy, uncertain
 
@@ -119,11 +131,29 @@ struct HomeworkResult: Decodable {
 struct HomeworkFlow {
     private(set) var generation = 0
     private(set) var current: HomeworkResult?
+    private(set) var busy = false
+    private var refreshPending = false
+    enum Read { case none, now, poll }
+
+    // A voice change can invalidate even an in-flight GET. Finish the user's
+    // operation first, then read once, without replaying any write.
+    mutating func nextRead(changed: Bool = false, hasDraft: Bool) -> Read {
+        if changed { refreshPending = true }
+        guard !busy, !hasDraft else { return .none }
+        if refreshPending {
+            refreshPending = false
+            return .now
+        }
+        return current?.poll == true ? .poll : .none
+    }
 
     mutating func begin() -> Int {
+        busy = true
         generation += 1
         return generation
     }
+
+    mutating func finish() { busy = false }
 
     mutating func receive(_ result: HomeworkResult, for token: Int, action: HomeworkAction = .read) -> Bool {
         guard generation == token else { return false }
@@ -137,12 +167,15 @@ struct HomeworkFlow {
             guard result.status == .empty else { return false }
         }
         current = result
+        finish()
         return true
     }
 
-    mutating func reset() {
+    mutating func reset(keepingChanges: Bool = false) {
         generation += 1
         current = nil
+        finish()
+        if !keepingChanges { refreshPending = false }
     }
 
     func submit(_ photo: Data, newQuestion: Bool) throws -> HomeworkAction {

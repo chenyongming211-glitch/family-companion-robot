@@ -144,10 +144,15 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 guard let self, eventGeneration == self.generation else { return }
                 self.speakerGuide.handle(event, generation: eventGeneration); self.renderSpeakerGuide()
             } }
-            client.homeworkReady = { [weak self, weak client] endpoint in DispatchQueue.main.async {
+            client.homeworkEvent = { [weak self, weak client] event in DispatchQueue.main.async {
                 guard let self, let client, self.client === client, token == self.generation,
                       self.button.isEnabled, self.backend == "go" else { return }
-                self.showStudy(endpoint)
+                switch event {
+                case .ready(let endpoint): self.showStudy(endpoint)
+                case .changed: self.study?.homeworkChanged()
+                case .idle:
+                    if self.study != nil { self.label.stringValue = LiveClient.idleStatus }
+                }
             } }
             client.ended = { [weak self] success in DispatchQueue.main.async {
                 guard let self, token == self.generation else { return }

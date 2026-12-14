@@ -2,13 +2,14 @@ import Foundation
 import AVFoundation
 
 final class LiveClient: @unchecked Sendable {
+    static let idleStatus = "对话中 · 可以自由说话和插话"
     let queue = DispatchQueue(label: "family.output.live")
     let url: URL, plan: String?
     let ownsIdentity: Bool, deviceProfile: String
     let speakerTest: Bool, speakerEnabled: Bool
     private var sessionID: String?
     private var device: DeviceIdentity?
-    var homeworkReady: ((HomeworkEndpoint) -> Void)?
+    var homeworkEvent: ((HomeworkEvent) -> Void)?
     var status: ((String) -> Void)?, ended: ((Bool) -> Void)?
     var speakerStatus: ((String) -> Void)?
     // All guide events, including prepare, are ordered on queue. UI callbacks carry
@@ -139,7 +140,7 @@ final class LiveClient: @unchecked Sendable {
                    let device, device.clientType == "mac_native", let sessionID,
                    let endpoint = HomeworkEndpoint(url: url, device: device.deviceID,
                                                    credential: device.credential, session: sessionID) {
-                    homeworkReady?(endpoint)
+                    homeworkEvent?(.ready(endpoint))
                 }
                 if speakerTest { speakerGuideEvent?(.ready, generation) }
                 metadata("live.client_ready", ["microphone": plan == nil, "basis": "CoreAudio_dataPlayedBack"])
@@ -202,7 +203,11 @@ final class LiveClient: @unchecked Sendable {
                 case "input_too_long":
                     if speakerTest { speakerGuideEvent?(.inputTooLong, generation) }
                     status?("这句话较长，请分几句说。")
-                default: break
+                default:
+                    // active stays true until the final playback or drain receipt.
+                    if let update = HomeworkEvent(status: event["code"] as? String, active: active) {
+                        homeworkEvent?(update)
+                    }
                 }
             default: throw ClientFailure("unknown_control")
             }
@@ -218,7 +223,7 @@ final class LiveClient: @unchecked Sendable {
         if speakerTest { speakerGuideEvent?(.playback(false), generation) }
         metadata(draining ? "live.output_drained" : "live.output_played", ["id": identity, "samples": completed,
             "drain_ms": draining ? Int((ProcessInfo.processInfo.systemUptime - drainStarted) * 1000) : 0])
-        status?("对话中 · 可以自由说话和插话")
+        status?(Self.idleStatus)
         if draining { fixture?.interrupted() }
         else { fixture?.outputCompleted(index: outputIndex, generatedText: transcript) }
     }

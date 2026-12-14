@@ -48,7 +48,6 @@ final class HomeworkPanel: NSView {
     private var flow = HomeworkFlow()
     private var imageData: Data?
     private var newQuestion = false
-    private var busy = false
     private var poll: DispatchWorkItem?
     private var request: URLSessionDataTask?
     private var picker: NSOpenPanel?
@@ -151,11 +150,11 @@ final class HomeworkPanel: NSView {
         refresh.isHidden = draft
         stop.isHidden = draft || flow.current?.status != .pending
         clear.isHidden = draft || !hasTask
-        for b in [choose, change, check, discard, refresh, stop, clear] { b.isEnabled = !busy }
+        for b in [choose, change, check, discard, refresh, stop, clear] { b.isEnabled = !flow.busy }
     }
 
     @objc private func selectImage(_ sender: NSButton) {
-        guard let window, !busy, flow.current != nil else { return }
+        guard let window, !flow.busy, flow.current != nil else { return }
         poll?.cancel()
         let token = flow.begin()
         let changing = imageData == nil ? sender === change : newQuestion
@@ -168,27 +167,27 @@ final class HomeworkPanel: NSView {
             guard let self, token == self.flow.generation else { return }
             self.picker = nil
             guard answer == .OK, let url = panel.url else {
-                if self.imageData == nil { self.schedulePoll() }
+                self.flow.finish()
+                self.scheduleRead()
                 return
             }
-            self.busy = true
             self.render("正在准备题图…")
             DispatchQueue.global(qos: .userInitiated).async {
                 let prepared = Result { try prepareHomeworkJPEG(url) }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.flow.generation == token else { return }
-                    self.busy = false
-                    switch prepared {
-                    case .success(let data):
-                        guard let image = NSImage(data: data) else { self.discardImage(); return }
+                    self.flow.finish()
+                    do {
+                        let data = try prepared.get()
+                        guard let image = NSImage(data: data) else { throw HomeworkError.invalid }
                         self.imageData = data
                         self.newQuestion = changing
                         self.previewRef = nil
                         self.preview.image = image
                         self.render("确认题目和作答清晰后再点检查。题图会发到云端分析，7 天后到期并定期清理。对话中可主动清除。")
-                    case .failure(let error):
-                        self.discardImage()
+                    } catch {
                         self.render((error as? HomeworkError) == .tooLarge ? HomeworkError.tooLarge.message : "无法打开图片，请重选一张清晰的 JPEG 或 PNG。")
+                        self.scheduleRead()
                     }
                 }
             }
@@ -200,11 +199,11 @@ final class HomeworkPanel: NSView {
         preview.image = nil
         previewRef = nil
         render()
-        schedulePoll()
+        scheduleRead()
     }
 
     @objc private func submit() {
-        guard let data = imageData, !busy, let action = try? flow.submit(data, newQuestion: newQuestion) else { return }
+        guard let data = imageData, !flow.busy, let action = try? flow.submit(data, newQuestion: newQuestion) else { return }
         imageData = nil
         send(action)
     }
@@ -214,7 +213,7 @@ final class HomeworkPanel: NSView {
     }
 
     @objc private func clearTask() {
-        guard let ref = flow.current?.ref, let window, !busy else { return }
+        guard let ref = flow.current?.ref, let window, !flow.busy else { return }
         poll?.cancel()
         let token = flow.begin()
         let alert = NSAlert()
@@ -226,15 +225,22 @@ final class HomeworkPanel: NSView {
         alert.beginSheetModal(for: window) { [weak self] answer in
             guard let self, self.flow.generation == token else { return }
             self.confirmation = nil
+            self.flow.finish()
             if answer == .alertSecondButtonReturn { self.send(.clear(ref)) }
-            else { self.schedulePoll() }
+            else { self.scheduleRead() }
         }
     }
 
     @objc private func readResult() { send(.read) }
 
-    private func schedulePoll() {
-        guard flow.current?.poll == true, imageData == nil else { return }
+    func homeworkChanged() { scheduleRead(changed: true) }
+
+    private func scheduleRead(changed: Bool = false) {
+        switch flow.nextRead(changed: changed, hasDraft: imageData != nil) {
+        case .none: return
+        case .now: send(.read, notice: "正在同步检查进度…"); return
+        case .poll: break
+        }
         let token = flow.generation
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.flow.generation == token else { return }
@@ -245,19 +251,17 @@ final class HomeworkPanel: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 
-    private func send(_ action: HomeworkAction) {
-        guard !busy else { return }
+    private func send(_ action: HomeworkAction, notice: String? = nil) {
+        guard !flow.busy else { return }
         poll?.cancel()
         let token = flow.begin()
-        busy = true
-        render(actionMessage(action))
+        render(notice ?? actionMessage(action))
         do {
             let req = try endpoint.request(action)
             request = session.dataTask(with: req) { [weak self] data, reply, error in
                 let outcome = Result { try HomeworkTransport.result(data: data, response: reply, error: error) }
                 DispatchQueue.main.async {
                     guard let self, self.flow.generation == token else { return }
-                    self.busy = false
                     self.request = nil
                     do {
                         let result = try outcome.get()
@@ -268,7 +272,7 @@ final class HomeworkPanel: NSView {
                             self.previewRef = nil
                         }
                         self.render()
-                        self.schedulePoll()
+                        self.scheduleRead()
                     } catch { self.failure(error) }
                 }
             }
@@ -286,10 +290,10 @@ final class HomeworkPanel: NSView {
     }
 
     private func failure(_ error: Error) {
-        busy = false
-        flow.reset()
+        flow.reset(keepingChanges: true)
         preview.image = nil
         previewRef = nil
         render((error as? HomeworkError ?? .uncertain).message)
+        scheduleRead()
     }
 }
