@@ -1,11 +1,13 @@
 import { familySession } from "../../family.ts";
 import { binding } from "../../tablet.ts";
+import { Homework, initialHomework } from "./homework.ts";
 import { VoiceCall } from "./call.ts";
 import { AudioCheck, discard } from "./audio.ts";
 import { localPhoto, photoCanvas, photoErrorMessage, preparePhoto } from "./photo.ts";
 
 Page({
   data: {
+    ...initialHomework, parent: false, takingHomework: false,
     bound: false, calling:false, callNote:"",
     device: "",
     testing: false, audioNote: "", result: false, before: 0, during: 0, heard: "",
@@ -21,7 +23,18 @@ Page({
   },
   onShow(this: any) {
     this.active = true;
-    this.setData({bound:!!binding(), parent:this.api.authenticated});
+    const device = binding();
+    const parent = this.api.authenticated;
+    this.setData({ bound: !!device, parent });
+    if (!this.homework?.valid()) {
+      if (this.camera?.target) this.cancelCapture();
+      this.endCall();
+      this.homework = device && !parent ? new Homework(device,
+        fields => this.setData(fields),
+        () => this.active && !this.api.authenticated,
+        note => this.call?.end(note),
+      ) : undefined;
+    }
     return this.showCapture();
   },
   onHide(this: any) {
@@ -35,24 +48,36 @@ Page({
     // consume this operation, with success either before or after onShow.
     if (this.camera?.processing || this.camera?.hidden) this.cancelCapture();
     if (this.camera) this.camera.hidden = true;
+    if (!this.camera?.target) this.homework = undefined;
   },
   onUnload(this: any) {
     this.onHide();
     this.cancelCapture();
+    this.homework = undefined;
   },
   startCall(this:any) {
-    if (!this.active || this.call || this.data.testing || this.camera || this.api.authenticated) return;
+    if (!this.active || this.call || this.data.testing || this.camera || !this.homework?.valid()) return;
     const call = new VoiceCall((calling,callNote) => {
       if (this.call !== call) return;
-      if (!calling) this.call = undefined;
-      this.setData({ calling, callNote, bound: calling || !!binding() });
+      if (!calling) {
+        this.call = undefined;
+        this.homework.close();
+      }
+      this.setData({ calling, callNote, bound: calling || !!binding(), parent: this.api.authenticated });
+    }, session => {
+      if (this.call !== call) return;
+      if (session === undefined) this.homework.read(true);
+      else this.homework.open(session);
     });
     this.call = call;
     call.start();
   },
-  endCall(this:any) { this.call?.end(); },
+  endCall(this: any) {
+    if (this.call) this.call.end();
+    else this.homework?.close();
+  },
   startAudio(this: any) {
-    if (!this.active || this.call || this.data.testing || this.camera) return;
+    if (!this.active || this.call || this.data.testing || this.camera || this.data.homeworkDraft) return;
     this.setData({ result: false, before: 0, during: 0, heard: "" });
     const audio = new AudioCheck((fields) => {
       if (this.active && this.audio === audio) this.setData(fields);
@@ -68,15 +93,35 @@ Page({
     if (this.active && this.data.result && (heard === "yes" || heard === "no"))
       this.setData({ heard });
   },
-  takePhoto(this: any) {
+  takeHomework(this: any) { this.captureHomework(false); },
+  retakeHomework(this: any) { this.captureHomework(true); },
+  captureHomework(this: any, revise: boolean) {
+    if (this.camera || this.data.testing) return;
+    const target = this.homework?.target(revise);
+    if (!target) return;
+    this.endCall();
+    this.capture(target);
+  },
+  checkHomework(this: any) { return this.homework?.check(); },
+  cancelHomework(this: any) { this.homework?.stop(false); },
+  clearHomework(this: any) { this.homework?.stop(true); },
+  refreshHomework(this: any) { this.homework?.read(); },
+  removeHomework(this: any) { this.homework?.remove(); },
+  homeworkError(this: any, event: any) {
+    if (this.active && this.data.homeworkPhoto === event.currentTarget.dataset.path)
+      this.homework?.remove("无法预览，请重拍。");
+  },
+  takePhoto(this: any) { if (!this.data.homeworkDraft) this.capture(); },
+  capture(this: any, target?: object) {
     if (!this.active || this.call || this.camera || this.data.testing) return;
     if (!wx.chooseMedia) {
-      this.setData({ photoNote: "当前微信不支持拍照，请更新后再试。" });
+      const note = "当前微信不支持拍照，请更新后再试。";
+      this.setData(target ? { homeworkNote: note } : { photoNote: note });
       return;
     }
     this.removePhoto();
-    const camera = this.camera = { hidden: false, result: null as any };
-    this.setData({ taking: true });
+    const camera = this.camera = { hidden: false, result: null as any, target };
+    this.setData({ taking: true, takingHomework: !!target });
     const finish = (path: string, note: string) => {
       if (camera !== this.camera || camera.result) return discard(path);
       camera.result = { path, note };
@@ -111,7 +156,9 @@ Page({
     // pixels from a newer capture, even if the user immediately retries.
     const id = this.photoId = (this.photoId || 0) + 1;
     try {
-      await new Promise<void>(done => this.setData({ canvases: [id], photoNote: "正在整理照片…" }, done));
+      await new Promise<void>(done => this.setData({
+        canvases: [id], [camera.target ? "homeworkNote" : "photoNote"]: "正在整理照片…",
+      }, done));
       if (!current()) return;
       camera.canvas = await photoCanvas(id);
       if (!current()) return;
@@ -129,7 +176,10 @@ Page({
     try {
       if (camera?.canvas) camera.canvas.width = camera.canvas.height = 1;
     } catch {} // The native canvas may already be detached on unload.
-    this.setData({ taking: false, canvases: [], photo, photoNote });
+    if (camera?.target) {
+      this.setData({ taking: false, takingHomework: false, canvases: [] });
+      this.homework.preview(photo, camera.target, photoNote);
+    } else this.setData({ taking: false, canvases: [], photo, photoNote });
   },
   cancelCapture(this: any) {
     if (this.camera) this.finishCapture("", "已取消，可以再拍。");

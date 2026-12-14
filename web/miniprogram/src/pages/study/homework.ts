@@ -1,0 +1,261 @@
+import { ORIGIN } from "../../api.ts";
+import { binding, forget } from "../../tablet.ts";
+import { discard } from "./audio.ts";
+
+type Device = NonNullable<ReturnType<typeof binding>>;
+type Target = { revise: boolean; base: string | undefined | null }; // null until first GET, undefined for empty
+type Progress = {
+  status: "empty" | "pending" | "ready" | "retake" | "unknown" | "failed" | "canceled";
+  ref?: string; task_id?: string;
+  message: string;
+};
+type Upload = { task: string; request: string; data: ArrayBuffer };
+type Action = "read" | "cancel" | "clear" | Upload;
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const uncertain = "暂时无法确认，请先刷新查看，不用重复提交。";
+
+function progress(r: any, action: Action, base?: string): Progress | undefined {
+  if (!r || (action === "clear" && r.status !== "empty") ||
+      (action === "cancel" && (r.status !== "canceled" || r.ref !== base)) ||
+      (typeof action === "object" && (r.task_id !== action.task || r.request_id !== action.request))) return;
+  if (r.status === "empty")
+    return Object.keys(r).length === 1 ? { status: "empty", message: "拍下题目和答案，确认后再检查。" } : undefined;
+  if (typeof r.ref !== "string" || !/^[A-Za-z0-9_-]{1,2048}$/.test(r.ref) ||
+      typeof r.task_id !== "string" || !uuid.test(r.task_id) ||
+      typeof r.request_id !== "string" || !uuid.test(r.request_id) ||
+      !Number.isSafeInteger(r.version) || r.version < 1 ||
+      (r.answer_source !== undefined && r.answer_source !== "oral") ||
+      (r.oral_condition !== undefined && typeof r.oral_condition !== "boolean")) return;
+
+  const source = r.answer_source === "oral"
+    ? (r.oral_condition ? "你说的条件和答案" : "你说的答案")
+    : (r.oral_condition ? "你补充的条件和照片上的答案" : "照片上的答案");
+  let message: string;
+  switch (r.status) {
+    case "pending": message = "正在检查" + source + "，可以继续聊天。"; break;
+    case "ready": {
+      const titles: Record<string, string> = {
+        correct: "做对了", incorrect: "再检查一下", partial: "部分做对了", unanswered: "一起想一想",
+      };
+      if (typeof r.verdict !== "string" || !Object.prototype.hasOwnProperty.call(titles, r.verdict) ||
+          typeof r.hint !== "string" || !r.hint.trim()) return;
+      message = titles[r.verdict] + "（" + source + "）\n" + r.hint;
+      break;
+    }
+    case "retake":
+      if (r.verdict !== "insufficient" || typeof r.clarification !== "string" || !r.clarification.trim()) return;
+      message = "需要补充信息（" + source + "）\n" + r.clarification;
+      break;
+    case "unknown": message = "上次检查结果未知，没有自动重试。"; break;
+    case "failed": message = "这次没能完成检查，可以重新拍题。"; break;
+    case "canceled": message = "已停止检查。"; break;
+    default: return;
+  }
+  return { status: r.status, ref: r.ref, task_id: r.task_id, message };
+}
+
+function randomIDs() {
+  return new Promise<ArrayBuffer>((resolve, reject) => wx.getRandomValues({
+    length: 32, success: (r: any) => resolve(r.randomValues), fail: reject,
+  }));
+}
+
+function makeID(bytes: Uint8Array) {
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return Array.from(bytes, (byte, i) =>
+    ([4, 6, 8, 10].includes(i) ? "-" : "") + byte.toString(16).padStart(2, "0")).join("");
+}
+
+export const initialHomework = {
+  homeworkPhoto: "", homeworkDraft: false, homeworkBusy: false, homeworkStatus: "",
+  homeworkNote: "", homeworkEnabled: false, homeworkCheck: "", homeworkCurrent: false,
+};
+
+// One child's foreground page. A camera trip can carry a target ref across
+// calls, never a voice lease or a pending upload.
+export class Homework {
+  private device: Device;
+  private update: (fields: object) => void;
+  private authorized: () => boolean;
+  private end: (note: string) => void;
+  private session = "";
+  private current?: Progress;
+  private photo = "";
+  private draft?: Target;
+  private operation?: { request?: any };
+  private changed = false;
+  private timer?: number;
+
+  constructor(device: Device, update: (fields: object) => void, authorized: () => boolean, end: (note: string) => void) {
+    this.device = device;
+    this.update = update;
+    this.authorized = authorized;
+    this.end = end;
+  }
+
+  valid() {
+    const device = binding();
+    return this.authorized() && device?.device_id === this.device.device_id && device.credential === this.device.credential;
+  }
+
+  target(revise: boolean): Target | undefined {
+    if (this.operation || !this.valid() || (revise && !this.current?.ref)) return;
+    return { revise, base: this.current ? this.current.ref : null };
+  }
+
+  preview(path: string, target: Target, note: string) {
+    if (!this.valid()) return discard(path);
+    this.photo = path;
+    this.draft = path ? target : undefined;
+    this.render(note || "先点“开始对话”，再点“检查”上传这张照片。");
+  }
+
+  remove(note = "") {
+    this.discardPhoto();
+    this.render(note);
+  }
+
+  private discardPhoto() {
+    discard(this.photo);
+    this.photo = "";
+    this.draft = undefined;
+  }
+
+  open(session: string) {
+    this.session = session;
+    if (!session) return this.render("本次对话不能检查作业，照片不会上传。");
+    this.read();
+  }
+
+  private render(note = "") {
+    const { current, draft } = this;
+    const stale = draft && current && draft.base !== current.ref;
+    if (!note && draft) note = stale ? "原题已变更，请移除预览后重新拍题。"
+      : current ? (draft.revise ? "这张照片将更新原题。" : current.ref ? "检查后会替换上一题。" : "看清题目和答案了吗？")
+      : "照片还没提交，请先刷新。";
+    this.update({
+      homeworkPhoto: this.photo, homeworkDraft: !!draft, homeworkEnabled: !!this.session,
+      homeworkBusy: !!this.operation, homeworkStatus: current?.status || "",
+      homeworkNote: note || current?.message || "", homeworkCurrent: !draft && !!current?.ref,
+      homeworkCheck: draft && current && !stale ? (draft.revise ? "再检查" : "检查") : "",
+    });
+  }
+
+  private available() {
+    if (!this.session) return false;
+    if (this.valid()) return true;
+    this.end("授权已变化，请重新开始。");
+    return false;
+  }
+
+  read(changed = false) {
+    if (!this.available()) return;
+    if (this.operation) {
+      if (changed) this.changed = true;
+      return;
+    }
+    this.send("read");
+  }
+
+  stop(clear: boolean) {
+    if (!this.available() || this.operation || this.draft || !this.current?.ref) return;
+    if (clear || this.current.status === "pending") this.send(clear ? "clear" : "cancel");
+  }
+
+  async check() {
+    if (!this.available() || this.operation || !this.current || !this.draft ||
+        this.draft.base !== this.current.ref || !this.photo) return;
+    const op = this.operation = {};
+    clearTimeout(this.timer);
+    this.render("正在准备照片…");
+    try {
+      const raw = await randomIDs();
+      if (this.operation !== op || !this.available()) return;
+      if (!this.draft || !(raw instanceof ArrayBuffer) || raw.byteLength !== 32) throw Error();
+      const task = this.draft.revise ? this.current.task_id : makeID(new Uint8Array(raw, 0, 16));
+      const request = makeID(new Uint8Array(raw, 16, 16));
+      if (!task || task === request) throw Error();
+      const data = await new Promise<ArrayBuffer>((resolve, reject) => wx.getFileSystemManager().readFile({
+        filePath: this.photo, success: (r: any) => resolve(r.data), fail: reject,
+      }));
+      if (this.operation !== op || !this.available()) return;
+      if (!this.draft || !(data instanceof ArrayBuffer) || !data.byteLength || data.byteLength > 8 << 20) throw Error();
+      if (!this.changed) return this.send({ task, request, data });
+    } catch {
+      if (this.operation !== op || !this.available()) return;
+    }
+    this.operation = undefined;
+    if (this.changed) return this.read();
+    this.render("未能准备照片，请更新微信或重拍。");
+  }
+
+  private send(action: Action) {
+    clearTimeout(this.timer);
+    this.changed = false;
+    const op: { request?: any } = {};
+    this.operation = op;
+    const base = this.current?.ref;
+    const header: Record<string, string> = {
+      Authorization: "Bearer " + this.device.credential, "X-Session-ID": this.session,
+    };
+    if (action !== "read" && base) header["X-Homework-Base"] = base;
+    if (typeof action === "object") {
+      header["Content-Type"] = "image/jpeg";
+      header["X-Homework-Task"] = action.task;
+      header["X-Homework-Request"] = action.request;
+    }
+    this.render(action === "read" ? "正在查询…" : typeof action === "object" ? "正在提交…" : "正在处理…");
+    const finish = (response?: any) => {
+      if (this.operation !== op || !this.available()) return;
+      this.operation = undefined;
+      const status = response?.statusCode;
+      if (status === 401 || status === 403 || status === 404) {
+        if (status === 401) {
+          try { forget(this.device.device_id); } catch {}
+        }
+        return this.end(status === 401 ? "授权已失效，请联系家长。" : "本次连接已失效，请重新开始。");
+      }
+      const data = response?.data;
+      const next = status === 200 && progress(data, action, base);
+      if (!next) {
+        this.current = undefined;
+        if (action !== "read" || !this.draft) this.discardPhoto();
+        this.render(status === 409 ? "题目已更新，请刷新后再操作。" : status === 413 ? "照片太大，请刷新后重拍。" : uncertain);
+      } else {
+        if (typeof action === "object") this.draft = undefined;
+        else if (this.draft) {
+          // Pin the first successful lookup for a photo taken before connecting.
+          if (this.draft.base === null) this.draft.base = next.ref;
+        } else if (base !== next.ref && !(next.task_id && next.task_id === this.current?.task_id &&
+            (data.answer_source || data.oral_condition))) this.discardPhoto();
+        this.current = next;
+        this.render();
+      }
+      // A voice change can race any request. Only a read may follow.
+      if (this.changed) this.read();
+      else if (this.current?.status === "pending") this.timer = setTimeout(() => this.read(), 3000);
+    };
+    try {
+      op.request = wx.request({
+        url: ORIGIN + "/api/tablet/homework" + (action === "cancel" ? "/cancel" : ""),
+        method: action === "read" ? "GET" : action === "clear" ? "DELETE" : "POST",
+        header, timeout: 25000, enableCache: false,
+        ...(typeof action === "object" ? { data: action.data } : {}),
+        success: finish, fail: () => finish(),
+      });
+    } catch { finish(); }
+  }
+
+  close() {
+    clearTimeout(this.timer);
+    const op = this.operation;
+    this.operation = undefined;
+    this.changed = false;
+    this.session = "";
+    this.current = undefined;
+    this.discardPhoto();
+    try { op?.request?.abort?.(); } catch {}
+    this.update(initialHomework);
+  }
+}

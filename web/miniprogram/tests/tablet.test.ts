@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { photos, jpeg } from "./photo-fixture.ts";
+import { readFileSync } from "node:fs";
 import { Api } from "../src/api.ts";
 import { familyPage } from "../src/family-page.ts";
 
@@ -98,8 +100,9 @@ function page(def: any) {
   const p = {
     ...def,
     data: { ...def.data },
-    setData(o: any) {
+    setData(o: any, done?: Function) {
       Object.assign(this.data, o);
+      done?.();
     },
   };
   p.onLoad({});
@@ -456,4 +459,452 @@ test("the stop control stays available while recording even if storage disappear
   p.endCall();
   listeners.Stop({});
   assert.ok(visible, "stop button unavailable during recording");
+});
+
+const homeworkUrl = "https://robot.songguoxue.com/api/tablet/homework";
+const empty = { status: "empty" };
+const task = {
+  status: "pending", ref: "private_ref", version: 1,
+  task_id: "bbbbbbbb-bbbb-4000-8000-000000000000", request_id: "aaaaaaaa-aaaa-4000-8000-000000000000",
+};
+const result = { ...task, status: "ready", verdict: "correct", hint: "验算一下" };
+const changed = () => msg({ type: "status", code: "homework_changed" });
+const respond = (data: any, statusCode = 200) => requests.shift().success({ data, statusCode });
+const uploaded = (req: any) => ({
+  ...task, task_id: req.header["X-Homework-Task"], request_id: req.header["X-Homework-Request"],
+});
+function homeworkPage(t: any) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const p = page(definition);
+  const removed: string[] = [], shots: any[] = [];
+  const files = photos(platform, removed);
+  let counter = 0;
+  platform.chooseMedia = (opts: any) => shots.push(opts);
+  platform.getRandomValues = ({ length, success }: any) => {
+    const bytes = Uint8Array.from({ length }, () => ++counter);
+    success({ randomValues: bytes.buffer });
+  };
+  platform.request = (options: any) => {
+    requests.push(options);
+    return { abort() { options.aborted = true; options.fail(); } };
+  };
+  const capture = async () => {
+    const shot = shots.shift();
+    p.onHide();  // the camera can take the page out of the foreground
+    await shot.success({ type: "image", tempFiles: [{ tempFilePath: "wxfile://camera.jpg" }] });
+    await p.onShow();
+  };
+  const connect = (homework: any = true, sid = session) => {
+    p.startCall();
+    assert.match(requests[0].url, /tablet\/ticket$/);
+    respond({ ticket: token });
+    auth = null;
+    msg({ type: "ready", input_rate: 16000, output_rate: 24000, packet_samples: 1440,
+      session_id: sid, homework });
+    auth?.success();
+    if (auth) {
+      listeners.Start();
+      listeners.FrameRecorded({ frameBuffer: new ArrayBuffer(640) });
+    }
+  };
+  t.after(() => {
+    p.onUnload();
+    listeners.Stop?.({});
+    platform.request = (opts: any) => requests.push(opts);
+  });
+  return { p, shots, removed, capture, connect, ...files };
+}
+
+test("real homework controls are distinct from the offline camera and require the child view", () => {
+  const ui = readFileSync(new URL("../src/pages/study/study.wxml", import.meta.url), "utf8");
+  const [panel, local] = ui.split("平板自检");
+  assert.match(panel, /bound && !parent/);
+  assert.match(panel, /src="{{homeworkPhoto}}"/);
+  for (const name of ["take", "retake", "check", "cancel", "clear", "refresh"])
+    assert.ok(panel.includes('bindtap="' + name + 'Homework"'), name);
+  assert.match(local, /bindtap="takePhoto"/);
+  assert.doesNotMatch(local, /checkHomework/);
+});
+
+test("self-test pictures cannot be sent, even in an enabled call", async (t) => {
+  const { p, capture, connect, reads } = homeworkPage(t);
+  p.takePhoto();
+  await capture();
+  assert.ok(p.data.photo);
+  connect();
+  respond(empty);
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
+  assert.equal(reads.length, 1);
+});
+
+test("only a child and strict voice capability can check, never before successful GET", async (t) => {
+  const { p, shots, connect, capture } = homeworkPage(t);
+  storage = undefined;
+  p.takeHomework();
+  storage = { device_id: id, credential: key };
+  p.api.cookie = "management_family=test";
+  p.takeHomework();
+  p.api.clear();
+  assert.equal(shots.length, 0);
+  for (const [flag, sid] of [["true", session], [false, session], [true, "bad"]]) {
+    p.takeHomework();
+    await capture();
+    connect(flag, sid);
+    if (p.data.calling) changed();
+    await p.checkHomework();
+    assert.equal(requests.length, 0);
+    p.endCall();
+    listeners.Stop?.({});
+    assert.equal(p.data.homeworkPhoto, "");
+  }
+  p.takeHomework();
+  await capture();
+  connect();
+  await p.checkHomework();
+  assert.deepEqual(requests.map(r => r.method), ["GET"]);
+  respond(empty, 503);
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
+});
+
+test("confirm just the rotated draft once, poll pending, show oral provenance, change or revise then clear", async (t) => {
+  const { p, capture, connect, reads, removed, state } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  assert.equal(p.data.homeworkPhoto, "wxfile://preview1.jpg");
+  assert.equal(p.data.homeworkDraft, true);
+  assert.equal(requests.length, 0);
+  connect();
+  const read = requests[0];
+  assert.equal(read.url, homeworkUrl);
+  assert.equal(read.method, "GET");
+  assert.equal(read.data, undefined);
+  assert.equal(read.enableCache, false);
+  respond(empty);
+  assert.equal(requests.length, 0);
+  state.input = jpeg(640, 480, 0);
+  const wait = p.checkHomework();
+  p.checkHomework();
+  await wait;
+  assert.equal(requests.length, 1);
+  const upload = requests[0];
+  assert.equal(upload.url, homeworkUrl);
+  assert.equal(upload.method, "POST");
+  assert.equal(upload.header["Content-Type"], "image/jpeg");
+  assert.equal(upload.header["X-Homework-Base"], undefined);
+  assert.deepEqual(upload.data, state.input);
+  assert.equal(reads.at(-1), p.data.homeworkPhoto);
+  for (const req of [read, upload]) {
+    assert.equal(req.header.Authorization, "Bearer " + key);
+    assert.equal(req.header["X-Session-ID"], session);
+    assert.equal(req.header.Cookie, undefined);
+  }
+  const first = uploaded(upload);
+  for (const uuid of [first.task_id, first.request_id])
+    assert.match(uuid, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.notEqual(first.task_id, first.request_id);
+  respond(first);
+  assert.ok(p.data.homeworkPhoto);
+  assert.equal(p.data.homeworkDraft, false);
+  await p.checkHomework();
+  t.mock.timers.tick(1000);
+  assert.equal(requests.length, 0);
+  t.mock.timers.tick(4000);
+  assert.deepEqual(requests.map(r => r.method), ["GET"]);
+  respond({ ...result, task_id: first.task_id, request_id: first.request_id });
+  assert.match(p.data.homeworkNote, /照片.*答案/);
+  assert.match(p.data.homeworkNote, /验算一下/);
+  t.mock.timers.tick(20000);
+  assert.equal(requests.length, 0);
+  changed();
+  const oral = { ...result, task_id: first.task_id, answer_source: "oral", ref: "oral_ref", version: 2 };
+  respond(oral);
+  assert.match(p.data.homeworkNote, /说的答案/);
+  changed();
+  respond({ ...oral, oral_condition: true });
+  assert.match(p.data.homeworkNote, /说的条件和答案/);
+  assert.ok(p.data.homeworkPhoto);
+  for (const secret of [key, token, session, first.task_id, oral.ref]) assert.ok(!JSON.stringify(p.data).includes(secret));
+
+  state.input = jpeg();
+  p.retakeHomework();
+  assert.ok(socket.done);
+  listeners.Stop({});
+  await capture();
+  assert.equal(requests.length, 0);
+  assert.equal(p.data.calling, false);
+  connect();
+  respond(oral);
+  assert.doesNotMatch(p.data.homeworkNote, /验算一下|做对/);
+  await p.checkHomework();
+  const revised = { ...uploaded(requests[0]), version: 3, ref: "revision" };
+  assert.equal(revised.task_id, first.task_id);
+  assert.notEqual(revised.request_id, first.request_id);
+  assert.equal(requests[0].header["X-Homework-Base"], oral.ref);
+  respond(revised);
+  p.cancelHomework();
+  const cancel = requests[0];
+  assert.equal(cancel.url, homeworkUrl + "/cancel");
+  assert.equal(cancel.method, "POST");
+  assert.equal(cancel.data, undefined);
+  assert.equal(cancel.header["X-Homework-Base"], revised.ref);
+  const canceled = { ...revised, status: "canceled" };
+  respond(canceled);
+  assert.equal(p.data.homeworkStatus, "canceled");
+  p.takeHomework();
+  listeners.Stop({});
+  await capture();
+  connect();
+  respond(canceled);
+  await p.checkHomework();
+  const next = { ...uploaded(requests[0]), ref: "new", version: 4 };
+  assert.notEqual(next.task_id, revised.task_id);
+  assert.equal(requests[0].header["X-Homework-Base"], revised.ref);
+  respond(next);
+  p.clearHomework();
+  assert.equal(requests[0].method, "DELETE");
+  assert.equal(requests[0].data, undefined);
+  assert.equal(requests[0].header["X-Homework-Base"], next.ref);
+  respond(empty);
+  assert.equal(p.data.homeworkPhoto, "");
+  assert.ok(removed.includes("wxfile://preview3.jpg"));
+  t.mock.timers.tick(6000);
+  assert.equal(requests.length, 0);
+});
+
+test("a changed base blocks stale revision, and voice changes during GET require one fresh read", async (t) => {
+  const { p, connect, capture } = homeworkPage(t);
+  connect();
+  changed();
+  changed();
+  const first = requests[0];
+  respond(task);
+  first.success({ statusCode: 401 });
+  assert.equal(p.data.calling, true);
+  assert.deepEqual(requests.map(r => r.method), ["GET"]);
+  respond({ ...result, status: "retake", verdict: "insufficient", clarification: "请补拍右侧" });
+  assert.match(p.data.homeworkNote, /请补拍右侧/);
+  p.retakeHomework();
+  listeners.Stop({});
+  await capture();
+  connect();
+  respond({ ...result, ref: "changed" });
+  await p.checkHomework();
+  assert.doesNotMatch(p.data.homeworkNote, /验算/);
+  assert.equal(requests.length, 0);
+});
+
+test("a failed, conflicted or mismatched write never reports success or silently resubmits", async (t) => {
+  const { p, connect, capture } = homeworkPage(t);
+  for (const mode of ["conflict", "lost", "wrong request", "wrong task"]) {
+    p.takeHomework();
+    await capture();
+    connect();
+    respond(empty);
+    await p.checkHomework();
+    const sent = uploaded(requests[0]);
+    if (mode === "lost") requests.shift().fail();
+    else if (mode === "conflict") respond({ ...result, ...sent, status: "ready" }, 409);
+    else respond({ ...result, ...sent, status: "ready",
+      [mode === "wrong request" ? "request_id" : "task_id"]: task.request_id });
+    assert.doesNotMatch(p.data.homeworkNote, /验算|做对/);
+    assert.equal(p.data.homeworkPhoto, "");
+    assert.equal(p.data.homeworkDraft, false);
+    await p.checkHomework();
+    assert.equal(requests.length, 0, mode);
+    p.refreshHomework();
+    assert.equal(requests[0].method, "GET");
+    respond(result);
+    p.endCall();
+    listeners.Stop({});
+  }
+});
+
+test("malformed provenance, invalid results and wrong cancellation or clear replies fail closed", (t) => {
+  const { p, connect } = homeworkPage(t);
+  connect();
+  for (const invalid of [{ answer_source: null }, { oral_condition: "true" }, { hint: "" },
+    { ref: "bad\nref" }, { version: 0 }, { verdict: "maybe" }, { status: "empty" }]) {
+    respond({ ...result, ...invalid });
+    assert.equal(p.data.homeworkStatus, "");
+    assert.doesNotMatch(p.data.homeworkNote, /做对|验算/);
+    p.refreshHomework();
+  }
+  respond(task);
+  p.cancelHomework();
+  respond({ ...task, ref: "other", status: "canceled" });
+  assert.equal(p.data.homeworkStatus, "");
+  p.refreshHomework();
+  respond(result);
+  p.clearHomework();
+  respond(result);
+  assert.equal(p.data.homeworkStatus, "");
+});
+
+test("hide aborts in-flight work, late events cannot erase new credentials, reconnect only reads", async (t) => {
+  const { p, connect, capture, removed } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  connect();
+  respond(empty);
+  await p.checkHomework();
+  const old = requests.shift();
+  p.onHide();
+  listeners.Stop({});
+  assert.ok(old.aborted);
+  assert.ok(removed.includes("wxfile://preview1.jpg"));
+  p.onShow();
+  connect(true, "e".repeat(32));
+  old.success({ statusCode: 401 });
+  old.success({ statusCode: 200, data: uploaded(old) });
+  assert.equal(storage.credential, key);
+  assert.deepEqual(requests.map(r => r.method), ["GET"]);
+  respond(result);
+  assert.equal(p.data.homeworkStatus, "ready");
+  p.refreshHomework();
+  respond(result, 401);
+  assert.equal(p.data.calling, false);
+  assert.equal(p.data.homeworkStatus, "");
+  assert.equal(storage, undefined);
+});
+
+test("delayed local file reads cannot cross identity, call or voice changes", async (t) => {
+  const { p, connect, capture, fs } = homeworkPage(t);
+  const read = fs.readFile;
+  for (const mode of ["logout", "replace", "end", "change"]) {
+    storage = { device_id: id, credential: key };
+    p.api.clear();
+    p.onShow();
+    p.takeHomework();
+    await capture();
+    connect();
+    respond(empty);
+    const pending = Promise.withResolvers<any>();
+    fs.readFile = pending.resolve;
+    const done = p.checkHomework();
+    const file = await pending.promise;
+    if (mode === "logout") p.api.cookie = "management_family=x";
+    if (mode === "replace") storage = { device_id: id, credential: token };
+    if (mode === "end") p.endCall();
+    if (mode === "change") changed();
+    file.success({ data: jpeg() });
+    await done;
+    assert.ok(requests.every(req => req.method === "GET"), mode);
+    if (mode === "change") assert.equal(requests.length, 1);
+    p.onHide();
+    listeners.Stop({});
+    fs.readFile = read;
+  }
+});
+
+test("losing preview during GET or file preparation prevents sending any bytes", async (t) => {
+  const { p, connect, capture, fs } = homeworkPage(t);
+  for (const stage of ["query", "read file"]) {
+    p.takeHomework();
+    await capture();
+    connect();
+    const failPreview = () => p.homeworkError({ currentTarget: { dataset: { path: p.data.homeworkPhoto } } });
+    if (stage === "query") failPreview();
+    respond(empty);
+    if (stage === "read file") {
+      const pending = Promise.withResolvers<any>();
+      fs.readFile = pending.resolve;
+      const sent = p.checkHomework();
+      const file = await pending.promise;
+      failPreview();
+      file.success({ data: jpeg() });
+      await sent;
+    }
+    await p.checkHomework();
+    assert.equal(p.data.homeworkPhoto, "");
+    assert.equal(requests.length, 0);
+    p.endCall();
+    listeners.Stop({});
+  }
+});
+
+test("first confirmed empty base stays pinned across lost refresh and voice replacement", async (t) => {
+  const { p, connect, capture } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  connect();
+  respond(empty);
+  changed();
+  requests.shift().fail();
+  p.refreshHomework();
+  respond(result);
+  await p.checkHomework();
+  assert.equal(p.data.homeworkCheck, "");
+  assert.equal(requests.length, 0);
+});
+
+test("a different child or active parent cannot inherit an old camera result or call", async (t) => {
+  const { p, shots, connect, removed } = homeworkPage(t);
+  p.takeHomework();
+  p.onHide();
+  const path = "wxfile://old-child.jpg";
+  await shots.shift().success({ type: "image", tempFiles: [{ tempFilePath: path }] });
+  storage = { device_id: id, credential: token };
+  await p.onShow();
+  assert.ok(removed.includes(path));
+  assert.equal(p.data.homeworkPhoto, "");
+  connect();
+  respond(result);
+  p.api.cookie = "management_family=x";
+  await p.onShow();
+  assert.ok(socket.done);
+  assert.equal(p.data.homeworkStatus, "");
+});
+
+test("no randomness or invalid files fail locally and a change during POST reads once", async (t) => {
+  const { p, connect, capture, state } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  connect();
+  respond(empty);
+  const random = platform.getRandomValues;
+  const malformed = new Uint8Array(33);
+  malformed[0] = 1;
+  platform.getRandomValues = ({ success }: any) => success({ randomValues: malformed.buffer });
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
+  platform.getRandomValues = random;
+  for (const count of [0, (8 << 20) + 1]) {
+    state.input = new ArrayBuffer(count);
+    await p.checkHomework();
+    assert.equal(requests.length, 0);
+  }
+  state.input = jpeg();
+  await p.checkHomework();
+  changed();
+  changed();
+  assert.deepEqual(requests.map(r => r.method), ["POST"]);
+  const current = uploaded(requests[0]);
+  respond(current);
+  assert.deepEqual(requests.map(r => r.method), ["GET"]);
+  respond({ ...result, task_id: current.task_id, oral_condition: true, version: 2, ref: "r2" });
+  assert.match(p.data.homeworkNote, /补充的条件和照片上的答案/);
+  assert.ok(p.data.homeworkPhoto);
+  changed();
+  respond(empty);
+  assert.equal(p.data.homeworkPhoto, "");
+  assert.equal(p.data.homeworkStatus, "empty");
+});
+
+test("forbidden and unavailable sessions release private state without forgetting the binding", async (t) => {
+  const { p, capture, connect } = homeworkPage(t);
+  for (const status of [403, 404]) {
+    p.takeHomework();
+    await capture();
+    connect();
+    respond(empty);
+    await p.checkHomework();
+    respond(result, status);
+    assert.ok(socket.done);
+    assert.equal(p.data.homeworkPhoto, "");
+    assert.equal(p.data.homeworkStatus, "");
+    assert.equal(storage.credential, key);
+    listeners.Stop({});
+  }
 });

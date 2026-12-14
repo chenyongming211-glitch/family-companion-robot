@@ -6,7 +6,32 @@
     <button wx:else bindtap="startCall" disabled="{{parent || testing || taking}}">开始对话</button>
   </view>
   <view class="family-notice" wx:if="{{callNote}}">{{callNote}}</view>
-  <block wx:if="{{!calling}}">
+  <canvas wx:for="{{canvases}}" wx:key="*this" id="photo-{{item}}" type="2d"
+    style="position:fixed;left:-100px;top:0;width:1px;height:1px;"/>
+  <view class="family-card" wx:if="{{bound && !parent}}">
+    <view class="family-title">{{homeworkDraft ? '检查前预览' : '作业拍题'}}</view>
+    <view class="study-note" wx:if="{{!homeworkCurrent}}">只拍一道题，避开姓名和人脸。点“检查”才会上传照片。</view>
+    <view class="family-notice" wx:if="{{homeworkNote}}">{{homeworkNote}}</view>
+    <image wx:if="{{homeworkPhoto}}" src="{{homeworkPhoto}}" mode="widthFix" binderror="homeworkError" data-path="{{homeworkPhoto}}"/>
+    <button wx:if="{{takingHomework}}" bindtap="cancelCapture" class="study-secondary">取消</button>
+    <block wx:elif="{{homeworkDraft}}">
+      <button wx:if="{{homeworkCheck}}" bindtap="checkHomework" disabled="{{homeworkBusy}}">{{homeworkCheck}}</button>
+      <button class="study-secondary" bindtap="removeHomework" disabled="{{homeworkBusy}}">移除预览</button>
+    </block>
+    <block wx:elif="{{!calling || homeworkEnabled}}">
+      <button wx:if="{{homeworkCurrent && homeworkStatus === 'pending'}}" bindtap="cancelHomework" disabled="{{homeworkBusy}}">停止检查</button>
+      <view class="study-note" wx:if="{{calling}}">拍照会结束对话。拍好后请再点“开始对话”。</view>
+      <view class="study-actions">
+        <button wx:if="{{homeworkCurrent}}" bindtap="retakeHomework" disabled="{{homeworkBusy}}">改后再拍</button>
+        <button bindtap="takeHomework" disabled="{{testing || taking || homeworkBusy}}">{{homeworkCurrent ? '换题' : '拍一道题'}}</button>
+      </view>
+    </block>
+    <view class="study-actions" wx:if="{{homeworkEnabled}}">
+      <button class="study-secondary" bindtap="refreshHomework" disabled="{{homeworkBusy}}">刷新</button>
+      <button wx:if="{{homeworkCurrent}}" bindtap="clearHomework" class="memory-clear" disabled="{{homeworkBusy}}">清除这道题</button>
+    </view>
+  </view>
+  <block wx:if="{{!calling && !takingHomework && !homeworkDraft}}">
   <view class="family-heading">平板自检</view>
   <view class="study-note">仅本机测试，声音和照片不上传，离开清理。</view>
   <view wx:if="{{device}}" class="study-note">{{device}}</view>
@@ -30,15 +55,13 @@
     <button wx:else bindtap="startAudio" disabled="{{taking}}">{{audioNote ? '再测一次' : '开始录放测试'}}</button>
   </view>
   <view class="family-card">
-    <view class="family-title">拍一道题</view>
+    <view class="family-title">相机自检</view>
     <view class="study-note">对准纸面，拍全题目和作答。看看小字和符号是否清楚。</view>
     <view class="family-notice" wx:if="{{photoNote}}">{{photoNote}}</view>
-    <canvas wx:for="{{canvases}}" wx:key="*this" id="photo-{{item}}" type="2d"
-      style="position:fixed;left:-100px;top:0;width:1px;height:1px;"/>
     <image wx:if="{{photo}}" src="{{photo}}" mode="widthFix" binderror="photoError" data-path="{{photo}}"/>
     <view class="study-actions">
       <button bindtap="takePhoto" disabled="{{testing || taking}}">{{photo ? '重拍' : '打开相机'}}</button>
-      <button wx:if="{{taking}}" bindtap="cancelCapture" class="study-secondary">取消</button>
+      <button wx:if="{{taking && !takingHomework}}" bindtap="cancelCapture" class="study-secondary">取消</button>
       <button wx:if="{{photo}}" bindtap="removePhoto" class="study-secondary">移除预览</button>
     </view>
   </view>

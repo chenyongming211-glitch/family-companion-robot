@@ -23,7 +23,10 @@ export class VoiceCall {
   private sending = 0;
   private update: (calling: boolean, note: string) => void;
 
-  constructor(update: (calling: boolean, note: string) => void) {
+  private homework: (session?: string) => void;
+
+  constructor(update: (calling: boolean, note: string) => void, homework: (session?: string) => void) {
+    this.homework = homework;
     this.update = update;
   }
 
@@ -98,10 +101,12 @@ export class VoiceCall {
         throw Error();
       this.session = e.session_id;
       void this.listen();
+      if (!this.closed) this.homework(e.homework === true ? this.session : "");
       return;
     }
     if (e.session_id !== this.session) throw Error();
     if (e.type === "status") {
+      if (e.code === "homework_changed") this.homework();
       if (e.code === "turn_failed") this.update(true, "这次没能回答，请再说一遍。");
       return;
     }
