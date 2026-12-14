@@ -2,11 +2,13 @@ package homework
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -269,5 +271,226 @@ func TestStoreAfterSnapshotExpiry(t *testing.T) {
 	}
 	if _, err := s.Current(family); !errors.Is(err, ErrNotFound) || len(files(t, dir, "*.jpg")) != 0 {
 		t.Fatal("access after independent expiry left the photo")
+	}
+}
+
+func TestStoreSweepIndependent(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTasks(t, dir)
+			req := submission(t)
+			acceptTask(t, s, family, req)
+			acceptTask(t, s, Scope{Owner: "other", Device: family.Device}, req)
+			// ReadDir visits the bad photo first, then a scope with a blocked
+			// orphan and a removable sibling, then a snapshot-less scope.
+			pics := files(t, dir, "*.jpg")
+			if err := os.Chmod(pics[0], 0644); err != nil {
+				t.Fatal(err)
+			}
+			key := strings.Split(filepath.Base(pics[1]), "-")[0]
+			blocked := filepath.Join(dir, key+"-"+strings.Repeat("0", 32)+".jpg")
+			sibling := filepath.Join(dir, key+"-"+strings.Repeat("f", 32)+".jpg")
+			last := filepath.Join(dir, strings.Repeat("f", 64)+"-"+strings.Repeat("1", 32)+".jpg")
+			if err := os.Mkdir(blocked, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{filepath.Join(blocked, "occupied"), sibling, last} {
+				if err := os.WriteFile(path, []byte("orphan"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var err error
+			if restart {
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+				var reopened *Store
+				reopened, err = Open(dir)
+				if reopened != nil {
+					reopened.Close()
+					t.Fatal("reopened with unsafe photos")
+				}
+			} else {
+				err = s.Cleanup()
+			}
+			if !errors.Is(err, recordstore.ErrCorrupt) || !errors.Is(err, syscall.ENOTEMPTY) {
+				t.Errorf("missing sweep failures: %v", err)
+			}
+			for _, path := range pics {
+				if _, err := os.Stat(path); err != nil {
+					t.Error("deleted a referenced photo")
+				}
+			}
+			for _, path := range []string{sibling, last} {
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("left removable photo: %s", filepath.Base(path))
+				}
+			}
+		})
+	}
+}
+
+func TestStoreRestoredPhotoAfterRestart(t *testing.T) {
+	for _, state := range []string{Pending, waiting, claimed} {
+		t.Run(state, func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTasks(t, dir)
+			req := submission(t)
+			task := acceptTask(t, s, family, req)
+			if state != Pending {
+				if err := s.Complete(family, task.Ref, result("6"), nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == claimed {
+				if _, err := s.Claim(family, task.Ref); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			path := files(t, dir, "*.jpg")[0]
+			if err := os.Rename(path, path+".missing"); err != nil {
+				t.Fatal(err)
+			}
+			s = openTasks(t, dir)
+			if err := os.Rename(path+".missing", path); err != nil {
+				t.Fatal(err)
+			}
+			got, job, err := s.Accept(family, req)
+			if err != nil || job != nil || got.Ref != task.Ref {
+				t.Fatal("lost task or resumed analysis")
+			}
+			if state == Pending {
+				if got.Status != Unknown || !errors.Is(s.Complete(family, task.Ref, result("迟到"), nil), ErrStale) {
+					t.Fatal("restored pending request was live")
+				}
+			} else if got.Status != Ready || got.Playback != Unknown || got.Analysis.Answer != "6" {
+				t.Fatal("restored stale playback or lost result")
+			}
+			if _, err := s.Claim(family, task.Ref); !errors.Is(err, ErrStale) {
+				t.Fatal("restored automatic explanation")
+			}
+		})
+	}
+}
+
+// Run real snapshot operations but inject an error at the durability boundary.
+type faultySnapshots struct {
+	snapshots
+	unlink, saved bool
+}
+
+func (f *faultySnapshots) Clear(ctx context.Context, key string) error {
+	if f.unlink {
+		if err := f.snapshots.Clear(ctx, key); err != nil {
+			return err
+		}
+	}
+	return syscall.EIO
+}
+
+func (f *faultySnapshots) Save(key string, v recordstore.Snapshot) (<-chan error, error) {
+	receipt, err := f.snapshots.Save(key, v)
+	if err != nil {
+		return nil, err
+	}
+	if err := <-receipt; err != nil {
+		return nil, err
+	}
+	f.saved = true
+	failed := make(chan error, 1)
+	failed <- syscall.EIO
+	close(failed)
+	return failed, nil
+}
+
+func (f *faultySnapshots) Load(ctx context.Context, key string) (recordstore.Snapshot, error) {
+	if f.saved {
+		return recordstore.Snapshot{}, syscall.EIO
+	}
+	return f.snapshots.Load(ctx, key)
+}
+
+func TestStoreFailedClear(t *testing.T) {
+	for _, unlink := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unlinked=%t", unlink), func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTasks(t, dir)
+			task := acceptTask(t, s, family, submission(t))
+			s.records = &faultySnapshots{snapshots: s.records, unlink: unlink}
+			if err := s.Clear(family); !errors.Is(err, syscall.EIO) {
+				t.Fatal("lost clear failure")
+			}
+			if unlink {
+				if len(files(t, dir, "*.jpg")) != 0 {
+					t.Fatal("unlinked snapshot left an orphan")
+				}
+			} else if _, err := s.Photo(family, task.Ref); err != nil {
+				t.Fatal("deleted a still-referenced photo")
+			}
+		})
+	}
+}
+
+func TestStoreAmbiguousCommit(t *testing.T) {
+	s := openTasks(t, t.TempDir())
+	req := submission(t)
+	working := s.records
+	s.records = &faultySnapshots{snapshots: working}
+	if _, job, err := s.Accept(family, req); !errors.Is(err, syscall.EIO) || job != nil {
+		t.Fatal("granted analysis after commit and read failures")
+	}
+	s.records = working
+	got, job, err := s.Accept(family, req)
+	if err != nil || got.Status != Unknown || job != nil {
+		t.Fatal("unissued request stayed live after recovery")
+	}
+	if _, err := s.Photo(family, got.Ref); err != nil {
+		t.Fatal("lost committed photo")
+	}
+	if err := s.Complete(family, got.Ref, result("迟到"), nil); !errors.Is(err, ErrStale) {
+		t.Fatal("accepted unissued result")
+	}
+}
+
+type failSecondSave struct {
+	snapshots
+	saved bool
+}
+
+func (f *failSecondSave) Save(key string, v recordstore.Snapshot) (<-chan error, error) {
+	if f.saved {
+		return nil, syscall.EIO
+	}
+	f.saved = true
+	return f.snapshots.Save(key, v)
+}
+
+func TestStoreFailedReplacement(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	req := submission(t)
+	first := acceptTask(t, s, family, req)
+	blocked := strings.Replace(files(t, dir, "*.jpg")[0], first.Token+".jpg", strings.Repeat("0", 32)+".jpg", 1)
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocked, "occupied"), []byte("orphan"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Allow the snapshot switch, block cleanup, and fail any repair write.
+	working := s.records
+	s.records = &failSecondSave{snapshots: working}
+	req.Base, req.RequestID = first.Ref, "乙"
+	if _, job, err := s.Accept(family, req); !errors.Is(err, syscall.ENOTEMPTY) || job != nil {
+		t.Fatal("granted analysis despite incomplete cleanup")
+	}
+	s.records = working
+	got, job, err := s.Accept(family, req)
+	if err != nil || got.RequestID != req.RequestID || got.Status != Unknown || job != nil {
+		t.Fatal("inherited previous analysis authorization")
 	}
 }

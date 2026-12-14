@@ -31,12 +31,20 @@ type record struct {
 
 func (r record) name() string { return r.Key + "-" + r.Token + ".jpg" }
 
+type snapshots interface {
+	Load(context.Context, string) (recordstore.Snapshot, error)
+	Save(string, recordstore.Snapshot) (<-chan error, error)
+	Clear(context.Context, string) error
+	Close(context.Context) error
+}
+
 // Store serializes local state changes only. recordstore owns the directory
 // lock and the bounded text snapshots; each scope has one separate JPEG.
 type Store struct {
 	mu      sync.Mutex
 	dir     string
-	records *recordstore.Store
+	records snapshots
+	issued  map[string]string // scope key -> analysis token granted by this process
 	now     func() time.Time
 }
 
@@ -61,8 +69,8 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, records: records, now: time.Now}
-	if err := s.sweep(true); err != nil {
+	s := &Store{dir: dir, records: records, issued: make(map[string]string), now: time.Now}
+	if err := s.Cleanup(); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -79,6 +87,7 @@ func (s *Store) load(key string) (record, error) {
 	v, err := s.records.Load(context.Background(), key)
 	if errors.Is(err, ErrNotFound) {
 		// The text store's own retention sweep can run between calls.
+		delete(s.issued, key)
 		if err := s.prune(key, ""); err != nil {
 			return record{}, err
 		}
@@ -100,6 +109,16 @@ func (s *Store) load(key string) (record, error) {
 	info, err := os.Lstat(filepath.Join(s.dir, r.name()))
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() <= 0 || info.Size() > maxPhotoBytes {
 		return record{}, recordstore.ErrCorrupt
+	}
+	// Never infer a live job or automatic delivery from disk alone. This
+	// also covers late-restored photos and ambiguous admission failures.
+	if s.issued[key] != r.Token {
+		if r.Status == Pending {
+			r.Status = Unknown
+		}
+		if r.Playback == waiting || r.Playback == claimed {
+			r.Playback = Unknown
+		}
 	}
 	return r, nil
 }
@@ -140,21 +159,18 @@ func (s *Store) install(r record, photo []byte) error {
 		// A directory sync failure can follow a successful snapshot rename.
 		// Never delete the JPEG now referenced by that snapshot.
 		current, readErr := s.load(r.Key)
-		switch {
-		case errors.Is(readErr, ErrNotFound):
+		if errors.Is(readErr, ErrNotFound) {
 			return err
-		case readErr != nil:
-			return errors.Join(err, readErr)
-		case current.Token != r.Token:
-			return errors.Join(err, s.prune(r.Key, current.name()))
 		}
-	} else {
-		err = s.prune(r.Key, r.name())
+		if readErr != nil {
+			return errors.Join(err, readErr)
+		}
+		return errors.Join(err, s.prune(r.Key, current.name()))
 	}
-	if err != nil {
-		r.Status = Unknown // no caller received permission to start analysis
-		return errors.Join(err, s.save(r))
+	if err := s.prune(r.Key, r.name()); err != nil {
+		return err
 	}
+	s.issued[r.Key] = r.Token
 	return nil
 }
 
@@ -233,10 +249,19 @@ func (s *Store) Clear(scope Scope) error {
 }
 
 func (s *Store) clear(key string) error {
-	if err := s.records.Clear(context.Background(), key); err != nil && !errors.Is(err, ErrNotFound) {
-		return err
+	ctx := context.Background()
+	err := s.records.Clear(ctx, key)
+	if errors.Is(err, ErrNotFound) {
+		err = nil
+	} else if err != nil {
+		// A failed sync can follow a successful unlink. Delete photos only
+		// when we can confirm that no snapshot still references them.
+		if _, check := s.records.Load(ctx, key); !errors.Is(check, ErrNotFound) {
+			return errors.Join(err, check)
+		}
 	}
-	return s.prune(key, "")
+	delete(s.issued, key)
+	return errors.Join(err, s.prune(key, ""))
 }
 
 func (s *Store) prune(key, keep string) error {
@@ -245,34 +270,33 @@ func (s *Store) prune(key, keep string) error {
 		return err
 	}
 	changed := false
+	var failures []error
 	for _, f := range files {
 		m := photoName.FindStringSubmatch(f.Name())
 		if m != nil && m[1] == key && f.Name() != keep {
 			if err := os.Remove(filepath.Join(s.dir, f.Name())); err != nil {
-				return err
+				failures = append(failures, err)
+				continue
 			}
 			changed = true
 		}
 	}
 	if changed {
-		return s.syncDir()
+		failures = append(failures, s.syncDir())
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // Cleanup should also be called periodically by the service during idle time.
 func (s *Store) Cleanup() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.sweep(false)
-}
-
-func (s *Store) sweep(restart bool) error {
 	files, err := os.ReadDir(s.dir)
 	if err != nil {
 		return err
 	}
 	seen := map[string]bool{}
+	var failures []error
 	for _, f := range files {
 		m := photoName.FindStringSubmatch(f.Name())
 		if m == nil || seen[m[1]] {
@@ -285,21 +309,10 @@ func (s *Store) sweep(restart bool) error {
 			continue
 		}
 		if err != nil {
-			return err
+			failures = append(failures, err)
+			continue
 		}
-		if restart && (r.Status == Pending || r.Playback == waiting || r.Playback == claimed) {
-			if r.Status == Pending {
-				r.Status = Unknown
-			} else {
-				r.Playback = Unknown
-			}
-			if err := s.save(r); err != nil {
-				return err
-			}
-		}
-		if err := s.prune(key, r.name()); err != nil {
-			return err
-		}
+		failures = append(failures, s.prune(key, r.name()))
 	}
-	return nil
+	return errors.Join(failures...)
 }
