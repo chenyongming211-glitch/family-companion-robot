@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -79,6 +80,7 @@ type Session struct {
 	serverStopping   func() bool
 	enableHomework   func(*Session) bool
 	homeworkActive   func() bool // Bound only after the authenticated Mac reaches ready.
+	homeworkPanel    atomic.Bool // Older voice-only clients never query the panel.
 	failureMu        sync.Mutex
 	failureReason    string
 	transportClosed  bool

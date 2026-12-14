@@ -278,13 +278,13 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 		return task, 200
 	}
 	if r.Method == "GET" {
-		task, err := h.store.Current(scope)
-		if errors.Is(err, homework.ErrNotFound) {
-			return empty, 200
-		}
-		if err != nil {
+		task, err := h.store.Progress(scope)
+		if err != nil && !errors.Is(err, homework.ErrNotFound) {
 			return empty, 503
 		}
+		// The new Mac panel always starts with a read. Older clients share
+		// the device registration but never open this UI.
+		session.homeworkPanel.Store(true)
 		return task, 200
 	}
 	var task homework.Task

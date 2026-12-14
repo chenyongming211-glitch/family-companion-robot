@@ -57,6 +57,31 @@ func TestStoreScope(t *testing.T) {
 	}
 }
 
+func TestStoreMissingPhotoProgress(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	task := acceptTask(t, s, family, submission(t))
+	if err := s.Complete(family, task.Ref, result("private"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(files(t, dir, "*.jpg")[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Progress(family); err != nil || got.Ref != task.Ref || got.Status != Failed ||
+		got.Analysis != (Analysis{}) || got.Question != "" || got.Playback != "" {
+		t.Fatal("missing photo exposed material or lost recovery reference")
+	}
+	if got, err := s.Progress(Scope{Owner: "other", Device: family.Device}); !errors.Is(err, ErrNotFound) || got.Ref != (Ref{}) {
+		t.Fatal("recovery reference crossed ownership")
+	}
+	if got, err := s.Current(family); !errors.Is(err, recordstore.ErrCorrupt) || got.Ref != (Ref{}) {
+		t.Fatal("full task available without photo")
+	}
+	if _, err := s.Claim(family, task.Ref); !errors.Is(err, recordstore.ErrCorrupt) {
+		t.Fatal("missing photo granted automatic playback")
+	}
+}
+
 func TestStoreClearAndReuse(t *testing.T) {
 	dir := t.TempDir()
 	s := openTasks(t, dir)

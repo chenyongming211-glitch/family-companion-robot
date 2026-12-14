@@ -652,8 +652,12 @@ func TestHomeworkMissingPhoto(t *testing.T) {
 			calls := c.calls()
 			c.connect(true)
 			ref := c.do(c.request("POST", "/homework", ""), 200)["ref"].(string)
-			nextHomeworkCall(t, calls, hwFirst).result <- homework.Analysis{}
-			c.waitStatus("failed")
+			nextHomeworkCall(t, calls, hwFirst).result <- homework.Analysis{
+				Verdict: "insufficient", Reason: "private", Clarification: "previous photo only",
+			}
+			c.waitStatus("retake")
+			stale := c.request("GET", "/homework", "")
+			c.disconnect()
 			files, err := filepath.Glob(filepath.Join(c.app.root, ".homework", "*.jpg"))
 			if err != nil || len(files) != 1 {
 				t.Fatal("expected stored photo")
@@ -661,7 +665,13 @@ func TestHomeworkMissingPhoto(t *testing.T) {
 			if err := os.Remove(files[0]); err != nil {
 				t.Fatal(err)
 			}
-			c.do(c.request("GET", "/homework", ""), 503)
+			c.connect(true)
+			c.do(stale, 403)
+			lost := c.do(c.request("GET", "/homework", ""), 200)
+			if lost["status"] != "failed" || lost["ref"] != ref || len(lost) != 5 {
+				t.Fatal("missing photo must expose only a failed status and its recovery reference")
+			}
+			ref = lost["ref"].(string)
 			bad := homeworkRef(homework.Ref{Token: "wrong"})
 			c.do(c.request("DELETE", "/homework", bad), 409)
 			if action == "clear" {

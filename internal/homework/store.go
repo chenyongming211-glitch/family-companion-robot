@@ -192,14 +192,33 @@ func (s *Store) install(r record, photo []byte) error {
 }
 
 func (s *Store) Current(scope Scope) (Task, error) {
+	return s.current(scope, false)
+}
+
+// Progress lets the authenticated client clear or replace a lost photo
+// after reconnecting. Never use it to authorize analysis or playback.
+func (s *Store) Progress(scope Scope) (Task, error) {
+	return s.current(scope, true)
+}
+
+func (s *Store) current(scope Scope, allowRecovery bool) (Task, error) {
 	key, err := scope.key()
 	if err != nil {
 		return Task{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, err := s.load(key)
-	return r.Task, err
+	r, err := s.snapshot(key)
+	if err != nil {
+		return Task{}, err
+	}
+	if err := s.checkPhoto(r); err != nil {
+		if allowRecovery {
+			return Task{Ref: r.Ref, Status: Failed}, nil
+		}
+		return Task{}, err
+	}
+	return r.Task, nil
 }
 
 func (s *Store) match(scope Scope, ref Ref) (record, error) {
