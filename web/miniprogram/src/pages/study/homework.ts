@@ -6,7 +6,7 @@ type Device = NonNullable<ReturnType<typeof binding>>;
 type Target = { revise: boolean; base: string | undefined | null }; // null until first GET, undefined for empty
 type Progress = {
   status: "empty" | "pending" | "ready" | "retake" | "unknown" | "failed" | "canceled";
-  ref?: string; task_id?: string;
+  ref?: string; task_id?: string; photo_id?: string;
   message: string;
 };
 type Upload = { task: string; request: string; data: ArrayBuffer };
@@ -51,7 +51,8 @@ function progress(r: any, action: Action, base?: string): Progress | undefined {
     case "canceled": message = "已停止检查。"; break;
     default: return;
   }
-  return { status: r.status, ref: r.ref, task_id: r.task_id, message };
+  const photo_id = typeof r.photo_id === "string" && /^[0-9a-f]{32}$/.test(r.photo_id) ? r.photo_id : undefined;
+  return { status: r.status, ref: r.ref, task_id: r.task_id, photo_id, message };
 }
 
 function randomIDs() {
@@ -221,14 +222,18 @@ export class Homework {
       if (!next) {
         this.current = undefined;
         if (action !== "read" || !this.draft) this.discardPhoto();
-        this.render(status === 409 ? "题目已更新，请刷新后再操作。" : status === 413 ? "照片太大，请刷新后重拍。" : uncertain);
+        if (action === "read") this.render("没查到最新进度，请先刷新，再问作业。");
+        else this.render(status === 409 ? "题目已更新，请刷新后再操作。" : status === 413 ? "照片太大，请刷新后重拍。" : uncertain);
       } else {
         if (typeof action === "object") this.draft = undefined;
         else if (this.draft) {
           // Pin the first successful lookup for a photo taken before connecting.
           if (this.draft.base === null) this.draft.base = next.ref;
-        } else if (base !== next.ref && !(next.task_id && next.task_id === this.current?.task_id &&
-            (data.answer_source || data.oral_condition))) this.discardPhoto();
+        } else if (base !== next.ref) {
+          // A spoken recalculation can reuse the photo without an oral answer.
+          if (!next.photo_id || next.photo_id !== this.current?.photo_id ||
+              next.task_id !== this.current?.task_id) this.discardPhoto();
+        }
         this.current = next;
         this.render();
       }

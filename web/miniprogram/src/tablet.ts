@@ -42,7 +42,7 @@ export async function manageTablet(page: any) {
         title: old ? "撤销平板授权" : "授权这台平板",
         content: old
           ? "撤销后，“" + family.name + "”的平板将结束通话，不能再使用旧授权。"
-          : "允许孩子在这台平板上与小满通话。授权给“" + family.name + "”后将退出家长管理。",
+          : "允许孩子在这台平板上与小满通话。作业试用开启后，孩子可确认上传单题照片。授权给“" + family.name + "”后将退出家长管理。",
         confirmText: old ? "撤销" : "授权",
         success: (r: any) => resolve(r.confirm === true),
         fail: () => resolve(false),

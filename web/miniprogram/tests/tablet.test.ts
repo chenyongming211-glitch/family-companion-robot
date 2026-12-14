@@ -136,6 +136,7 @@ test("parent binds the current tablet then exits management", async () => {
   assert.match(list.url, /family\/tablets$/);
   list.success({ statusCode: 200, data: { tablets: [] } });
   await tick();
+  assert.match(modal.content, /试用.*孩子.*确认.*上传.*单题照片/);
   modal.success({ confirm: true });
   await tick();
   const bind = requests.shift();
@@ -464,7 +465,7 @@ test("the stop control stays available while recording even if storage disappear
 const homeworkUrl = "https://robot.songguoxue.com/api/tablet/homework";
 const empty = { status: "empty" };
 const task = {
-  status: "pending", ref: "private_ref", version: 1,
+  status: "pending", ref: "private_ref", version: 1, photo_id: "c".repeat(32),
   task_id: "bbbbbbbb-bbbb-4000-8000-000000000000", request_id: "aaaaaaaa-aaaa-4000-8000-000000000000",
 };
 const result = { ...task, status: "ready", verdict: "correct", hint: "验算一下" };
@@ -564,6 +565,7 @@ test("only a child and strict voice capability can check, never before successfu
   await p.checkHomework();
   assert.deepEqual(requests.map(r => r.method), ["GET"]);
   respond(empty, 503);
+  assert.match(p.data.homeworkNote, /先刷新.*再问作业/);
   await p.checkHomework();
   assert.equal(requests.length, 0);
 });
@@ -625,7 +627,7 @@ test("confirm just the rotated draft once, poll pending, show oral provenance, c
   respond({ ...oral, oral_condition: true });
   assert.match(p.data.homeworkNote, /说的条件和答案/);
   assert.ok(p.data.homeworkPhoto);
-  for (const secret of [key, token, session, first.task_id, oral.ref]) assert.ok(!JSON.stringify(p.data).includes(secret));
+  for (const secret of [key, token, session, first.task_id, oral.ref, first.photo_id]) assert.ok(!JSON.stringify(p.data).includes(secret));
 
   state.input = jpeg();
   p.retakeHomework();
@@ -905,6 +907,55 @@ test("forbidden and unavailable sessions release private state without forgettin
     assert.equal(p.data.homeworkPhoto, "");
     assert.equal(p.data.homeworkStatus, "");
     assert.equal(storage.credential, key);
+    listeners.Stop({});
+  }
+});
+
+test("spoken recalculation keeps the same photo through pending and ready, without uploading again", async (t) => {
+  const { p, capture, connect } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  connect();
+  respond(empty);
+  await p.checkHomework();
+  const sent = uploaded(requests[0]);
+  respond({ ...result, ...sent, status: "ready" });
+  const photo = p.data.homeworkPhoto;
+  assert.ok(photo);
+  changed();
+  const recalculated = { ...task, task_id: sent.task_id, ref: "recalculated", version: 2 };
+  assert.deepEqual(requests.map(r => r.method), ["GET"]);
+  respond(recalculated);
+  assert.equal(p.data.homeworkPhoto, photo);
+  t.mock.timers.tick(4000);
+  assert.deepEqual(requests.map(r => r.method), ["GET"]);
+  respond({ ...result, ...recalculated, status: "ready" });
+  assert.equal(p.data.homeworkPhoto, photo);
+  assert.match(p.data.homeworkNote, /照片上的答案/);
+  assert.equal(requests.length, 0);
+});
+
+test("an oral update cannot inherit a previous image without matching task and valid photo identity", async (t) => {
+  const { p, capture, connect, removed } = homeworkPage(t);
+  const valid = task.photo_id;
+  for (const [before, after] of [[valid, "a".repeat(32)], [valid, undefined], [undefined, valid],
+    [undefined, undefined], ["C".repeat(32), "C".repeat(32)], ["a", "a"], [valid, valid]]) {
+    p.takeHomework();
+    await capture();
+    connect();
+    respond(empty);
+    await p.checkHomework();
+    const sent = uploaded(requests[0]);
+    respond({ ...sent, photo_id: before });
+    const photo = p.data.homeworkPhoto;
+    assert.ok(photo);
+    changed();
+    const otherTask = before === valid && after === valid;
+    respond({ ...result, task_id: otherTask ? task.task_id : sent.task_id, photo_id: after,
+      ref: "updated", version: 2, answer_source: "oral" });
+    assert.equal(p.data.homeworkPhoto, "");
+    assert.ok(removed.includes(photo));
+    p.endCall();
     listeners.Stop({});
   }
 });
