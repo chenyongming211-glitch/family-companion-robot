@@ -404,7 +404,16 @@ func (s *Session) selectMemoryContext(rt *liveTurn, history, text string) (strin
 	}
 	n := NewNative(s.cfg, s.directory)
 	started := time.Now()
-	plan, selectionErr := n.SelectMemory(rt.ctx, MemorySelectionInput{text, history, candidates})
+	// Refreshing played context alone cannot retract the separately captured
+	// candidates. Check their generation after the provider handshake too.
+	current := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return epoch == m.epoch && !rt.turn.Cut && rt.turn.ID >= s.memoryFloor
+	}
+	plan, selectionErr := n.selectMemory(rt.ctx, MemorySelectionInput{text, history, candidates}, current)
 	// Network waits never own memory.mu. A clear admitted during the request
 	// invalidates the entire result before any selected excerpt is reintroduced.
 	m.mu.Lock()
@@ -430,6 +439,10 @@ func (s *Session) selectMemoryContext(rt *liveTurn, history, text string) (strin
 	}
 	if e := s.record("memory_selection", map[string]any{"id": rt.turn.ID, "outcome": outcome, "elapsed_ms": time.Since(started).Milliseconds(), "candidates": len(candidates), "selected": len(plan.Indices)}); e != nil {
 		return "", e
+	}
+	if invalid {
+		// Do not carry a pre-clear save receipt into a superseded reply.
+		return "", context.Canceled
 	}
 	if outcome != "selected" {
 		return history, nil

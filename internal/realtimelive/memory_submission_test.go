@@ -240,3 +240,126 @@ func TestMusicMemoryReplyClassifiesBeforeCheckpointAndSelection(t *testing.T) {
 		})
 	}
 }
+
+// A clear can finish while the selector waits for session.updated. A clean
+// reply alone does not show whether the provider received the deleted turns.
+func TestMemorySelectionClearBeforeSubmission(t *testing.T) {
+	for _, action := range []string{"keep", "clear", "failed_clear", "older_clear", "cut"} {
+		t.Run(action, func(t *testing.T) {
+			s := selectionSession(t)
+			earlier := rememberedTurn(s, "清除聊天记忆", "", true)
+			rt := rememberedTurn(s, "上次的暗号是什么", "", false)
+			history, err := s.settle(rt.ctx, rt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			sent := make(chan bool, 1)
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				c.WriteJSON(map[string]any{"type": "session.created"})
+				var req map[string]any
+				if c.ReadJSON(&req) != nil || req["type"] != "session.update" {
+					return
+				}
+				close(entered)
+				<-release
+				c.WriteJSON(map[string]any{"type": "session.updated", "session": map[string]any{"enable_search": false}})
+				if c.ReadJSON(&req) != nil {
+					sent <- false
+					return
+				}
+				sent <- true
+				raw, _ := json.Marshal(req)
+				if req["type"] != "conversation.item.create" || !strings.Contains(string(raw), "必要旧暗号紫风铃") {
+					t.Error("expected the selector's original candidates")
+				}
+				if c.ReadJSON(&req) == nil {
+					c.WriteJSON(map[string]any{"type": "error"})
+				}
+			}))
+			defer provider.Close()
+			s.cfg.URL = "ws" + strings.TrimPrefix(provider.URL, "http")
+			done := make(chan struct{})
+			var reply, receipt string
+			go func() {
+				defer close(done)
+				reply, receipt, err = s.routeMemory(rt, history)
+			}()
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				close(release)
+				t.Fatal("selector handshake missing")
+			}
+			switch action {
+			case "cut":
+				s.mu.Lock()
+				rt.turn.Cut = true
+				s.mu.Unlock()
+			case "clear", "failed_clear", "older_clear":
+				if action == "failed_clear" {
+					if e := s.memory.store.Close(context.Background()); e != nil {
+						t.Error(e)
+					}
+				}
+				clear := earlier
+				if action != "older_clear" {
+					clear = rememberedTurn(s, "清除聊天记忆", "", false)
+				}
+				if e := s.clearMemory(clear); (e != nil) != (action == "failed_clear") {
+					t.Error("unexpected clear outcome", e)
+				}
+			}
+			close(release)
+			<-done
+			if received := <-sent; received != (action == "keep") {
+				t.Errorf("selector received candidate payload = %v", received)
+			}
+			if action == "keep" {
+				if err != nil || !strings.Contains(receipt, "verified_saved") || !strings.Contains(reply, "当前会话已播上下文") {
+					t.Fatal("normal lookup lost current turn", err)
+				}
+				return
+			}
+			if action != "cut" && strings.Contains(reply, "当前会话已播上下文") {
+				t.Error("old history outlived clear")
+			}
+			if (action == "clear" || action == "failed_clear") && strings.Contains(receipt, "verified_saved") {
+				t.Error("superseded turn still reports saved")
+			}
+			if audit := memorySelectionIntent(t, s.directory); audit["request_count"] != float64(0) {
+				t.Error("invalidated selector submitted a response request")
+			}
+		})
+	}
+}
+
+// The turn may be withdrawn between posting the item and starting inference.
+func TestMemorySelectionWithdrawBeforeResponse(t *testing.T) {
+	s := selectionSession(t)
+	item := make(chan struct{}, 1)
+	provider := memorySelectionProvider(t, "", "provider_error", func(map[string]any) { item <- struct{}{} }, nil)
+	defer provider.Close()
+	s.cfg.URL = "ws" + strings.TrimPrefix(provider.URL, "http")
+	checks := 0
+	_, err := NewNative(s.cfg, s.directory).selectMemory(s.ctx, selectionInput(), func() bool {
+		checks++
+		return checks == 1
+	})
+	if err != context.Canceled {
+		t.Fatal("withdrawn selection did not stop", err)
+	}
+	select {
+	case <-item:
+	case <-time.After(time.Second):
+		t.Fatal("missing first submission")
+	}
+	if memorySelectionIntent(t, s.directory)["request_count"] != float64(0) {
+		t.Fatal("withdrawal still started inference")
+	}
+}

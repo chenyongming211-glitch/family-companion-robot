@@ -83,7 +83,11 @@ func memorySelectionArguments(raw string, count int) (MemorySelection, error) {
 
 // SelectMemory shares the existing Native tool terminal parser and usage audit.
 // The single budget covers opening, submission and the completed response.
-func (n *Native) SelectMemory(parent context.Context, input MemorySelectionInput) (selection MemorySelection, routeErr error) {
+func (n *Native) SelectMemory(parent context.Context, input MemorySelectionInput) (MemorySelection, error) {
+	return n.selectMemory(parent, input, nil)
+}
+
+func (n *Native) selectMemory(parent context.Context, input MemorySelectionInput, current func() bool) (selection MemorySelection, routeErr error) {
 	none := MemorySelection{Intent: "none", Indices: []int{}}
 	history := controlHistory(input.PlayedContext)
 	if history == "" || strings.TrimSpace(input.CurrentRequest) == "" || len(input.CurrentRequest) > 16384 || !utf8.ValidString(input.CurrentRequest) || len(input.Candidates) == 0 || len(input.Candidates) > 14 {
@@ -170,8 +174,14 @@ func (n *Native) SelectMemory(parent context.Context, input MemorySelectionInput
 	if err != nil {
 		return none, err
 	}
+	if (current != nil && !current()) || ctx.Err() != nil {
+		return none, context.Canceled
+	}
 	if err = n.write(map[string]any{"type": "conversation.item.create", "item": map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": string(data)}}}}); err != nil {
 		return none, err
+	}
+	if (current != nil && !current()) || ctx.Err() != nil {
+		return none, context.Canceled
 	}
 	if err = audit.update(map[string]any{"state": "submission_outcome_unknown", "request_count": 1, "submitted_at": time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 		return none, err
