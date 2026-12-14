@@ -7,6 +7,9 @@ common="$repo_root/tools/native-voice"
 src="$repo_root/tools/realtime-output-live"
 out="$repo_root/.superpowers/realtime-output-soak"
 opus_root=${NATIVE_OPUS_ROOT:-/usr/local/Cellar/opus/1.6.1}
+if [[ -z ${NATIVE_OPUS_ROOT:-} && ! -d "$opus_root" && -d /opt/homebrew/opt/opus ]]; then
+  opus_root=/opt/homebrew/opt/opus
+fi
 mkdir -p "$out/OutputLiveSoak.app/Contents/MacOS"
 chmod 700 "$out"
 rm -f "$out/OutputLiveSoak.app/Contents/MacOS/OutputLiveSoak"
@@ -41,7 +44,7 @@ xcrun swiftc -swift-version 5 -O -framework AppKit -framework AVFoundation \
   -import-objc-header "$common/OpusBridge.h" \
   "$common/Sources/AudioPipeline.swift" "$common/Sources/AudioDiagnostics.swift" "$common/Sources/AudioCorrelationProbe.swift" "$common/Sources/MicrophonePCM.swift" \
   "$common/Sources/Opus.swift" "$common/Sources/PlaybackLedger.swift" \
-  "$out/Fixture.swift" "$src/DeviceIdentity.swift" "$src/SpeakerObservation.swift" "$src/SpeakerGuide.swift" "$src/LiveClient.swift" "$src/main.swift" \
+  "$out/Fixture.swift" "$src/DeviceIdentity.swift" "$src/SpeakerObservation.swift" "$src/SpeakerGuide.swift" "$src/Homework.swift" "$src/HomeworkPanel.swift" "$src/LiveClient.swift" "$src/main.swift" \
   "$out/OpusBridge.o" "$out/EchoCorrelation.o" -L"$opus_root/lib" -lopus -Xlinker -rpath -Xlinker "$opus_root/lib" \
   -o "$out/OutputLiveSoak.app/Contents/MacOS/OutputLive"
 cp "$src/Info.plist" "$out/OutputLiveSoak.app/Contents/Info.plist"

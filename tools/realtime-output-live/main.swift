@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 
+@MainActor
 final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let url: URL
     let backend: String, remotePort: Int?
@@ -10,6 +11,8 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let button = NSButton(title: "开始对话", target: nil, action: nil)
     let label = NSTextField(wrappingLabelWithString: "点一次开始，自由聊天。播放中直接插问，听听旧尾音和新回复的间隔。")
     let speakerLabel = NSTextField(wrappingLabelWithString: "本次发言：—")
+    private var study: HomeworkPanel?
+    private let note = NSTextField(wrappingLabelWithString: "")
     var speakerGuide = SpeakerGuide()
     let guideLabel = NSTextField(wrappingLabelWithString: "")
     let prepareButton = NSButton(title: "准备本步／记录下一句", target: nil, action: nil)
@@ -40,7 +43,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         button.target = self; button.action = #selector(toggle); button.bezelStyle = .rounded
         button.font = .systemFont(ofSize: 21, weight: .medium)
         label.alignment = .center; label.font = .systemFont(ofSize: 15)
-        let note = NSTextField(wrappingLabelWithString: speakerTest ? "同一位参与者、保持同一连接、一次一句、正常语速。等回答和原因结果后再进行下一步，三步之间不要点结束。访客标签是临时候选，不保存声纹，不代表真人姓名；多人及重叠尚未验证。" : "先结束另一个窗口的对话，再开始这个窗口。关窗退出。")
+        note.stringValue = speakerTest ? "同一位参与者、保持同一连接、一次一句、正常语速。等回答和原因结果后再进行下一步，三步之间不要点结束。访客标签是临时候选，不保存声纹，不代表真人姓名；多人及重叠尚未验证。" : "先结束另一个窗口的对话，再开始这个窗口。关窗退出。"
         note.textColor = .secondaryLabelColor
         note.alignment = .center
         let content = window.contentView!
@@ -83,6 +86,29 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
+    private func showStudy(_ endpoint: HomeworkEndpoint) {
+        guard study == nil, let content = window.contentView else { return }
+        let panel = HomeworkPanel(endpoint: endpoint)
+        study = panel
+        let visible = window.screen?.visibleFrame ?? window.frame
+        var frame = window.frame
+        frame.size.height = min(650, visible.height)
+        frame.origin.y = visible.midY - frame.height / 2
+        window.setFrame(frame, display: true)
+        content.addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 15),
+            panel.bottomAnchor.constraint(equalTo: note.topAnchor, constant: -15),
+            panel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            panel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20)
+        ])
+    }
+    private func closeStudy() {
+        guard let study else { return }
+        study.disconnect()
+        self.study = nil
+        window.setContentSize(NSSize(width: window.contentView!.frame.width, height: 310))
+    }
     @objc func speakerModeChanged() { renderSpeakerGuide() }
     @objc func prepareSpeakerStep() { client?.prepareSpeakerStep() }
     func renderSpeakerGuide() {
@@ -96,7 +122,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc func toggle() {
         speakerLabel.stringValue = "本次发言：—"
-        if let client { button.isEnabled = false; prepareButton.isEnabled = false; client.stop(); return }
+        if let client { button.isEnabled = false; prepareButton.isEnabled = false; closeStudy(); client.stop(); return }
         generation += 1; let token = generation; button.isEnabled = false
         speakerSwitch.isEnabled = false
         let enabled = speakerSwitch.state == .on
@@ -118,8 +144,14 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 guard let self, eventGeneration == self.generation else { return }
                 self.speakerGuide.handle(event, generation: eventGeneration); self.renderSpeakerGuide()
             } }
+            client.homeworkReady = { [weak self, weak client] endpoint in DispatchQueue.main.async {
+                guard let self, let client, self.client === client, token == self.generation,
+                      self.button.isEnabled, self.backend == "go" else { return }
+                self.showStudy(endpoint)
+            } }
             client.ended = { [weak self] success in DispatchQueue.main.async {
                 guard let self, token == self.generation else { return }
+                self.closeStudy()
                 self.client = nil; self.button.title = "开始对话"; self.button.isEnabled = true
                 self.speakerSwitch.isEnabled = true; self.speakerLabel.stringValue = "本次发言：—"
                 if success { self.label.stringValue = "已停止收音，可以再次开始。" }
@@ -128,7 +160,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func windowWillClose(_ notification: Notification) { generation += 1; client?.stop() }
+    func windowWillClose(_ notification: Notification) { generation += 1; closeStudy(); client?.stop() }
 }
 
 var args = Array(CommandLine.arguments.dropFirst()), port = 18040
@@ -156,6 +188,12 @@ if let plan {
     let client = LiveClient(url: url, plan: plan, ownsIdentity: backend != "python", deviceProfile: deviceProfile); client.ended = { exit($0 ? 0 : 1) }
     client.start(); withExtendedLifetime(client) { dispatchMain() }
 } else {
-    let app = NSApplication.shared; app.setActivationPolicy(.regular)
-    let delegate = LiveApp(url: url, backend: backend, remotePort: remotePort, deviceProfile: deviceProfile, speakerTest: speakerTest, speakerOffURL: speakerOffURL); app.delegate = delegate; withExtendedLifetime(delegate) { app.run() }
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let delegate = LiveApp(url: url, backend: backend, remotePort: remotePort,
+                               deviceProfile: deviceProfile, speakerTest: speakerTest, speakerOffURL: speakerOffURL)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
 }

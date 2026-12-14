@@ -7,6 +7,8 @@ final class LiveClient: @unchecked Sendable {
     let ownsIdentity: Bool, deviceProfile: String
     let speakerTest: Bool, speakerEnabled: Bool
     private var sessionID: String?
+    private var device: DeviceIdentity?
+    var homeworkReady: ((HomeworkEndpoint) -> Void)?
     var status: ((String) -> Void)?, ended: ((Bool) -> Void)?
     var speakerStatus: ((String) -> Void)?
     // All guide events, including prepare, are ordered on queue. UI callbacks carry
@@ -56,12 +58,13 @@ final class LiveClient: @unchecked Sendable {
                       ticket.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else { throw ClientFailure("pair_unavailable") }
                 if let device, value["device_id"] as? String != device.deviceID { throw ClientFailure("pair_identity_mismatch") }
                 if let device { metadata("live.terminal_authenticated", ["device_id": device.deviceID, "client_type": device.clientType]) }
-                self?.queue.async { [weak self] in self?.connect(ticket) }
+                self?.queue.async { [weak self, device] in self?.connect(ticket, device: device) }
             } catch { self?.queue.async { [weak self] in self?.fail("连接未成功，请稍后重新开始。") } }
         }
     }
-    private func connect(_ ticket: String) {
+    private func connect(_ ticket: String, device: DeviceIdentity?) {
         guard !closed, let session else { return }
+        self.device = device
         var request = URLRequest(url: url); request.setValue("Bearer " + ticket, forHTTPHeaderField: "Authorization")
         let socket = session.webSocketTask(with: request); socket.maximumMessageSize = 16384
         self.socket = socket; socket.resume(); receive()
@@ -132,6 +135,12 @@ final class LiveClient: @unchecked Sendable {
                 audio.onFailure = { [weak self] _ in self?.fail("音频设备发生变化，请重新开始。") }
                 try audio.start(microphone: plan == nil)
                 ready = true; status?("对话中 · 插话后播完已收到的尾音，再接新回复")
+                if event["homework"] as? Bool == true, !speakerTest, plan == nil,
+                   let device, device.clientType == "mac_native", let sessionID,
+                   let endpoint = HomeworkEndpoint(url: url, device: device.deviceID,
+                                                   credential: device.credential, session: sessionID) {
+                    homeworkReady?(endpoint)
+                }
                 if speakerTest { speakerGuideEvent?(.ready, generation) }
                 metadata("live.client_ready", ["microphone": plan == nil, "basis": "CoreAudio_dataPlayedBack"])
                 if let plan {
@@ -226,7 +235,7 @@ final class LiveClient: @unchecked Sendable {
     }
     private func fail(_ message: String) { guard !closed else { return }; status?(message); finish(false) }
     private func finish(_ success: Bool) {
-        guard !closed else { return }; closed = true; ready = false
+        guard !closed else { return }; closed = true; ready = false; device = nil
         speakerObservation = SpeakerObservationState()
         if speakerTest { speakerStatus?(""); speakerGuideEvent?(.disconnected, generation) }
         fixture?.stop(); audio?.stop(); outgoing.removeAll(); input.removeAll()
