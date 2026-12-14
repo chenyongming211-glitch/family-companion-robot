@@ -191,6 +191,13 @@ func TestDeviceControlRecorderFailurePreventsMutation(t *testing.T) {
 	if _, err := s.controls.Call(ctx, 1, "unsafe", "device_set_volume", `{"volume":20}`); err == nil {
 		t.Fatal("disk failure ignored")
 	}
+	if s.ctx.Err() == nil || s.terminalFailure() != "record_write_failed" {
+		t.Fatal("recorder failure did not end the session")
+	}
+	s.wg.Wait()
+	if len(s.controls.pending) != 0 {
+		t.Fatal("unrecorded mutation entered the pending queue")
+	}
 	c.SetReadDeadline(time.Now().Add(time.Second))
 	if _, _, err := c.ReadMessage(); err == nil {
 		t.Fatal("mutation written after failed durable intent")

@@ -268,7 +268,11 @@ func (c *deviceControls) run() {
 			if devicetools.ValidateArguments(r.name, r.args) {
 				fields["arguments"] = json.RawMessage(r.args)
 			}
-			c.s.record("device_tool_call", fields)
+			if err := c.s.record("device_tool_call", fields); err != nil {
+				// record already canceled the session. Queuing this request
+				// would race the caller's error with a normal shutdown reply.
+				return
+			}
 			c.pending = append(c.pending, r)
 			c.apply(c.bridge.Call(r.id, r.name, r.args, r.generation, time.Now()))
 		}
