@@ -1,0 +1,225 @@
+package homework
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	Pending  = "pending"
+	Ready    = "ready"
+	Retake   = "retake"
+	Failed   = "failed"
+	Unknown  = "unknown"
+	Canceled = "canceled"
+
+	waiting = "waiting"
+	claimed = "claimed"
+	Started = "started"
+	Played  = "played"
+)
+
+var (
+	ErrInvalidTask = errors.New("invalid homework task")
+	ErrStale       = errors.New("homework task is no longer current or eligible")
+	ErrConflict    = errors.New("homework request ID already used")
+)
+
+// Scope must come from the authenticated session. Owner includes the
+// authorization domain and binding generation, never a client-supplied ID.
+type Scope struct {
+	Owner, Device string
+}
+
+// Ref is server-issued. Token distinguishes a new task after clear or expiry
+// even if every client ID and the version number happen to be reused.
+type Ref struct {
+	TaskID, RequestID string
+	Version           uint64
+	Token             string
+}
+
+type Submission struct {
+	Base                        Ref // zero only when there is no current task
+	TaskID, RequestID, Question string
+	Photo                       []byte
+}
+
+type Task struct {
+	Ref
+	Question  string
+	Status    string
+	Analysis  Analysis
+	FollowUps []string
+	Playback  string
+}
+
+func validID(id string) bool {
+	return len(id) <= 256 && utf8.ValidString(id) && strings.TrimSpace(id) != ""
+}
+
+func digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (scope Scope) key() (string, error) {
+	if !validID(scope.Owner) || !validID(scope.Device) {
+		return "", ErrInvalidTask
+	}
+	data, _ := json.Marshal(scope)
+	return digest(data), nil
+}
+
+// Accept returns a normalized JPEG to exactly one caller, after the photo
+// and snapshot are durable. Only that caller should run analysis, outside
+// the store lock. Repeating a current request returns its state and no JPEG.
+func (s *Store) Accept(scope Scope, req Submission) (Task, []byte, error) {
+	key, err := scope.key()
+	if err != nil || !validID(req.TaskID) || !validID(req.RequestID) {
+		return Task{}, nil, ErrInvalidTask
+	}
+	if !utf8.ValidString(req.Question) || utf8.RuneCountInString(req.Question) > 1024 {
+		return Task{}, nil, ErrInvalidQuestion
+	}
+	if len(req.Photo) == 0 || len(req.Photo) > maxPhotoBytes {
+		return Task{}, nil, errInvalidPhoto
+	}
+	params, _ := json.Marshal([]any{req.TaskID, req.Base, req.Question, digest(req.Photo)})
+	input := digest(params)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, err := s.load(key)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return Task{}, nil, err
+	}
+	if req.RequestID == old.RequestID {
+		if old.Input != input {
+			return Task{}, nil, ErrConflict
+		}
+		return old.Task, nil, nil
+	}
+	if req.Base != old.Ref {
+		return Task{}, nil, ErrStale
+	}
+
+	// Keep only digests of superseded IDs, for at most the retention period.
+	now := s.now()
+	seen := old.Retired
+	if seen == nil {
+		seen = make(map[string]time.Time)
+	}
+	for id, at := range seen {
+		if now.Sub(at) >= retention {
+			delete(seen, id)
+		}
+	}
+	if _, ok := seen[digest([]byte(req.RequestID))]; ok {
+		return Task{}, nil, ErrConflict
+	}
+	if old.Version > 0 {
+		if len(seen) >= 1024 {
+			return Task{}, nil, ErrInvalidTask
+		}
+		seen[digest([]byte(old.RequestID))] = old.at
+	}
+	// Decode at most one picture at a time and only after duplicate checks.
+	photo, err := NormalizePhoto(req.Photo)
+	if err != nil {
+		return Task{}, nil, err
+	}
+	var token [16]byte
+	rand.Read(token[:])
+	ref := Ref{TaskID: req.TaskID, RequestID: req.RequestID, Version: old.Version + 1, Token: hex.EncodeToString(token[:])}
+	task := Task{Ref: ref, Question: req.Question, Status: Pending}
+	next := record{Task: task, Key: key, Input: input, PhotoDigest: digest(photo), Retired: seen, at: now}
+	if err := s.install(next, photo); err != nil {
+		return Task{}, nil, err
+	}
+	return task, photo, nil
+}
+
+// Complete records one provider outcome. Never persist provider error text.
+func (s *Store) Complete(scope Scope, ref Ref, answer Analysis, failure error) error {
+	_, err := s.change(scope, ref, func(task *Task) error {
+		if task.Status != Pending {
+			return ErrStale
+		}
+		switch {
+		case errors.Is(failure, ErrVisionUnknown), errors.Is(failure, context.Canceled), errors.Is(failure, context.DeadlineExceeded):
+			task.Status = Unknown
+		case failure != nil || !answer.valid():
+			task.Status = Failed
+		default:
+			task.Status, task.Analysis, task.Playback = Ready, answer, waiting
+			if answer.Verdict == VerdictInsufficient {
+				task.Status = Retake
+			}
+		}
+		return nil
+	})
+	return err
+}
+
+func (s *Store) Cancel(scope Scope, ref Ref) error {
+	_, err := s.change(scope, ref, func(task *Task) error {
+		task.Status = Canceled
+		if task.Playback == waiting || task.Playback == claimed {
+			task.Playback = ""
+		}
+		return nil
+	})
+	return err
+}
+
+func (s *Store) FollowUp(scope Scope, ref Ref, question string) error {
+	if !utf8.ValidString(question) || strings.TrimSpace(question) == "" || utf8.RuneCountInString(question) > 1024 {
+		return ErrInvalidQuestion
+	}
+	_, err := s.change(scope, ref, func(task *Task) error {
+		if task.Status == Canceled {
+			return ErrStale
+		}
+		task.FollowUps = append(task.FollowUps, question)
+		if len(task.FollowUps) > 12 {
+			task.FollowUps = task.FollowUps[len(task.FollowUps)-12:]
+		}
+		return nil
+	})
+	return err
+}
+
+// Claim reserves a single automatic explanation when the initiating session
+// is idle. It is not evidence that audio started or was heard.
+func (s *Store) Claim(scope Scope, ref Ref) (Task, error) {
+	return s.change(scope, ref, func(task *Task) error {
+		if task.Playback != waiting {
+			return ErrStale
+		}
+		task.Playback = claimed
+		return nil
+	})
+}
+
+// RecordPlayback accepts evidence from the trusted playback path only.
+func (s *Store) RecordPlayback(scope Scope, ref Ref, state string) error {
+	_, err := s.change(scope, ref, func(task *Task) error {
+		if task.Status == Canceled || (task.Playback != claimed && task.Playback != Started) {
+			return ErrStale
+		}
+		if state != Started && state != Played && state != Unknown {
+			return ErrInvalidTask
+		}
+		task.Playback = state
+		return nil
+	})
+	return err
+}

@@ -1,0 +1,273 @@
+package homework
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"familyrobot/internal/recordstore"
+)
+
+func files(t *testing.T, dir, pattern string) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return paths
+}
+
+func TestStoreScope(t *testing.T) {
+	s := openTasks(t, t.TempDir())
+	req := submission(t)
+	a := Scope{Owner: "a:b", Device: "c"}
+	first := acceptTask(t, s, a, req)
+	for _, b := range []Scope{{Owner: "a", Device: "b:c"}, {Owner: "a:b", Device: "d"}, {Owner: "a:b@2", Device: "c"}} {
+		if _, err := s.Current(b); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("read another scope: %v", err)
+		}
+		if _, err := s.Photo(b, first.Ref); err == nil {
+			t.Fatal("cross-scope photo")
+		}
+		second := acceptTask(t, s, b, req)
+		if err := s.Complete(b, first.Ref, result("跨域"), nil); err == nil {
+			t.Fatal("cross-scope callback")
+		}
+		if err := s.Cancel(a, second.Ref); err == nil {
+			t.Fatal("cross-scope cancellation")
+		}
+		if err := s.Clear(b); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Current(a); err != nil || got.Ref != first.Ref || got.Status != Pending {
+			t.Fatal("cleared another scope")
+		}
+	}
+	for _, scope := range []Scope{{Owner: "a"}, {Device: "b"}, {Owner: "\xff", Device: "b"}} {
+		if _, job, err := s.Accept(scope, req); err == nil || job != nil {
+			t.Fatal("accepted invalid authentication scope")
+		}
+	}
+}
+
+func TestStoreClearAndReuse(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	req := submission(t)
+	old := acceptTask(t, s, family, req)
+	if err := s.Clear(family); err != nil {
+		t.Fatal(err)
+	}
+	if len(files(t, dir, "*.jpg"))+len(files(t, dir, "*.json")) != 0 {
+		t.Fatal("clear left study material")
+	}
+	if err := s.Complete(family, old.Ref, result("旧"), nil); err == nil {
+		t.Fatal("deleted task resurrected")
+	}
+	fresh := acceptTask(t, s, family, req)
+	if err := s.Complete(family, old.Ref, result("旧"), nil); err == nil {
+		t.Fatal("old callback resurrected after ID and version reuse")
+	}
+	if got, err := s.Current(family); err != nil || got.Ref != fresh.Ref || got.Status != Pending {
+		t.Fatal("reused task no longer pending")
+	}
+}
+
+func TestStoreRestore(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	req := submission(t)
+	old := acceptTask(t, s, family, req)
+	b := Scope{Owner: family.Owner, Device: "mac"}
+	ready := acceptTask(t, s, b, req)
+	if err := s.Complete(b, ready.Ref, result("6"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openTasks(t, dir)
+	for owner, want := range map[Scope]string{family: Unknown, b: Ready} {
+		got, photo, err := s.Accept(owner, req)
+		if err != nil || got.Status != want || photo != nil {
+			t.Fatalf("restarted analysis: status=%s err=%v", got.Status, err)
+		}
+		if _, err := s.Claim(owner, got.Ref); err == nil {
+			t.Fatal("automatic replay on restart")
+		}
+	}
+	if err := s.Complete(family, old.Ref, result("迟到"), nil); err == nil {
+		t.Fatal("old process completed unknown request")
+	}
+	got, err := s.Current(b)
+	if err != nil || got.Analysis.Answer != "6" {
+		t.Fatal("lost saved result")
+	}
+}
+
+func TestStorePhotoAndRetention(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	req := submission(t)
+	req.TaskID, req.RequestID = "../../题", "a/b"
+	req.Photo = append(req.Photo, []byte("private-comment")...)
+	now := time.Now().Add(-time.Hour)
+	s.now = func() time.Time { return now }
+	first := acceptTask(t, s, family, req)
+	req.Base, req.RequestID = first.Ref, "retake"
+	current := acceptTask(t, s, family, req)
+	want, err := NormalizePhoto(req.Photo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pics, snapshots := files(t, dir, "*.jpg"), files(t, dir, "*.json")
+	if len(pics) != 1 || len(snapshots) != 1 {
+		t.Fatalf("pictures=%d snapshots=%d", len(pics), len(snapshots))
+	}
+	for path, mode := range map[string]os.FileMode{dir: 0700, pics[0]: 0600, snapshots[0]: 0600} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != mode {
+			t.Fatal("non-private file")
+		}
+	}
+	if b, err := os.ReadFile(pics[0]); err != nil || !bytes.Equal(b, want) {
+		t.Fatal("did not save the normalized JPEG")
+	}
+	if b, err := os.ReadFile(snapshots[0]); err != nil || bytes.Contains(b, []byte("private-comment")) || bytes.Contains(b, []byte("/9j/")) {
+		t.Fatal("raw photo in text snapshot")
+	}
+	if _, err := s.Photo(family, first.Ref); err == nil {
+		t.Fatal("retrieved obsolete picture")
+	}
+	now = now.Add(7*24*time.Hour - time.Second)
+	if b, err := s.Photo(family, current.Ref); err != nil || !bytes.Equal(b, want) {
+		t.Fatal("lost photo too soon")
+	}
+	if err := s.Complete(family, current.Ref, result("6"), nil); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	if err := s.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	if len(files(t, dir, "*.jpg"))+len(files(t, dir, "*.json")) != 0 {
+		t.Fatal("seven day cleanup did not remove all materials")
+	}
+	if _, err := s.Current(family); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired task: %v", err)
+	}
+}
+
+func TestStoreRecoveryAndSafety(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	if other, err := Open(dir); err == nil {
+		other.Close()
+		t.Fatal("opened twice")
+	}
+	req := submission(t)
+	task := acceptTask(t, s, family, req)
+	path := files(t, dir, "*.jpg")[0]
+	orphan := strings.Replace(path, task.Token, strings.Repeat("0", len(task.Token)), 1)
+	if err := os.WriteFile(orphan, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openTasks(t, dir)
+	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("did not remove orphan during recovery")
+	}
+	if err := os.WriteFile(path, []byte("wrong image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Photo(family, task.Ref); !errors.Is(err, recordstore.ErrCorrupt) {
+		t.Fatal("returned a substituted photo")
+	}
+	if raw, err := NormalizePhoto(req.Photo); err != nil || os.WriteFile(path, raw, 0600) != nil {
+		t.Fatal("restore fixture")
+	}
+	if err := os.Rename(path, orphan); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(orphan, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Photo(family, task.Ref); err == nil {
+		t.Fatal("followed symbolic link to JPEG")
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	if other, err := Open(filepath.Join(link, "store")); err == nil {
+		other.Close()
+		t.Fatal("followed linked ancestor")
+	}
+}
+
+func TestStoreReceiptFailure(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	req := submission(t)
+	for i := range 8 {
+		acceptTask(t, s, Scope{Owner: "family", Device: fmt.Sprint(i)}, req)
+	}
+	// recordstore enqueues this write successfully; only the receipt reports
+	// that the store has no room for a ninth scope.
+	if _, job, err := s.Accept(family, req); !errors.Is(err, recordstore.ErrTooManyDevices) || job != nil {
+		t.Fatalf("failed save acknowledged: %v", err)
+	}
+	if len(files(t, dir, "*.jpg")) != 8 {
+		t.Fatal("failed write left a photo")
+	}
+	if _, err := s.Current(family); !errors.Is(err, ErrNotFound) {
+		t.Fatal("unsaved task appeared")
+	}
+}
+
+func TestStoreMisfiledSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	req := submission(t)
+	acceptTask(t, s, family, req)
+	a := files(t, dir, "*.json")[0]
+	other := Scope{Owner: "other", Device: family.Device}
+	acceptTask(t, s, other, req)
+	data, err := os.ReadFile(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range files(t, dir, "*.json") {
+		if path != a {
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got, err := s.Current(other); !errors.Is(err, recordstore.ErrCorrupt) || got.TaskID != "" {
+		t.Fatal("exposed a different scope's snapshot")
+	}
+}
+
+func TestStoreAfterSnapshotExpiry(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	acceptTask(t, s, family, submission(t))
+	key, err := family.key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate recordstore's independent retention sweep between calls.
+	if err := s.records.Clear(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Current(family); !errors.Is(err, ErrNotFound) || len(files(t, dir, "*.jpg")) != 0 {
+		t.Fatal("access after independent expiry left the photo")
+	}
+}

@@ -1,0 +1,305 @@
+package homework
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sync"
+	"syscall"
+	"time"
+
+	"familyrobot/internal/recordstore"
+)
+
+const retention = 7 * 24 * time.Hour
+
+var (
+	ErrNotFound = recordstore.ErrNotFound
+	photoName   = regexp.MustCompile(`^([a-f0-9]{64})-[a-f0-9]{32}\.jpg$`)
+)
+
+type record struct {
+	Task
+	Key, Input, PhotoDigest string
+	Retired                 map[string]time.Time
+	at                      time.Time // snapshot timestamp, fixed at admission
+}
+
+func (r record) name() string { return r.Key + "-" + r.Token + ".jpg" }
+
+// Store serializes local state changes only. recordstore owns the directory
+// lock and the bounded text snapshots; each scope has one separate JPEG.
+type Store struct {
+	mu      sync.Mutex
+	dir     string
+	records *recordstore.Store
+	now     func() time.Time
+}
+
+// Open requires a dedicated private directory.
+func Open(dir string) (*Store, error) {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
+		return nil, ErrInvalidTask
+	}
+	for p := dir; p != "/"; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, ErrInvalidTask
+		}
+	}
+	records, err := recordstore.Open(recordstore.Options{Directory: dir, Retention: retention})
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{dir: dir, records: records, now: time.Now}
+	if err := s.sweep(true); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.records.Close(context.Background())
+}
+
+func (s *Store) load(key string) (record, error) {
+	v, err := s.records.Load(context.Background(), key)
+	if errors.Is(err, ErrNotFound) {
+		// The text store's own retention sweep can run between calls.
+		if err := s.prune(key, ""); err != nil {
+			return record{}, err
+		}
+	}
+	if err != nil {
+		return record{}, err
+	}
+	if s.now().Sub(v.UpdatedAt) >= retention {
+		if err := s.clear(key); err != nil {
+			return record{}, err
+		}
+		return record{}, ErrNotFound
+	}
+	var r record
+	if json.Unmarshal(v.Data, &r) != nil || r.Key != key || !photoName.MatchString(r.name()) {
+		return record{}, recordstore.ErrCorrupt
+	}
+	r.at = v.UpdatedAt
+	info, err := os.Lstat(filepath.Join(s.dir, r.name()))
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() <= 0 || info.Size() > maxPhotoBytes {
+		return record{}, recordstore.ErrCorrupt
+	}
+	return r, nil
+}
+
+func (s *Store) save(r record) error {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	receipt, err := s.records.Save(r.Key, recordstore.Snapshot{Version: 1, UpdatedAt: r.at, Data: data})
+	if err != nil {
+		return err
+	}
+	return <-receipt
+}
+
+func (s *Store) syncDir() error {
+	dir, err := os.Open(s.dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
+// The existing JPEG remains valid until the snapshot switches to a new
+// immutable name. An interrupted write leaves only an unreferenced photo.
+func (s *Store) install(r record, photo []byte) error {
+	path := filepath.Join(s.dir, r.name())
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(photo)
+	if err = errors.Join(err, f.Sync(), f.Close(), s.syncDir()); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	if err = s.save(r); err != nil {
+		// A directory sync failure can follow a successful snapshot rename.
+		// Never delete the JPEG now referenced by that snapshot.
+		current, readErr := s.load(r.Key)
+		switch {
+		case errors.Is(readErr, ErrNotFound):
+			return err
+		case readErr != nil:
+			return errors.Join(err, readErr)
+		case current.Token != r.Token:
+			return errors.Join(err, s.prune(r.Key, current.name()))
+		}
+	} else {
+		err = s.prune(r.Key, r.name())
+	}
+	if err != nil {
+		r.Status = Unknown // no caller received permission to start analysis
+		return errors.Join(err, s.save(r))
+	}
+	return nil
+}
+
+func (s *Store) Current(scope Scope) (Task, error) {
+	key, err := scope.key()
+	if err != nil {
+		return Task{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.load(key)
+	return r.Task, err
+}
+
+func (s *Store) match(scope Scope, ref Ref) (record, error) {
+	key, err := scope.key()
+	if err != nil {
+		return record{}, err
+	}
+	r, err := s.load(key)
+	if err != nil {
+		return record{}, err
+	}
+	if r.Ref != ref {
+		return record{}, ErrStale
+	}
+	return r, nil
+}
+
+func (s *Store) Photo(scope Scope, ref Ref) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.match(scope, ref)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(s.dir, r.name()), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxPhotoBytes+1))
+	if err := errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	if len(b) > maxPhotoBytes || digest(b) != r.PhotoDigest {
+		return nil, recordstore.ErrCorrupt
+	}
+	return b, nil
+}
+
+func (s *Store) change(scope Scope, ref Ref, update func(*Task) error) (Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.match(scope, ref)
+	if err != nil {
+		return Task{}, err
+	}
+	if err := update(&r.Task); err != nil {
+		return Task{}, err
+	}
+	if err := s.save(r); err != nil {
+		return Task{}, err
+	}
+	return r.Task, nil
+}
+
+// Clear removes a scope's snapshot and all its photos, including orphans.
+func (s *Store) Clear(scope Scope) error {
+	key, err := scope.key()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clear(key)
+}
+
+func (s *Store) clear(key string) error {
+	if err := s.records.Clear(context.Background(), key); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return s.prune(key, "")
+}
+
+func (s *Store) prune(key, keep string) error {
+	files, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, f := range files {
+		m := photoName.FindStringSubmatch(f.Name())
+		if m != nil && m[1] == key && f.Name() != keep {
+			if err := os.Remove(filepath.Join(s.dir, f.Name())); err != nil {
+				return err
+			}
+			changed = true
+		}
+	}
+	if changed {
+		return s.syncDir()
+	}
+	return nil
+}
+
+// Cleanup should also be called periodically by the service during idle time.
+func (s *Store) Cleanup() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sweep(false)
+}
+
+func (s *Store) sweep(restart bool) error {
+	files, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, f := range files {
+		m := photoName.FindStringSubmatch(f.Name())
+		if m == nil || seen[m[1]] {
+			continue
+		}
+		key := m[1]
+		seen[key] = true
+		r, err := s.load(key)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if restart && (r.Status == Pending || r.Playback == waiting || r.Playback == claimed) {
+			if r.Status == Pending {
+				r.Status = Unknown
+			} else {
+				r.Playback = Unknown
+			}
+			if err := s.save(r); err != nil {
+				return err
+			}
+		}
+		if err := s.prune(key, r.name()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
