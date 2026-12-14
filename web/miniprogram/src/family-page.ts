@@ -117,6 +117,7 @@ export function familyPage(kind: Kind): any {
         this.routeError = e.message;
       }
       this.unsubscribe = this.api.onChange(() => {
+        this.bindingInFlight = false;
         this.clearPrivate();
         if (kind === "home") {
           this.allDevices = [];

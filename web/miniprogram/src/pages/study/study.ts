@@ -44,7 +44,7 @@ Page({
     const call = new VoiceCall((calling,callNote) => {
       if (this.call !== call) return;
       if (!calling) this.call = undefined;
-      this.setData({calling,callNote,bound:!!binding()});
+      this.setData({ calling, callNote, bound: calling || !!binding() });
     });
     this.call = call;
     call.start();

@@ -425,3 +425,35 @@ test("an older failed bind does not clear a new login", async () => {
   assert.equal(p.data.error, "");
   p.onUnload();
 });
+
+test("hiding during a prior bind preserves the newer parent session", async () => {
+  const p = await family();
+  const task = p.manageTablet();
+  requests.shift().success({ statusCode: 200, data: { tablets: [] } });
+  await tick();
+  modal.success({ confirm: true });
+  await tick();
+  const stale = requests.shift();
+  const fresh = p.api.login("bob", "sample");
+  requests.shift().success({ statusCode: 200, data: {}, cookies: ["management_family=y"] });
+  await fresh;
+  p.onHide();
+  stale.fail();
+  await task;
+  assert.equal(p.api.authenticated, true, "an old bind cannot sign out another parent");
+  p.onUnload();
+});
+
+test("the stop control stays available while recording even if storage disappears", () => {
+  const p = page(definition);
+  p.startCall();
+  requests.shift().success({ statusCode: 200, data: { ticket: token } });
+  ready();
+  storage = undefined;
+  auth.success();
+  listeners.Start();
+  const visible = p.data.bound && p.data.calling;
+  p.endCall();
+  listeners.Stop({});
+  assert.ok(visible, "stop button unavailable during recording");
+});
