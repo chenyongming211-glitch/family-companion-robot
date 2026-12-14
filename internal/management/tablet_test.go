@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -368,5 +369,39 @@ func TestTabletLatestConfig(t *testing.T) {
 		if w.Code != tc.want {
 			t.Fatalf("stale %s got status %d", tc.method, w.Code)
 		}
+	}
+}
+
+func TestTabletTicketRevokeDuringBody(t *testing.T) {
+	s, _ := tabletFixture(t)
+	id, credential := bindTablet(t, s, login(t, s, "family", "alice"))
+	a := login(t, s, "family", "alice")
+	body, writer := io.Pipe()
+	defer writer.Close()
+	r := httptest.NewRequest("POST", "/api/tablet/ticket", body)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Authorization", "Bearer "+credential)
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer body.Close()
+		s.ServeHTTP(w, r)
+	}()
+	// Pipe writes block until read. The initial request snapshot has now
+	// been taken, but the handler cannot finish decoding until after DELETE.
+	if _, err := io.WriteString(writer, "{"); err != nil {
+		t.Fatal(err)
+	}
+	if got := request(s, "DELETE", tabletsPath+"/"+id, "", a).Code; got != 200 {
+		t.Fatal("delete status", got)
+	}
+	if _, err := io.WriteString(writer, "}"); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	<-done
+	if w.Code != 401 || len(s.tabletTickets) != 0 || strings.Contains(w.Body.String(), "ticket") {
+		t.Fatalf("ticket after revoke: status=%d pending=%d", w.Code, len(s.tabletTickets))
 	}
 }

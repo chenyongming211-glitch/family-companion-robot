@@ -92,7 +92,12 @@ func (s *Server) tabletEndpoint(w http.ResponseWriter, r *http.Request, c Config
 		if r.ContentLength != 0 && !decode(w, r, &empty) {
 			return true
 		}
-		s.issueTabletTicket(w, c, token)
+		ticket, e := s.issueTabletTicket(r.Context(), token)
+		if e != nil {
+			onboardingError(w, e)
+			return true
+		}
+		writeJSON(w, map[string]string{"ticket": ticket})
 	case path == "/api/tablet/live" && r.Method == "GET":
 		s.tabletLive(w, r, token)
 	default:
@@ -185,16 +190,23 @@ type tabletCall struct {
 	cancel context.CancelFunc
 }
 
-func (s *Server) issueTabletTicket(w http.ResponseWriter, c Config, credential string) {
+func (s *Server) issueTabletTicket(ctx context.Context, credential string) (string, error) {
 	hash := secretDigest(credential)
-	for _, b := range c.Tablets {
-		if subtle.ConstantTimeCompare([]byte(b.CredentialDigest), []byte(hash)) == 1 && canAdd(c, b.ActorID, b.FamilyID) {
-			ticket, e := randomHex(32)
+	var ticket string
+	// Serialize authorization and registration with DELETE. Take the config
+	// lock before s.mu, and release both before writing to the client.
+	err := (ConfigStore{s.opts.ConfigPath}).WithSnapshot(ctx, func(c Config) error {
+		for _, b := range c.Tablets {
+			if subtle.ConstantTimeCompare([]byte(b.CredentialDigest), []byte(hash)) != 1 || !canAdd(c, b.ActorID, b.FamilyID) {
+				continue
+			}
+			var e error
+			ticket, e = randomHex(32)
 			if e != nil {
-				sourceError(w, e)
-				return
+				return e
 			}
 			s.mu.Lock()
+			defer s.mu.Unlock()
 			if s.tabletTickets == nil {
 				s.tabletTickets = make(map[[32]byte]tabletTicket)
 			}
@@ -206,17 +218,14 @@ func (s *Server) issueTabletTicket(w http.ResponseWriter, c Config, credential s
 				}
 			}
 			if len(s.tabletTickets) >= 1024 {
-				s.mu.Unlock()
-				sourceError(w, ErrSource)
-				return
+				return ErrSource
 			}
 			s.tabletTickets[sha256.Sum256([]byte(ticket))] = tabletTicket{b.DeviceID, now.Add(30 * time.Second)}
-			s.mu.Unlock()
-			writeJSON(w, map[string]string{"ticket": ticket})
-			return
+			return nil
 		}
-	}
-	onboardingError(w, errAuthentication)
+		return errAuthentication
+	})
+	return ticket, err
 }
 
 func (s *Server) revokeTablet(id string) {
