@@ -106,6 +106,9 @@ func TestVisionRequest(t *testing.T) {
 				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 					t.Fatal(err)
 				}
+				if req.GetBody != nil {
+					t.Fatal("transport can replay the consumed photo POST")
+				}
 				if body.Model != "qwen3-vl-plus" || body.Stream == nil || *body.Stream || body.Thinking == nil ||
 					*body.Thinking || body.Tools != nil || body.Format.Type != "json_object" {
 					t.Fatal("expected one non-streaming JSON request with no thinking or tools")
@@ -131,6 +134,42 @@ func TestVisionRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVisionResponseFields(t *testing.T) {
+	valid := visionBody(correctPaper)
+	replace := func(name, fields string) string {
+		return strings.Replace(valid, name, fields+name, 1)
+	}
+	for name, data := range map[string]string{
+		"choices":  replace(`"choices":`, `"choices":[],`),
+		"error":    replace(`"choices":`, `"error":{},"Error":null,`),
+		"finish":   replace(`"finish_reason":`, `"finish_reason":"length",`),
+		"case":     replace(`"finish_reason":`, `"FINISH_REASON":"length",`),
+		"message":  replace(`"message":`, `"Message":{"role":"user"},`),
+		"role":     replace(`"role":`, `"role":"user",`),
+		"content":  replace(`"content":`, `"content":"discarded",`),
+		"escaped":  replace(`"content":`, `"\u0043ontent":"discarded",`),
+		"refusal":  replace(`"content":`, `"refusal":"denied","refusal":"",`),
+		"tools":    replace(`"content":`, `"tool_calls":[{}],"tool_calls":[],`),
+		"function": replace(`"content":`, `"function_call":{},"function_call":null,`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := parseVisionResponse([]byte(data)); got != (Analysis{}) || err != ErrInvalidAnalysis {
+				t.Fatal("conflicting provider fields must not return a judgment")
+			}
+		})
+	}
+	t.Run("metadata", func(t *testing.T) {
+		data := replace(`"choices":`, `"usage":{"choices":[],"total_tokens":120},`)
+		data = strings.Replace(data, `"message":`, `"index":0,"message":`, 1)
+		data = strings.Replace(data, `"role":`, `"annotations":[{"content":"extra"}],"role":`, 1)
+		got, err := parseVisionResponse([]byte(data))
+		want, _ := parseAnalysis(correctPaper)
+		if err != nil || got != want {
+			t.Fatal("unexpected rejection of unrelated provider metadata")
+		}
+	})
 }
 
 func TestVisionInvalidInputNeverSent(t *testing.T) {

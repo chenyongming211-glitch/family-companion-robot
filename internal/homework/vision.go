@@ -96,6 +96,8 @@ func (v *Vision) Analyze(ctx context.Context, photo []byte, question string) (An
 	if err != nil {
 		return Analysis{}, ErrVisionConfig
 	}
+	// Do not let HTTP/2 rewind a consumed, potentially billable POST.
+	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+v.apiKey)
 	if err := ctx.Err(); err != nil {
@@ -131,25 +133,50 @@ func visionError(ctx context.Context, err error) error {
 }
 
 func parseVisionResponse(data []byte) (Analysis, error) {
-	var reply struct {
-		Error   *json.RawMessage `json:"error"`
-		Choices []struct {
-			Finish  string `json:"finish_reason"`
-			Message struct {
-				Role, Content, Refusal string
-				ToolCalls              []json.RawMessage `json:"tool_calls"`
-				FunctionCall           *json.RawMessage  `json:"function_call"`
+	var failure, function *json.RawMessage
+	var choices, tools []json.RawMessage
+	var message json.RawMessage
+	var finish, role, content, refusal string
+	if !json.Valid(data) || !visionFields(data, map[string]any{"error": &failure, "choices": &choices}) ||
+		failure != nil || len(choices) != 1 {
+		return Analysis{}, ErrInvalidAnalysis
+	}
+	if !visionFields(choices[0], map[string]any{"finish_reason": &finish, "message": &message}) || finish != "stop" {
+		return Analysis{}, ErrInvalidAnalysis
+	}
+	if !visionFields(message, map[string]any{
+		"role": &role, "content": &content, "refusal": &refusal, "tool_calls": &tools, "function_call": &function,
+	}) || role != "assistant" || refusal != "" || len(tools) != 0 || function != nil {
+		return Analysis{}, ErrInvalidAnalysis
+	}
+	return parseAnalysis(content)
+}
+
+// Read one object from the validated, size-limited envelope. Mark each known
+// field as consumed so a later key cannot overwrite it, even with changed case.
+func visionFields(data []byte, fields map[string]any) bool {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	for dec.More() {
+		token, err := dec.Token()
+		name, ok := token.(string)
+		if err != nil || !ok {
+			return false
+		}
+		var extra json.RawMessage
+		var target any = &extra
+		for key, dest := range fields {
+			if strings.EqualFold(name, key) {
+				target = dest
+				fields[key] = nil
+				break
 			}
 		}
+		if target == nil || dec.Decode(target) != nil {
+			return false
+		}
 	}
-	if json.Unmarshal(data, &reply) != nil || reply.Error != nil || len(reply.Choices) != 1 {
-		return Analysis{}, ErrInvalidAnalysis
-	}
-	choice := reply.Choices[0]
-	msg := choice.Message
-	if choice.Finish != "stop" || msg.Role != "assistant" || msg.Refusal != "" ||
-		len(msg.ToolCalls) != 0 || msg.FunctionCall != nil {
-		return Analysis{}, ErrInvalidAnalysis
-	}
-	return parseAnalysis(msg.Content)
+	return true
 }
