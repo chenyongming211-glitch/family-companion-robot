@@ -74,10 +74,10 @@ A/题1/v1 请求甲 → A/题1/v2 请求乙 → 乙完成 → 甲迟到
 
 - [x] 14 日，确认孩子能独立使用微信。提供[平板自检入口和检查步骤](../../verification/2026-12-14-xiaoman-tablet-check.md)，先用本机前台提示音与麦克风分帧验证收放音可用性，由用户判断实际音量与清晰度。自检不上传声音与题图，不自动判定人声识别或降回声效果。
 - [x] 14 日，修复首次打开提示家庭登录已过期的问题。在微信开发者工具核对未登录时进入自检并返回。
-- [ ] 14–16 日，收集这台平板的系统版本、扫码权限、麦克风、外放与相机返回结果。缺少反馈时继续共用功能和 Mac 路径。
+- [ ] 平板现场检查暂缓，待用户表示方便后再核对系统版本、扫码权限、麦克风、外放与相机返回。先推进 T5 的云端和 Mac 部分，不以现场检查为开工条件。
 - [ ] 15–17 日，家庭授权、撤销和短期一次性票据。管理侧结合 `internal/management/config.go`、`onboarding_store.go` 的配置事务，新增平板身份，使用独立终端号。验证无管理权限、未绑定、错家庭、旧绑定、票据过期、重放、撤销、重新绑定和管理退出。拒绝借用硬件类型和长期管理登录。
 - [ ] 16–19 日，接入现有 `internal/realtimelive/wire.go`、`session.go`、`internal/realtimestate/state.go` 与 `cmd/realtime-output-live/main.go`。验证只处理通过鉴权的平板流量，原 Mac 回环保留。核对 16 kHz 上行、24 kHz 下行、分包顺序、播放回调、主动停止和连接断开。音频进度不可靠时明确标记未知。隐藏、退出、拒绝授权时释放资源。
-- [ ] 17 日复核平台风险。用相同脚本在平板和 Mac 分别验证前台连续录放、本人插问、旁音、相机或文件选择返回和重连。完成日期以两端的实际测量为准。对外开放仅核实必需的 HTTPS 和 WSS 路径及微信后台配置，不直接开放内部接口。
+- [ ] 17 日按已有证据复核平台风险，先在 Mac 验证，平板恢复实测后再按同一脚本验证前台连续录放、本人插问、旁音、相机或文件选择返回和重连。完成日期以两端的实际测量为准。对外开放仅核实必需的 HTTPS 和 WSS 路径及微信后台配置，不直接开放内部接口。
 - [ ] `go test -race ./internal/management ./internal/realtimelive -run 'Tablet|Ticket|Ownership|Origin'`，仅选择微信时在云端 `cd web/miniprogram && npm ci --ignore-scripts && npm test && npm run typecheck && npm run build`。用过期票据和旧回调做变异复测。提交 `feat: connect the selected tablet client to family voice sessions`。
 
 ## Task 5 · 12 月 18–23 日，两端完成拍题、讲解与再检查
