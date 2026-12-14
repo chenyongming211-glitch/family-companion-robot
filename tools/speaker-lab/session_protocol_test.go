@@ -109,8 +109,15 @@ func TestSessionEmittedPairsMatchSharedTable(t *testing.T) {
 	}
 	speech := sessionPCM(32000)
 	silence := make([]byte, 32000*2)
-	// Quality gate: too short, then below the energy floor.
-	collect(runProtocolClips(t, [][]byte{sessionPCM(23999)}, sessionOptions{extract: constantVectors([][]float32{{1, 0}})}))
+	// Pin the realtime 800 ms boundary at 16 kHz independently of the
+	// production constant. The offline benchmark still uses 1.5 seconds.
+	boundary, err := runProtocolClips(t, [][]byte{sessionPCM(12799), sessionPCM(12800)},
+		sessionOptions{extract: constantVectors([][]float32{{1, 0}})})
+	collect(boundary, err)
+	if len(boundary) != 4 || protocolKey(boundary[1]) != "uncertain|too_short" ||
+		protocolKey(boundary[2]) != "guest_1|candidate" {
+		t.Fatalf("realtime quality gate at 12799 and 12800 samples: %+v", boundary)
+	}
 	collect(runProtocolClips(t, [][]byte{silence}, sessionOptions{extract: constantVectors([][]float32{{1, 0}})}))
 	// Tracker: a settled speaker, a gray-zone match, and eight seats plus capacity.
 	collect(runProtocolClips(t, [][]byte{speech, speech}, sessionOptions{extract: constantVectors([][]float32{{1, 0}})}))
