@@ -36,6 +36,8 @@ type Server struct {
 	now               func() time.Time
 	mu                sync.Mutex
 	sessions          map[[32]byte]session
+	tabletTickets     map[[32]byte]tabletTicket
+	tabletCalls       map[*tabletCall]struct{}
 	attempts          map[string]loginWindow
 	kdf               chan struct{}
 	dummy             PasswordHash
@@ -135,6 +137,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reader.Config = c
 	if !s.checkOrigin(r) {
 		sourceError(w, ErrForbidden)
+		return
+	}
+	if s.tabletEndpoint(w, r, c) {
 		return
 	}
 	if s.firmwareDeviceEndpoint(w, r, c) {

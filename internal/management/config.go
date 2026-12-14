@@ -29,6 +29,7 @@ type Config struct {
 	Bindings         []Binding         `json:"bindings"`
 	FactoryDevices   []FactoryDevice   `json:"factory_devices,omitempty"`
 	OnboardingClaims []OnboardingClaim `json:"onboarding_claims,omitempty"`
+	Tablets          []TabletBinding   `json:"tablets,omitempty"`
 }
 type AccountConfig struct {
 	ID            string       `json:"id"`
@@ -140,6 +141,9 @@ func ValidateConfig(c Config) error {
 				return ErrInvalid
 			}
 		}
+	}
+	if e := validateTablets(c, devices, families); e != nil {
+		return e
 	}
 	return validateOnboarding(c)
 }

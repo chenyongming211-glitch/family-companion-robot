@@ -357,6 +357,10 @@ func wechatOnboardingRequest(r *http.Request) bool {
 	if !allowed {
 		return false
 	}
+	return wechatReferer(r)
+}
+
+func wechatReferer(r *http.Request) bool {
 	u, e := url.Parse(r.Referer())
 	if e != nil || u.Scheme != "https" || u.Host != "servicewechat.com" || u.User != nil || u.Opaque != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return false
@@ -384,7 +388,17 @@ func (s *Server) checkOrigin(r *http.Request) bool {
 	if r.Header.Get("X-Forwarded-Proto") != "" && !public {
 		return false
 	}
-	if r.Method == "GET" || r.Method == "HEAD" || r.Method == "OPTIONS" {
+	if tabletPath(r.URL.Path) {
+		if len(r.Header.Values("Origin")) > 1 || len(r.Header.Values("Referer")) > 1 || len(r.Header.Values("X-Forwarded-Proto")) > 1 {
+			return false
+		}
+		if public {
+			return r.Header.Get("Origin") == "" && wechatReferer(r)
+		}
+		if r.Referer() != "" && !wechatReferer(r) {
+			return false
+		}
+	} else if r.Method == "GET" || r.Method == "HEAD" || r.Method == "OPTIONS" {
 		return true
 	}
 	raw := r.Header.Get("Origin")

@@ -160,12 +160,15 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, scope string) {
 	if !decode(w, r, &in) {
 		return
 	}
+	s.expireSession(w, r, scope)
+	writeJSON(w, struct{}{})
+}
+func (s *Server) expireSession(w http.ResponseWriter, r *http.Request, scope string) {
 	c, _ := r.Cookie(cookieName(scope))
 	s.mu.Lock()
 	delete(s.sessions, sha256.Sum256([]byte(c.Value)))
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: cookieName(scope), Path: "/api/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.publicRequest(r), MaxAge: -1})
-	writeJSON(w, struct{}{})
 }
 func frontendAccount(a AccountConfig, scope string) any {
 	role := "家庭成员"
