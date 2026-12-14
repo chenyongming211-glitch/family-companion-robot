@@ -84,7 +84,10 @@ A/题1/v1 请求甲 → A/题1/v2 请求乙 → 乙完成 → 甲迟到
 
 **文件** `internal/realtimelive/homework.go`、`session.go`、`internal/realtimestate/identity.go` 及测试，`tools/realtime-output-live/{LiveClient.swift,main.swift}`，T4 所选平板入口。配置关闭或没有授权时维持当前能力说明。
 
-- [ ] 设计独立受限图片请求，绑定认证会话、单题、版本、请求号。云端边界样本单张解码进程峰值约 191 MiB。首版先验权，在读取大请求体之前只允许一张图进入解码，繁忙时立即提示稍后再试。图像处理不得占用语音会话的锁。测试无图、过大、请求重复、并发、换题和断网。Mac 用文件选择器，平板拍照后先预览，用户可重拍和取消。
+- [x] T5a 在云端开放受限的单题接口，默认关闭。仅限已授权且有有效会话的原生 Mac，校验任务、请求和版本。云端边界样本单张解码进程峰值约 191 MiB。读取大请求体前先验权，只允许一张图进入解码。已测无图、过大、重复、并发、取消、换题、断网、回收、写入失败和迟到上传。
+- [x] T5b Mac 客户端完成选图、预览、确认、改后再查、换题、取消检查、清除与重连查询。Swift 请求与 Go 接口在云端隔离测试通过。见[操作说明](../../../tools/realtime-output-live/README.md)。
+- [x] T5c 首步让语音模型依据当前授权和面板实际查询状态介绍选图入口。非目标端、没有面板的旧客户端和失效会话保持原有能力说明。
+- [ ] Mac 实测原生选择器、方向与预览、文字显示、退出和重新进入。平板端待接入认证后开发拍照、重拍、预览与取消，真机测试遵循 T4 暂缓安排。
 - [ ] 把已核实结果作为资料交给当前语音模型。模型决定澄清、复述、再分析或换题。保留被插问的检查，结果等到空闲再说，不向另一设备抢播。保存依据、讲解状态和播放证据。
 - [ ] `go test -race -count=1 ./internal/homework ./internal/realtimelive ./internal/realtimestate`。对照真实原题和最终听到的数值。缺图、模糊、正确、错误、改后、等待插话、取消、重连各一轮，两端分记。提交 `feat: teach and recheck the selected question in the active conversation`。
 
