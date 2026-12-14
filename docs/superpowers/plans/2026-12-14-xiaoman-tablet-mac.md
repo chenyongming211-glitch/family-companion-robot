@@ -29,9 +29,9 @@ go test -count=1 ./internal/realtimelive -run 'TestSpeaker(VerdictGateOnFinalTra
 
 **文件** 新增 `internal/homework/photo.go`、`internal/homework/photo_test.go`。单图只允许 JPEG 和 PNG，限制为本次试用版工程默认值。照片由用户明确选择后交给这一步，HTTP 请求体另有限制。无网络调用、无文件写入。
 
-- [ ] 先测 `TestNormalizePhoto`。生成带注释的 JPEG、透明 PNG、伪装与截断输入、空输入、过大文件及像素超限图。预期合法图完整解码，去除附加元数据，透明区域合成白色；非法入参给固定错误且不带原始内容。
-- [ ] 云端运行 `go test -count=1 ./internal/homework -run TestNormalizePhoto`，确认失败后实现以下唯一入口。约束输入和输出各不超过 8 MiB，像素不超过 1600 万，单边不超过 8192。先 DecodeConfig 防止超大分配。两端需按相机方向转正后上传，返回标准 JPEG 供后续直接消费。不通过文件名判断类型。
-- [ ] 再跑 `go test -race -count=1 ./internal/homework && go vet ./internal/homework`。在隔离副本取消像素、体积限制和透明底处理分别验证红灯，恢复后全部通过。提交 `feat: normalize bounded single-question photos`。
+- [x] 先测 `TestNormalizePhoto`。生成带注释的 JPEG、透明 PNG、伪装与截断输入、空输入、过大文件及像素超限图。预期合法图完整解码，去除附加元数据，透明区域合成白色；非法入参给固定错误且不带原始内容。
+- [x] 云端运行 `go test -count=1 ./internal/homework -run TestNormalizePhoto`，确认失败后实现以下唯一入口。约束输入和输出各不超过 8 MiB，像素不超过 1600 万，单边不超过 8192。先 DecodeConfig 防止超大分配。两端需按相机方向转正后上传，返回标准 JPEG 供后续直接消费。不通过文件名判断类型。
+- [x] 再跑 `go test -race -count=1 ./internal/homework && go vet ./internal/homework`。在隔离副本取消像素、体积限制和透明底处理分别验证红灯，恢复后全部通过。提交 `feat: normalize bounded single-question photos`。
 
 ```go
 func NormalizePhoto(raw []byte) ([]byte, error)
@@ -45,9 +45,9 @@ if b, err := NormalizePhoto([]byte("not an image")); err == nil || len(b) != 0 {
 
 **文件** `internal/homework/analysis.go`、`analysis_test.go`、`vision.go`、`vision_test.go`。复用云端现有视觉接口权限，不引入 SDK。只读受保护的服务端设置。测试中使用本地隔离 HTTP 服务模拟接口错误，真实试验用自制、无个人信息的算术纸。
 
-- [ ] 测清晰正确、计算错误、条件不足和无作答。要求关键数值和依据非空，信息不足给出具体补拍问题。拒绝空响应、未知判定、无法解析的内容、超长回复、截断、错误状态、重定向和超时；不盲重试。图片字句没有工具执行权。
-- [ ] 实现 `Analyze(ctx context.Context, photo []byte, question string) (Analysis, error)`，固定可信服务地址，发送转正后的 JPEG 和学习请求，按上下文取消。结果字段覆盖题干、学生作答、判定、依据、提示和澄清问题，禁止向普通日志回显正文、图片、密钥或供应商原始错误。
-- [ ] `go test -race ./internal/homework -run 'Analysis|Vision'`。反转“资料不全不强判”和“超时不重试”验证失败。云端分别检查识字、作答、对错、解释和调用次数。保存汇总。提交 `feat: analyze a single question with guarded vision results`。
+- [x] 测清晰正确、计算错误、条件不足和无作答。要求关键数值和依据非空，信息不足给出具体补拍问题。拒绝空响应、未知判定、无法解析的内容、超长回复、截断、错误状态、重定向和超时；不盲重试。图片字句没有工具执行权。
+- [x] 实现 `Analyze(ctx context.Context, photo []byte, question string) (Analysis, error)`，固定可信服务地址，发送转正后的 JPEG 和学习请求，按上下文取消。结果字段覆盖题干、学生作答、判定、依据、提示和澄清问题，禁止向普通日志回显正文、图片、密钥或供应商原始错误。
+- [x] `go test -race ./internal/homework -run 'Analysis|Vision'`。反转“资料不全不强判”和“超时不重试”验证失败。云端分别检查识字、作答、对错、解释和调用次数。保存汇总。提交 `feat: analyze a single question with guarded vision results`。
 
 ```text
 24 支铅笔平均分给 4 组，写 24 ÷ 4 = 6   → 正确，不能捏造错误
@@ -72,7 +72,7 @@ A/题1/v1 请求甲 → A/题1/v2 请求乙 → 乙完成 → 甲迟到
 
 **文件** `internal/management/server.go`、`internal/management/tablet.go`、`internal/realtimelive/server.go`、`tablet_wire.go` 及对应测试。小程序路径用 `web/miniprogram/src/pages/study/`、`src/app.json`、`tests/study.test.ts`；若微信不适用，按实机系统确定独立工程，记录路径和签名方式后只开发该端。
 
-- [ ] 孩子能独立使用微信已确认，接着核对系统版本、相机和麦克风。验证前台连续录放、本人插问、旁音、相机返回和重连。先测现有 Mac 相同脚本作对照。17 日复核选择与风险。
+- [ ] 孩子能独立使用微信已确认，接着核对系统版本、相机和麦克风。验证前台连续录放、本人插问、旁音、相机返回和重连。先用本机前台提示音与麦克风分帧验证收放音可用性，用户判断音量与清晰度；这项检查不上传、不自动判定人声识别或降回声效果。再用现有 Mac 相同语音脚本作对照。17 日复核选择与风险。
 - [ ] 新增家庭会话授权的短期一次性票据及终端通道。锁定最小范围，过期、重放、越权、未绑定或撤权均拒绝。复用已部署 Go 会话，不让平板冒充 Mac，也不放开已有回环入口。音频进度不可靠时明确标记未知。隐藏、退出、拒绝授权时释放资源。
 - [ ] `go test -race ./internal/management ./internal/realtimelive -run 'Tablet|Ticket|Ownership|Origin'`，仅选择微信时在云端 `cd web/miniprogram && npm ci --ignore-scripts && npm test && npm run typecheck && npm run build`。用过期票据和旧回调做变异复测。提交 `feat: connect the selected tablet client to family voice sessions`。
 
@@ -88,7 +88,7 @@ A/题1/v1 请求甲 → A/题1/v2 请求乙 → 乙完成 → 甲迟到
 
 **文件** `internal/realtimelive/{session_input.go,speaker_observation.go,memory_selection.go}` 及测试，`tools/speaker-lab/session_protocol_test.go`，两端交互状态。只对能复现的问题修改实现。
 
-- [ ] 修正已记录的实时短音频边界旧用例，验证 0.8 秒上下两个样本。运行 `(cd tools/speaker-lab && go test -count=1 ./...)`，缺真实模型的项目单列。不得靠放宽产品门限通过。
+- [x] 修正已记录的实时短音频边界旧用例，验证 0.8 秒上下两个样本。运行 `(cd tools/speaker-lab && go test -count=1 ./...)`，缺真实模型的项目单列。不得靠放宽产品门限通过。
 - [ ] 复核本人、旁人、电视声、回声、重说、长回复、撤销、记忆清除与迟到选择。检查未播内容、私人作业和旧故事不污染普通新问答。保留工作中的音乐、时钟、表情和控制路径，未支持的端不显示虚假开关。
 - [ ] `go test -race -count=1 ./internal/realtimelive ./internal/speakerlive ./internal/realtimestate`。至少三组“故事 → 插问 → 继续”，其中一组带背景声；分别记录原话被误切、本人未成功打断、内容未交付和话尾到可闻首音。提交具体现象及证据。
 
