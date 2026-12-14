@@ -1,6 +1,7 @@
 package realtimelive
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -283,4 +284,56 @@ func TestTabletHomeworkSpeech(t *testing.T) {
 	c.do(c.request("GET", "/homework", ""), 403)
 	c.disconnect()
 	h.noPrivateRecords()
+}
+
+// A failed authorization read can recover before the caller checks again.
+// The stream itself must retire a begun reply on the first loss of access.
+func TestTabletHomeworkTransientLoss(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		packets, denyCheck int
+	}{
+		{"before next packet", 2, 1}, {"at release", 2, 2}, {"before end", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c, _ := tabletClients(t)
+			h := setupHomeworkSpeech(t, c, "C")
+			c.connectTablet(true)
+			s := c.app.activeHomeworkSession(c.id, c.sessionID)
+			h.session = s
+			rt := s.addTurn()
+			checks := 0
+			s.mu.Lock()
+			rt.homeworkAllowed = func() bool {
+				if rt.turn.Sent == 1440 {
+					checks++
+					return checks != tc.denyCheck
+				}
+				return true
+			}
+			s.mu.Unlock()
+			s.streamReply(rt, musicRoute{}, nil, func(_ context.Context, emit func(string, []byte) error) error {
+				return emit("audio", make([]byte, tc.packets*2880))
+			})
+			close(rt.done)
+			s.mu.Lock()
+			drained := rt.turn.Cut && rt.turn.DrainTarget != nil && *rt.turn.DrainTarget == 1440 && s.output == nil && !rt.turn.Ended
+			s.mu.Unlock()
+			if !drained {
+				t.Fatal("one failed check left playback without a drain")
+			}
+			id, n := h.readAudio("drain")
+			if n != 1440 {
+				t.Fatal("sent audio after access loss")
+			}
+			if err := s.receiveReceipt(map[string]any{"id": id, "accepted": n, "completed": n, "terminal": "drained", "basis": "wechat_audio_ended"}); err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if rt.homeworkPlayed || !s.homeworkIdleLocked() {
+				t.Fatal("drained reply counted as played or blocked next turn")
+			}
+		})
+	}
 }

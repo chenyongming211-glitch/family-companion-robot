@@ -1012,6 +1012,18 @@ func (s *Session) reply(rt *liveTurn, pcm []byte) {
 }
 
 func (s *Session) streamReply(rt *liveTurn, route musicRoute, musicAllowed func() bool, generate func(context.Context, func(string, []byte) error) error) {
+	// A single failed permission read can end generation. Do not rely on
+	// another check seeing the same failure to release the player's turn.
+	if rt.homeworkAllowed != nil {
+		defer func() {
+			s.mu.Lock()
+			withdraw := s.output == rt && !rt.turn.Ended && !rt.turn.Cut && s.ctx.Err() == nil
+			s.mu.Unlock()
+			if withdraw {
+				_ = s.interruptFrom(rt, "homework_withdrawn")
+			}
+		}()
+	}
 	ctx := rt.ctx
 	media := route.Stream != nil
 	var asr *OutputASR
