@@ -13,12 +13,13 @@ import (
 )
 
 const (
-	Pending  = "pending"
-	Ready    = "ready"
-	Retake   = "retake"
-	Failed   = "failed"
-	Unknown  = "unknown"
-	Canceled = "canceled"
+	MaxPhotoBytes = maxPhotoBytes
+	Pending       = "pending"
+	Ready         = "ready"
+	Retake        = "retake"
+	Failed        = "failed"
+	Unknown       = "unknown"
+	Canceled      = "canceled"
 
 	waiting = "waiting"
 	claimed = "claimed"
@@ -27,9 +28,10 @@ const (
 )
 
 var (
-	ErrInvalidTask = errors.New("invalid homework task")
-	ErrStale       = errors.New("homework task is no longer current or eligible")
-	ErrConflict    = errors.New("homework request ID already used")
+	ErrInvalidPhoto = errInvalidPhoto
+	ErrInvalidTask  = errors.New("invalid homework task")
+	ErrStale        = errors.New("homework task is no longer current or eligible")
+	ErrConflict     = errors.New("homework request ID already used")
 )
 
 // Scope must come from the authenticated session. Owner includes the
@@ -82,6 +84,11 @@ func (scope Scope) key() (string, error) {
 // and snapshot are durable. Only that caller should run analysis, outside
 // the store lock. Repeating a current request returns its state and no JPEG.
 func (s *Store) Accept(scope Scope, req Submission) (Task, []byte, error) {
+	return s.AcceptContext(context.Background(), scope, req)
+}
+
+// AcceptContext ties admission, but not subsequent analysis, to a live session.
+func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) (Task, []byte, error) {
 	key, err := scope.key()
 	if err != nil || !validID(req.TaskID) || !validID(req.RequestID) {
 		return Task{}, nil, ErrInvalidTask
@@ -134,6 +141,9 @@ func (s *Store) Accept(scope Scope, req Submission) (Task, []byte, error) {
 	// Decode at most one picture at a time and only after duplicate checks.
 	photo, err := NormalizePhoto(req.Photo)
 	if err != nil {
+		return Task{}, nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return Task{}, nil, err
 	}
 	var token [16]byte

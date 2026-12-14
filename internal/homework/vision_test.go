@@ -263,3 +263,41 @@ func TestVisionFailureNoRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestVisionUsesStoredJPEGOnce(t *testing.T) {
+	s := openTasks(t, t.TempDir())
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 70, 47))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * 11)
+	}
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	task, jpg, err := s.Accept(family, Submission{TaskID: "task", RequestID: "request", Photo: buf.Bytes()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := NewVision("wss://"+testWorkspace, testVisionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	v.client.Transport = visionTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Contains(raw, []byte(base64.StdEncoding.EncodeToString(jpg))) || !bytes.Contains(raw, []byte("请检查这道题。")) {
+			t.Error("expected byte-identical JPEG and default question")
+		}
+		return visionResponse(200, visionBody(correctPaper)), nil
+	})
+	if _, err := v.AnalyzeStored(t.Context(), s, family, task.Ref); err != nil || calls != 1 {
+		t.Fatal("missing analysis", err)
+	}
+	if err := s.Cancel(family, task.Ref); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.AnalyzeStored(t.Context(), s, family, task.Ref); !errors.Is(err, ErrStale) || calls != 1 {
+		t.Fatal("analyzed canceled photo", err)
+	}
+}

@@ -309,3 +309,15 @@ func TestTaskFollowUpAndPlayback(t *testing.T) {
 		t.Fatal("cancellation erased playback evidence")
 	}
 }
+
+func TestTaskCanceledSessionCannotAdmit(t *testing.T) {
+	s := openTasks(t, t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, photo, err := s.AcceptContext(ctx, family, submission(t)); !errors.Is(err, context.Canceled) || photo != nil {
+		t.Fatal("expired session was admitted")
+	}
+	if _, err := s.Current(family); !errors.Is(err, ErrNotFound) {
+		t.Fatal("stale photo persisted")
+	}
+}

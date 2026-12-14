@@ -77,6 +77,7 @@ type Session struct {
 	manifest         SessionInfo
 	ownerErr         error
 	serverStopping   func() bool
+	enableHomework   func(*Session) bool
 	failureMu        sync.Mutex
 	failureReason    string
 	transportClosed  bool
@@ -462,6 +463,9 @@ func (s *Session) Run() (err error) {
 	// provider setup must not consume the Bridge's discovery timeout.
 	s.startDeviceControls()
 	if !device {
+		if s.enableHomework != nil && s.enableHomework(s) {
+			ready["homework"] = true
+		}
 		if e = s.send(ready); e != nil {
 			return e
 		}

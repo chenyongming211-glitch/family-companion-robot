@@ -155,6 +155,15 @@ func (s *Store) saveDevice(d Device) error {
 	s.devices[d.ID] = d
 	return nil
 }
+
+// RegisteredNativeMac checks startup configuration only. Requests still need
+// Authenticate, including after a WebSocket has already been paired.
+func (s *Store) RegisteredNativeMac(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.devices[id].ClientType == "mac_native"
+}
+
 func (s *Store) Authenticate(id, secret string) (Device, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

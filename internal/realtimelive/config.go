@@ -23,6 +23,7 @@ type Config struct {
 	DeviceProfilesPath             string
 	MaxSessions                    int
 	MemoryEnabled                  bool
+	HomeworkDevice                 string
 	ParallelPlanning               bool
 	ExpressionsEnabled             bool
 	MemoryOnly                     bool

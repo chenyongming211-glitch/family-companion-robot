@@ -68,13 +68,37 @@ func (v *Vision) Analyze(ctx context.Context, photo []byte, question string) (An
 	if !utf8.ValidString(question) || utf8.RuneCountInString(question) > 1024 {
 		return Analysis{}, ErrInvalidQuestion
 	}
-	question = strings.TrimSpace(question)
-	if question == "" {
-		question = "请检查这道题。"
-	}
 	jpeg, err := NormalizePhoto(photo)
 	if err != nil {
 		return Analysis{}, err
+	}
+	return v.analyzeJPEG(ctx, jpeg, question)
+}
+
+// AnalyzeStored uses only the digest-checked JPEG written by Accept, avoiding
+// a second lossy transcode. Raw client input must still go through Analyze.
+func (v *Vision) AnalyzeStored(ctx context.Context, s *Store, scope Scope, ref Ref) (Analysis, error) {
+	task, err := s.Current(scope)
+	if err != nil {
+		return Analysis{}, err
+	}
+	if task.Ref != ref || task.Status != Pending {
+		return Analysis{}, ErrStale
+	}
+	jpeg, err := s.Photo(scope, ref)
+	if err != nil {
+		return Analysis{}, err
+	}
+	return v.analyzeJPEG(ctx, jpeg, task.Question)
+}
+
+func (v *Vision) analyzeJPEG(ctx context.Context, jpeg []byte, question string) (Analysis, error) {
+	if err := ctx.Err(); err != nil {
+		return Analysis{}, err
+	}
+	question = strings.TrimSpace(question)
+	if question == "" {
+		question = "请检查这道题。"
 	}
 	dataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)
 	body, err := json.Marshal(map[string]any{

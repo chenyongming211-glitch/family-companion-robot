@@ -29,6 +29,7 @@ type Server struct {
 	mu                 sync.Mutex
 	tickets            map[string]ticketBinding
 	devices            *voiceidentity.Store
+	homework           *homeworkService
 	memory             *recordstore.Store
 	memoryErr          error
 	initErr            error
@@ -64,6 +65,13 @@ func NewServer(cfg Config, product *realtimestate.Product, root, build string) *
 		}
 	}
 	s := &Server{leases: map[string]*sessionLease{}, tickets: map[string]ticketBinding{}, devices: devices, initErr: initErr, cfg: cfg, product: product, root: root, build: build}
+	if s.initErr == nil && cfg.HomeworkDevice != "" {
+		if cfg.MemoryOnly || !devices.RegisteredNativeMac(cfg.HomeworkDevice) {
+			s.initErr = errors.New("invalid_homework_device")
+		} else {
+			s.homework, s.initErr = openHomework(cfg, filepath.Join(root, ".homework"))
+		}
+	}
 	if cfg.DeviceProfilesPath != "" {
 		var err error
 		s.profiles, err = deviceprofile.Open(cfg.DeviceProfilesPath)
@@ -108,6 +116,9 @@ func (s *Server) newSession(ws *websocket.Conn, dir string) *Session {
 	}
 	s.configureVoiceRoute(session)
 	s.attachMemory(session)
+	if s.homework != nil && session.rec.owner.ClientType == "mac_native" && session.rec.owner.DeviceID == s.cfg.HomeworkDevice {
+		session.enableHomework = s.enableHomework
+	}
 	return session
 }
 
@@ -134,6 +145,7 @@ type sessionLease struct {
 	route    string
 	revoked  bool
 	cancel   context.CancelFunc
+	homework *Session // Set only when the authenticated native Mac reaches ready.
 }
 
 func ownerKey(owner Ownership) string {
@@ -185,6 +197,10 @@ func (s *Server) CloseActive(ctx context.Context) error {
 	for _, conn := range conns {
 		conn.Close()
 	}
+	var homeworkErr error
+	if s.homework != nil {
+		homeworkErr = s.homework.close()
+	}
 	// Wait for destructive writes even if the shutdown deadline expires.
 	s.clearWG.Wait()
 	for _, lease := range leases {
@@ -195,9 +211,9 @@ func (s *Server) CloseActive(ctx context.Context) error {
 		}
 	}
 	if s.memory != nil {
-		return s.memory.Close(ctx)
+		return errors.Join(homeworkErr, s.memory.Close(ctx))
 	}
-	return nil
+	return homeworkErr
 }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -284,7 +300,17 @@ func (s *Server) Handler() http.Handler {
 		}
 		s.run(ws, dir)
 	})
-	return http.MaxBytesHandler(mux, 8192)
+	standard := http.MaxBytesHandler(mux, 8192)
+	if s.homework == nil {
+		return standard
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/homework" || r.URL.Path == "/homework/cancel" {
+			s.serveHomework(w, r)
+			return
+		}
+		standard.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) sessionDirectory(owner Ownership) (string, error) {

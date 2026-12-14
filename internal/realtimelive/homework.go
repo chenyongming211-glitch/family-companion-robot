@@ -1,0 +1,303 @@
+package realtimelive
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"familyrobot/internal/homework"
+)
+
+var homeworkID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+
+type homeworkJob struct {
+	ctx   context.Context
+	scope homework.Scope
+	ref   homework.Ref
+}
+
+// Only one device can be authorized. One worker runs at most one provider
+// call, retaining only the newest replacement while a canceled call unwinds.
+type homeworkService struct {
+	store   *homework.Store
+	analyze func(context.Context, *homework.Store, homework.Scope, homework.Ref) (homework.Analysis, error)
+	ctx     context.Context
+	stop    context.CancelFunc
+	done    chan struct{}
+	jobs    chan homeworkJob
+	upload  sync.Mutex // TryLock before reading, held through decoding.
+	mu      sync.Mutex // Order admission, cancel, delete and job replacement.
+	cancel  context.CancelFunc
+}
+
+func openHomework(cfg Config, dir string) (*homeworkService, error) {
+	v, err := homework.NewVision(cfg.URL, cfg.Key)
+	if err != nil {
+		return nil, err
+	}
+	store, err := homework.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	h := &homeworkService{store: store, analyze: v.AnalyzeStored, ctx: ctx, stop: stop, done: make(chan struct{}), jobs: make(chan homeworkJob, 1)}
+	go h.run()
+	return h, nil
+}
+
+func (h *homeworkService) run() {
+	defer close(h.done)
+	tick := time.NewTicker(time.Hour)
+	defer tick.Stop()
+	for {
+		select {
+		case <-h.ctx.Done():
+			return
+		case <-tick.C:
+			if err := h.store.Cleanup(); err != nil {
+				log.Print("homework_cleanup_failed")
+			}
+		case job := <-h.jobs:
+			if job.ctx.Err() != nil {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(job.ctx, 45*time.Second)
+			answer, err := h.analyze(ctx, h.store, job.scope, job.ref)
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			cancel()
+			if err := h.store.Complete(job.scope, job.ref, answer, err); err != nil && !errors.Is(err, homework.ErrStale) && !errors.Is(err, homework.ErrNotFound) {
+				log.Print("homework_result_save_failed")
+			}
+		}
+	}
+}
+
+func (h *homeworkService) close() error {
+	h.stop()
+	<-h.done
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.store.Close()
+}
+
+// Caller holds h.mu. Superseded work is canceled only after durable admission.
+func (h *homeworkService) replace(scope homework.Scope, ref homework.Ref) {
+	if h.cancel != nil {
+		h.cancel()
+	}
+	select {
+	case <-h.jobs:
+	default:
+	}
+	ctx, cancel := context.WithCancel(h.ctx)
+	h.cancel = cancel
+	h.jobs <- homeworkJob{ctx, scope, ref}
+}
+
+func (s *Server) enableHomework(session *Session) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lease := s.leases[session.rec.owner.DeviceID]
+	if s.stopping || lease == nil || lease.revoked || lease.conn != session.ws || session.ctx.Err() != nil {
+		return false
+	}
+	lease.homework = session
+	return true
+}
+
+func (s *Server) homeworkSession(r *http.Request) (*Session, homework.Scope) {
+	id := r.Header.Get("X-Device-ID")
+	auth := r.Header.Get("Authorization")
+	if id != s.cfg.HomeworkDevice || !strings.HasPrefix(auth, "Bearer ") || len(r.Header.Values("Origin")) != 0 ||
+		len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("X-Device-ID")) != 1 || len(r.Header.Values("X-Session-ID")) != 1 {
+		return nil, homework.Scope{}
+	}
+	device, err := s.devices.Authenticate(id, strings.TrimPrefix(auth, "Bearer "))
+	if err != nil || device.ClientType != "mac_native" {
+		return nil, homework.Scope{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lease := s.leases[id]
+	if s.stopping || s.clearing[id] || s.routeDisconnecting[id] || lease == nil || lease.revoked || lease.homework == nil ||
+		lease.conn != lease.homework.ws || lease.homework.ctx.Err() != nil || lease.homework.rec.owner.SessionID != r.Header.Get("X-Session-ID") {
+		return nil, homework.Scope{}
+	}
+	return lease.homework, homework.Scope{Owner: "mac_native:" + device.Digest, Device: device.ID}
+}
+
+// Round-trip the complete server reference so a retry can still name the
+// previous base after a successful replacement (including lost responses).
+func homeworkRef(ref homework.Ref) string {
+	data, _ := json.Marshal(ref)
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+func (s *Server) serveHomework(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	task, status := s.homeworkRequest(w, r)
+	if status != http.StatusOK {
+		if r.ContentLength != 0 {
+			// Do not drain an unauthorized or busy upload for connection reuse.
+			w.Header().Set("Connection", "close")
+			http.NewResponseController(w).SetReadDeadline(time.Now())
+		}
+		w.WriteHeader(status)
+		return
+	}
+	if task.Status == "" {
+		respond(w, 200, map[string]string{"status": "empty"})
+		return
+	}
+	out := map[string]any{"status": task.Status, "task_id": task.TaskID, "request_id": task.RequestID, "version": task.Version, "ref": homeworkRef(task.Ref)}
+	if task.Status == homework.Ready || task.Status == homework.Retake {
+		out["verdict"] = task.Analysis.Verdict
+		if task.Analysis.Hint != "" {
+			out["hint"] = task.Analysis.Hint
+		}
+		if task.Analysis.Clarification != "" {
+			out["clarification"] = task.Analysis.Clarification
+		}
+	}
+	respond(w, 200, out)
+}
+
+func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homework.Task, int) {
+	var empty homework.Task
+	session, scope := s.homeworkSession(r)
+	if session == nil {
+		return empty, 403
+	}
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
+		return empty, 400
+	}
+	upload := r.Method == "POST" && r.URL.Path == "/homework"
+	if r.Method != "POST" && (r.URL.Path != "/homework" || (r.Method != "GET" && r.Method != "DELETE")) {
+		return empty, 405
+	}
+	if !upload && r.ContentLength != 0 {
+		return empty, 400
+	}
+
+	var req homework.Submission
+	if bases := r.Header.Values("X-Homework-Base"); len(bases) > 0 {
+		if len(bases) != 1 || len(bases[0]) > 2048 {
+			return empty, 409
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(bases[0])
+		if err != nil || json.Unmarshal(raw, &req.Base) != nil || req.Base.Token == "" || homeworkRef(req.Base) != bases[0] {
+			return empty, 409
+		}
+	}
+	h := s.homework
+	if upload {
+		req.TaskID = r.Header.Get("X-Homework-Task")
+		req.RequestID = r.Header.Get("X-Homework-Request")
+		if len(r.Header.Values("X-Homework-Task")) != 1 || len(r.Header.Values("X-Homework-Request")) != 1 ||
+			!homeworkID.MatchString(req.TaskID) || !homeworkID.MatchString(req.RequestID) {
+			return empty, 400
+		}
+		if !h.upload.TryLock() {
+			return empty, 429
+		}
+		defer h.upload.Unlock()
+		var status int
+		req.Photo, status = readHomeworkPhoto(w, r)
+		if status != 200 {
+			return empty, status
+		}
+	}
+	// Re-check the original lease after slow input and any wait for another
+	// mutation. Neither the voice session nor the server lock covers disk I/O.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if current, _ := s.homeworkSession(r); current != session {
+		return empty, 403
+	}
+	if upload {
+		task, jpeg, err := h.store.AcceptContext(session.ctx, scope, req)
+		switch {
+		case errors.Is(err, homework.ErrStale), errors.Is(err, homework.ErrConflict):
+			return empty, 409
+		case errors.Is(err, homework.ErrInvalidPhoto), errors.Is(err, homework.ErrInvalidTask):
+			return empty, 400
+		case errors.Is(err, context.Canceled):
+			return empty, 403
+		case err != nil:
+			return empty, 503
+		}
+		if jpeg != nil {
+			h.replace(scope, task.Ref)
+		}
+		return task, 200
+	}
+	task, err := h.store.Current(scope)
+	if errors.Is(err, homework.ErrNotFound) {
+		if r.Method == "GET" {
+			return empty, 200
+		}
+		return empty, 409
+	}
+	if err != nil {
+		return empty, 503
+	}
+	if r.Method == "GET" {
+		return task, 200
+	}
+	if req.Base != task.Ref {
+		return empty, 409
+	}
+	if r.Method == "DELETE" {
+		err = h.store.Clear(scope)
+		task = empty
+	} else {
+		err = h.store.Cancel(scope, task.Ref)
+		task.Status = homework.Canceled
+	}
+	if err != nil {
+		return empty, 503
+	}
+	if h.cancel != nil {
+		h.cancel()
+	}
+	return task, 200
+}
+
+func readHomeworkPhoto(w http.ResponseWriter, r *http.Request) ([]byte, int) {
+	kind := r.Header.Get("Content-Type")
+	if len(r.Header.Values("Content-Type")) != 1 || (kind != "image/jpeg" && kind != "image/png") || len(r.Header.Values("Content-Encoding")) != 0 {
+		return nil, 415
+	}
+	if r.ContentLength > homework.MaxPhotoBytes {
+		return nil, 413
+	}
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		return nil, 503
+	}
+	defer controller.SetReadDeadline(time.Time{})
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, homework.MaxPhotoBytes))
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return nil, 413
+	case os.IsTimeout(err):
+		return nil, 408
+	case err != nil || len(raw) == 0:
+		return nil, 400
+	case http.DetectContentType(raw) != kind:
+		return nil, 415
+	}
+	return raw, 200
+}
