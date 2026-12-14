@@ -445,22 +445,17 @@ func (n *Native) streamText(ctx context.Context, text string, emit func(string, 
 			if er = emit("pcm", frame); er != nil {
 				return er
 			}
-		case "response.audio_transcript.delta":
-			if homeworkAllowed != nil || event["response_id"] != identity {
+		case "response.audio_transcript.delta", "response.audio_transcript.done":
+			if identity == "" || event["response_id"] != identity {
 				continue
 			}
-			if v, ok := event["delta"].(string); ok {
+			if v, ok := event["delta"].(string); kind == "response.audio_transcript.delta" && ok {
 				transcript += v
-			}
-			if er = emit("text", []byte(transcript)); er != nil {
-				return er
-			}
-		case "response.audio_transcript.done":
-			if homeworkAllowed != nil || event["response_id"] != identity {
-				continue
-			}
-			if v, ok := event["transcript"].(string); ok {
+			} else if v, ok := event["transcript"].(string); ok {
 				transcript = v
+			}
+			if homeworkAllowed != nil {
+				transcript = string(echoOpeningRunes(transcript))
 			}
 			if er = emit("text", []byte(transcript)); er != nil {
 				return er

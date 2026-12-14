@@ -20,11 +20,13 @@ import (
 
 type liveTurn struct {
 	homeworkAllowed         func() bool // Non-nil only for a private, one-shot explanation.
-	homeworkPlayed          bool        // Session.mu; lease valid at the terminal receipt.
-	media                   bool        // Session.mu; media never supplies spoken text.
-	musicClassified         bool        // Session.mu; defer memory until music routing finishes.
-	overlapped              bool        // Session.mu; input started while device speech was playing.
-	playbackSeen            bool        // Session.mu; robot speech was observed playing during this capture.
+	homeworkBegan           chan struct{}
+	homeworkOpening         []rune // Session.mu; short echo reference, never a transcript.
+	homeworkPlayed          bool   // Session.mu; lease valid at the terminal receipt.
+	media                   bool   // Session.mu; media never supplies spoken text.
+	musicClassified         bool   // Session.mu; defer memory until music routing finishes.
+	overlapped              bool   // Session.mu; input started while device speech was playing.
+	playbackSeen            bool   // Session.mu; robot speech was observed playing during this capture.
 	turn                    *realtimestate.Turn
 	ctx                     context.Context
 	cancel                  context.CancelFunc
@@ -207,6 +209,9 @@ func (s *Session) releaseCover(rt *liveTurn, packet []byte, codec *realtimeaudio
 func (s *Session) releasePacket(rt *liveTurn, packet []byte, cover bool, codec *realtimeaudio.Codec, resampler *realtimeaudio.Resampler) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.releasePacketLocked(rt, packet, cover, codec, resampler)
+}
+func (s *Session) releasePacketLocked(rt *liveTurn, packet []byte, cover bool, codec *realtimeaudio.Codec, resampler *realtimeaudio.Resampler) (bool, error) {
 	if rt.turn.Cut || s.ctx.Err() != nil || (rt.homeworkAllowed != nil && !rt.homeworkAllowed()) {
 		return false, nil
 	}
@@ -215,7 +220,7 @@ func (s *Session) releasePacket(rt *liveTurn, packet []byte, cover bool, codec *
 	if e := s.wire.sendAudio(rt.turn.ID, packet); e != nil {
 		return true, e
 	}
-	if rt.asr != nil && (codec != nil || (s.pcmTransport() && resampler != nil)) {
+	if (rt.asr != nil || rt.homeworkAllowed != nil) && (codec != nil || (s.pcmTransport() && resampler != nil)) {
 		decoded := packet
 		if codec != nil {
 			var e error
@@ -229,7 +234,7 @@ func (s *Session) releasePacket(rt *liveTurn, packet []byte, cover bool, codec *
 			return true, e
 		}
 		s.rememberEchoPCMLocked(rt, converted)
-		if !cover {
+		if !cover && rt.asr != nil {
 			rt.asr.Feed(converted)
 		}
 	}
@@ -245,12 +250,20 @@ func (s *Session) addTurn() *liveTurn {
 // Input admission reserves its ID at capture start and promotes it only after
 // final ASR. addTurn remains the immediate allocator used by other turn tests.
 func (s *Session) activateTurnLocked(id int64, stoppedAt time.Time) *liveTurn {
+	rt := s.newLiveTurn(id, stoppedAt)
+	s.attachTurnLocked(rt)
+	return rt
+}
+
+func (s *Session) newLiveTurn(id int64, stoppedAt time.Time) *liveTurn {
+	ctx, cancel := context.WithCancel(s.ctx)
+	return &liveTurn{turn: realtimestate.NewTurn(id), ctx: ctx, cancel: cancel, done: make(chan struct{}), transcriptReady: make(chan struct{}), stoppedAt: stoppedAt}
+}
+func (s *Session) attachTurnLocked(rt *liveTurn) {
 	if s.output != nil {
 		s.retireExpressionLocked(s.output)
 	}
 	s.echoPCM = nil
-	ctx, cancel := context.WithCancel(s.ctx)
-	rt := &liveTurn{turn: realtimestate.NewTurn(id), ctx: ctx, cancel: cancel, done: make(chan struct{}), transcriptReady: make(chan struct{}), stoppedAt: stoppedAt}
 	// Robot ownership comes from the authenticated adapter. Apply the same
 	// playback credit to every robot; client messages cannot enlarge it.
 	if s.ownerErr == nil && s.rec.owner.ClientType == "xiaozhi" && diagnosticDevicePattern.MatchString(s.rec.owner.DeviceID) {
@@ -258,7 +271,6 @@ func (s *Session) activateTurnLocked(id int64, stoppedAt time.Time) *liveTurn {
 	}
 	s.history = append(s.history, rt)
 	s.output = rt
-	return rt
 }
 func closed(ch <-chan struct{}) bool {
 	select {
@@ -306,10 +318,11 @@ func (s *Session) interruptInput(expected *liveTurn, source string, input *pendi
 		return nil
 	}
 	s.echoPCM = nil
+	rt.homeworkOpening = nil
 	t := rt.turn
 	_, device := s.wire.(*xiaozhiWire)
 	playbackDone := closed(rt.done)
-	if device {
+	if device || rt.homeworkAllowed != nil {
 		playbackDone = t.PlaybackFinal
 	}
 	if t.Sent > 0 && t.Completed == t.Sent && playbackDone {
@@ -321,7 +334,7 @@ func (s *Session) interruptInput(expected *liveTurn, source string, input *pendi
 	}
 	// A separately cancelled output no longer owns its unconfirmed input.
 	// A real interruption keeps its own input until the final transcript.
-	if p := s.lastInput; input == nil && source != "homework_withdrawn" && p != nil && p.overlapped && p.outputAtStart == rt && !p.hadPreview {
+	if p := s.lastInput; input == nil && rt.homeworkAllowed == nil && p != nil && p.overlapped && p.outputAtStart == rt && !p.hadPreview {
 		s.discardInputLocked()
 	}
 	t.SealForDrain()
@@ -660,6 +673,7 @@ func (s *Session) receiveReceipt(event map[string]any) error {
 		rt.turn.PlaybackFinal = true
 	}
 	if rt.turn.PlaybackFinal {
+		rt.homeworkOpening = nil
 		s.retireExpressionLocked(rt)
 		if rt == s.output {
 			s.echoPCM = nil
@@ -1053,7 +1067,11 @@ func (s *Session) streamReply(rt *liveTurn, route musicRoute, musicAllowed func(
 					return err
 				}
 				text := string(value)
-				if kind == "text" {
+				if rt.homeworkAllowed != nil {
+					if !rt.turn.Cut && !rt.turn.PlaybackFinal {
+						rt.homeworkOpening = echoOpeningRunes(text)
+					}
+				} else if kind == "text" {
 					rt.turn.Generated = text
 				} else if text == rt.turn.Generated {
 					// The last validated part may complete the original draft.
@@ -1305,6 +1323,10 @@ func (s *Session) streamReply(rt *liveTurn, route musicRoute, musicAllowed func(
 			return
 		}
 		if !rt.turn.Begun {
+			if rt.homeworkAllowed != nil && !s.startHomeworkLocked(rt) {
+				s.mu.Unlock()
+				return
+			}
 			var er error
 			asr, er = s.beginTurnLocked(rt, media)
 			if er != nil {
@@ -1313,8 +1335,10 @@ func (s *Session) streamReply(rt *liveTurn, route musicRoute, musicAllowed func(
 				return
 			}
 		}
+		// Do not admit a new capture between choosing the floor and the
+		// first packet. Subsequent packets retain the same cut checks.
+		ok, e := s.releasePacketLocked(rt, p.packet, false, codec, resampler)
 		s.mu.Unlock()
-		ok, e := s.release(rt, p.packet, codec, resampler)
 		if e != nil {
 			s.fail()
 			return

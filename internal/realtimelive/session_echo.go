@@ -82,6 +82,9 @@ func (s *Session) suspectedOpeningEchoLocked(p *pendingInput, text string, now t
 		return false
 	}
 	if rt.turn.Completed <= 36000 || (s.rec.owner.ClientType == "mac_native" && p.overlapSamples > 0 && p.overlapSamples <= 36000) {
+		if rt.homeworkAllowed != nil {
+			return matchesOpeningEchoRunes(rt.homeworkOpening, input)
+		}
 		if rt.rescueText != "" && matchesOpeningEchoRunes(echoOpeningRunes(rt.rescueText), input) {
 			return true
 		}
@@ -212,7 +215,7 @@ func (s *Session) inputDecisionFieldsLocked(p *pendingInput, result inputDecisio
 		fields["opening_echo_check"] = map[string]any{
 			"output_id": rt.turn.ID, "same_output": s.output == rt,
 			"active_output": s.activeOutputLocked(), "overlapped": p.overlapped, "capture_played_samples": p.overlapSamples,
-			"reference_present": rt.turn.PlaybackTranscript() != "" || rt.rescueText != "", "matched": result.match,
+			"reference_present": rt.turn.PlaybackTranscript() != "" || rt.rescueText != "" || len(rt.homeworkOpening) > 0, "matched": result.match,
 			"completed": rt.turn.Completed, "progress_age_ms": age,
 		}
 	}

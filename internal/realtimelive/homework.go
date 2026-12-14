@@ -294,6 +294,11 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 		case errors.Is(err, context.Canceled):
 			return empty, 403
 		case err != nil:
+			// A snapshot can commit before directory sync or pruning fails.
+			// Keep the old job only if its original base is still provable.
+			if current, check := h.store.Current(scope); h.cancel != nil && (check != nil || current.Ref != req.Base) {
+				h.cancel()
+			}
 			return empty, 503
 		}
 		if jpeg != nil {
@@ -323,11 +328,12 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request) (homewo
 		return empty, 409
 	}
 	h.stops.Add(1)
-	if err != nil {
-		return empty, 503
-	}
+	// A failed cleanup does not prove the snapshot survived DELETE.
 	if h.cancel != nil {
 		h.cancel()
+	}
+	if err != nil {
+		return empty, 503
 	}
 	return task, 200
 }
