@@ -104,6 +104,7 @@ final class ReminderInbox {
     private(set) var items: [ReminderItem] = []
     private(set) var unavailable = false
     private(set) var uncertain = false
+    var onChange: (() -> Void)?
     var speaking: Bool { speech != nil }
 
     init(isCurrent: @escaping () -> Bool, canSpeak: @escaping () -> Bool,
@@ -174,12 +175,14 @@ final class ReminderInbox {
                 suspend()
                 uncertain = true
             }
+            onChange?()
             return
         }
         guard generation == epoch else { return }
         busy = false
         uncertain = false
         unavailable = false
+        onChange?()
         let next = choice
         choice = nil
         switch next {

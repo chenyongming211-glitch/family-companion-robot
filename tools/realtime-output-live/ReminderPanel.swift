@@ -106,15 +106,18 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
                 }, request: { [session] action in try await endpoint.fetch(action, using: session) },
                 speak: { [weak self] text, done in self?.say(text, done) ?? false },
                 stop: { [weak self] in self?.stop() })
+            inbox?.onChange = { [weak self] in self?.render() }
         }
-        guard let inbox else { return }
-        await inbox.poll()
-        if self.inbox === inbox { render() }
+        await inbox?.poll()
     }
 
     private var selected: String? { menu.selectedItem?.representedObject as? String }
 
     private func render() {
+        guard visible, NSApp.isActive, bar.window?.occlusionState.contains(.visible) == true else {
+            hideContents()
+            return
+        }
         guard let inbox, let current, active(current) else { clear(); return }
         let rows = inbox.items.reversed()
         let show = !rows.isEmpty || inbox.uncertain
@@ -153,18 +156,12 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
 
     @objc private func repeatItem() {
         guard let id = selected, let inbox else { return }
-        Task {
-            await inbox.replay(id)
-            if self.inbox === inbox { render() }
-        }
+        Task { await inbox.replay(id) }
     }
 
     @objc private func acknowledge() {
         guard let id = selected, let inbox else { return }
-        Task {
-            await inbox.confirm(id)
-            if self.inbox === inbox { await tick() }
-        }
+        Task { await inbox.confirm(id) }
     }
 
     func interrupt() { inbox?.interrupt() }

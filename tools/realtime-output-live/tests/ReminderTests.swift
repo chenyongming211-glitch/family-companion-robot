@@ -73,7 +73,13 @@ struct ReminderTests {
         await inbox.poll()
         expect(starts == old + 1, "click lost during polling")
         completion?(true)
-        inbox.suspend() // simulate blur
+        var updates = 0
+        inbox.onChange = { updates += 1 }
+        await inbox.poll()
+        expect(updates == 1, "missing list render")
+        action = { inbox.suspend() }
+        await inbox.poll()
+        expect(updates == 1, "late render after blur")
         expect(inbox.items.isEmpty && !inbox.canConfirm(item), "exposed on blur")
         await inbox.poll()
         expect(inbox.canConfirm(item), "lost proof after blur")
