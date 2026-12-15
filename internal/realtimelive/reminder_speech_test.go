@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"familyrobot/internal/homework"
 	"familyrobot/internal/realtimestate"
 	"familyrobot/internal/reminder"
 )
@@ -437,5 +438,60 @@ func TestReminderVoiceAvailability(t *testing.T) {
 		if strings.Contains(prompt, "本机一次性提醒") != want || strings.Contains(prompt, "不会由你到时主动提醒") == want {
 			t.Errorf("wrong capability %v", step)
 		}
+	}
+}
+
+// A spoken homework correction is not permission to apply a previous reminder
+// proposal. Conversely, discussing a reminder must not replace the revised task.
+func TestReminderVoiceHomeworkRevision(t *testing.T) {
+	for _, tablet := range []bool{false, true} {
+		t.Run(fmt.Sprint(tablet), func(t *testing.T) {
+			h, auth := voiceFixture(t, tablet)
+			h.ws.SetReadDeadline(time.Now().Add(12 * time.Second))
+			if tablet {
+				h.scope, _ = auth.resolve()
+			} else {
+				_, h.scope = h.app.homeworkSession(h.request("GET", "/homework", ""))
+			}
+			h.waitStatus("empty")
+			old := h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+			h.planReminder("offer", "private-明天提醒我吃点心", reminderExample, "")
+			h.reminderResult("preview_create", "private-snack")
+			panel := h.revision("correction", oralSix, homework.OralAnswer)
+			job := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+			if job.ref.Version != old.Version+1 || panel["answer_source"] != "oral" || len(h.reminders()) != 0 {
+				t.Fatal("oral answer accepted the reminder or failed to revise the current task")
+			}
+			updated := homeworkHint
+			updated.Answer, updated.Verdict, updated.Hint = "6", "correct", "平均分对了"
+			job.result <- updated
+			h.play(h.speech())
+			h.playback(homework.Played)
+			h.planReminder("late", "private-我确认", `{"intent":"confirm"}`, "")
+			h.reminderResult("clarify")
+			if len(h.reminders()) != 0 {
+				t.Fatal("stale approval persisted a reminder")
+			}
+			h.planReminder("new", "private-重新设提醒", reminderExample, "")
+			h.reminderResult("preview_create", "private-snack")
+			h.planReminder("approve", "private-我确认", `{"intent":"confirm"}`, "create")
+			h.reminderResult("scheduled", "private-snack")
+			h.ask("why", "private-刚才改成六为什么对")
+			h.classify("private-刚才改成六为什么对", "explain")
+			req, data := h.nextRequest()
+			raw, _ := json.Marshal(data)
+			if object(data["analysis"])["answer"] != "6" || strings.Contains(string(raw), "private-snack") {
+				t.Fatal("lost revised answer or leaked reminder into explanation")
+			}
+			h.play(req.upstream)
+			current := h.playback(homework.Played)
+			if current.Ref != job.ref || current.Analysis != updated || len(h.calls) != 0 || len(h.reminders()) != 1 {
+				t.Fatal("follow-up changed reminder or analyzed the photo again")
+			}
+			h.disconnect()
+			h.noPrivateRecords()
+		})
 	}
 }
