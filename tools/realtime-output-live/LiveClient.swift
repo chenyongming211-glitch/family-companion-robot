@@ -7,6 +7,20 @@ final class LiveClient: @unchecked Sendable {
     let url: URL, plan: String?
     let ownsIdentity: Bool, deviceProfile: String
     let speakerTest: Bool, speakerEnabled: Bool
+    private var reminderGate = ReminderAudioGate()
+    var interruptReminder: (() -> Void)?
+
+    // Called only from the foreground UI. No callback on queue waits for main.
+    func reminderAvailable() -> Bool {
+        queue.sync { ready && !closed && reminderGate.available(at: ProcessInfo.processInfo.systemUptime, voiceActive: active) }
+    }
+    func reserveReminder() -> Bool {
+        queue.sync { ready && !closed && reminderGate.reserve(at: ProcessInfo.processInfo.systemUptime, voiceActive: active) }
+    }
+    func releaseReminder() {
+        queue.async { self.reminderGate.release(at: ProcessInfo.processInfo.systemUptime) }
+    }
+
     private var sessionID: String?
     private var device: DeviceIdentity?
     var homeworkEvent: ((HomeworkEvent) -> Void)?
@@ -159,6 +173,7 @@ final class LiveClient: @unchecked Sendable {
                 }
             case "begin":
                 guard ready, !active, let id = event["id"] as? Int, id > identity else { throw ClientFailure("begin_identity") }
+                if reminderGate.reserved { interruptReminder?() }
                 identity = id; accepted = 0; completed = 0; active = true; sealed = false; draining = false; transcript = ""
                 outputIndex = fixture?.index ?? -1
                 try audio?.begin(diagnosticID: id); let token = id
@@ -191,6 +206,9 @@ final class LiveClient: @unchecked Sendable {
                 guard transcript.count <= 4096 else { throw ClientFailure("text_bound") }
                 if completed == accepted { played() }
             case "status":
+                if reminderGate.reserved, let code = event["code"] as? String, code == "thinking" || code == "listening" {
+                    interruptReminder?()
+                }
                 switch event["code"] as? String {
                 case "listening": status?("正在听…")
                 case "thinking":
@@ -230,7 +248,11 @@ final class LiveClient: @unchecked Sendable {
     private func inputPCM(_ pcm: [Int16]) {
         guard ready, !closed, let encoder else { return }
         guard input.count + pcm.count <= 8000 else { fail("麦克风处理拥堵，可重新开始。"); return }
-        input.append(contentsOf: pcm)
+        if interruptReminder != nil && reminderGate.suppress(pcm, at: ProcessInfo.processInfo.systemUptime) {
+            input.append(contentsOf: repeatElement(Int16(0), count: pcm.count))
+        } else {
+            input.append(contentsOf: pcm)
+        }
         do {
             while input.count >= 320 {
                 let frame = Array(input.prefix(320)); input.removeFirst(320)

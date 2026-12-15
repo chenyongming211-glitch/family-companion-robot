@@ -12,6 +12,8 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let label = NSTextField(wrappingLabelWithString: "点一次开始，自由聊天。播放中直接插问，听听旧尾音和新回复的间隔。")
     let speakerLabel = NSTextField(wrappingLabelWithString: "本次发言：—")
     private var study: HomeworkPanel?
+    private var reminders: ReminderPanel?
+    private var closing = false
     private let note = NSTextField(wrappingLabelWithString: "")
     var speakerGuide = SpeakerGuide()
     let guideLabel = NSTextField(wrappingLabelWithString: "")
@@ -48,6 +50,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         note.alignment = .center
         let content = window.contentView!
         [badge, button, label, note].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; content.addSubview($0) }
+        let noteBottom = note.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -22)
         NSLayoutConstraint.activate([
             badge.topAnchor.constraint(equalTo: content.topAnchor, constant: 26),
             badge.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
@@ -56,9 +59,21 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.widthAnchor.constraint(equalToConstant: 200), button.heightAnchor.constraint(equalToConstant: 48),
             label.topAnchor.constraint(equalTo: button.bottomAnchor, constant: 25), label.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
             label.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-            note.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -22),
+            noteBottom,
             note.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
             note.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24)])
+        if backend == "go", !speakerTest {
+            let panel = ReminderPanel(url: url, profile: deviceProfile) { shown in
+                noteBottom.constant = shown ? -56 : -22
+            }
+            reminders = panel
+            content.addSubview(panel.bar)
+            NSLayoutConstraint.activate([
+                panel.bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+                panel.bar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+                panel.bar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14)
+            ])
+        }
         if speakerTest {
             label.stringValue = "点击开始后才连接和收音，三步引导不会自动操作麦克风。"
             speakerSwitch.state = .on
@@ -85,7 +100,18 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             renderSpeakerGuide()
         }
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        updateForeground()
     }
+    private func updateForeground() {
+        guard !closing, let window else { return }
+        reminders?.setForeground(NSApp.isActive && window.isVisible && !window.isMiniaturized &&
+                                  window.occlusionState.contains(.visible))
+    }
+    func applicationDidBecomeActive(_ notification: Notification) { updateForeground() }
+    func applicationWillResignActive(_ notification: Notification) { reminders?.setForeground(false) }
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateForeground() }
+    func windowWillMiniaturize(_ notification: Notification) { reminders?.setForeground(false) }
+    func windowDidDeminiaturize(_ notification: Notification) { updateForeground() }
     private func showStudy(_ endpoint: HomeworkEndpoint) {
         guard study == nil, let content = window.contentView else { return }
         let panel = HomeworkPanel(endpoint: endpoint)
@@ -133,6 +159,13 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self, token == self.generation else { return }
             guard granted else { self.label.stringValue = "请在系统设置中允许麦克风后重新打开。"; self.button.isEnabled = true; self.speakerSwitch.isEnabled = true; self.speakerGuide.disconnect(generation: token); self.renderSpeakerGuide(); return }
             let client = LiveClient(url: sessionURL, ownsIdentity: self.backend != "python", deviceProfile: profile, speakerTest: self.speakerTest, speakerEnabled: enabled, generation: token); self.client = client
+            if let panel = self.reminders {
+                panel.client = client
+                client.interruptReminder = { [weak self, weak client] in DispatchQueue.main.async {
+                    guard let self, let client, self.client === client else { return }
+                    self.reminders?.interrupt()
+                } }
+            }
             client.status = { [weak self] value in DispatchQueue.main.async {
                 guard let self, token == self.generation else { return }; self.label.stringValue = value
             } }
@@ -157,6 +190,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             client.ended = { [weak self] success in DispatchQueue.main.async {
                 guard let self, token == self.generation else { return }
                 self.closeStudy()
+                self.reminders?.client = nil
                 self.client = nil; self.button.title = "开始对话"; self.button.isEnabled = true
                 self.speakerSwitch.isEnabled = true; self.speakerLabel.stringValue = "本次发言：—"
                 if success { self.label.stringValue = "已停止收音，可以再次开始。" }
@@ -165,7 +199,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func windowWillClose(_ notification: Notification) { generation += 1; closeStudy(); client?.stop() }
+    func windowWillClose(_ notification: Notification) { closing = true; generation += 1; reminders?.close(); closeStudy(); client?.stop() }
 }
 
 var args = Array(CommandLine.arguments.dropFirst()), port = 18040
