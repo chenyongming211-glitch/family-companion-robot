@@ -106,6 +106,19 @@ type conversationError struct{ cause error }
 
 func (e conversationError) Error() string { return "conversation generation failed" }
 func (e conversationError) Unwrap() error { return e.cause }
+
+const ttsInputRunes = 256
+
+// ValidTTSInput checks the same standalone text and clause bounds as Run
+// before a terminal promises to speak a reminder.
+func ValidTTSInput(text string) bool {
+	if !boundedText(text, ttsInputRunes) {
+		return false
+	}
+	n := len(splitClauses(text))
+	return n > 0 && n <= benchmarkLimits.clauses
+}
+
 func (c Client) Run(ctx context.Context, backend, instructions string, pcm []byte, text string) (Result, error) {
 	limits := c.limits()
 	var r Result
@@ -117,7 +130,7 @@ func (c Client) Run(ctx context.Context, backend, instructions string, pcm []byt
 	}
 	if backend == "tts" {
 		// Han characters can bill as two characters; this bounds all inputs to 512.
-		if len(pcm) != 0 || !boundedText(text, 256) {
+		if len(pcm) != 0 || !boundedText(text, ttsInputRunes) {
 			return r, errors.New("invalid TTS input")
 		}
 	} else if len(pcm) == 0 || len(pcm)%2 != 0 || len(pcm) > 16000*2*limits.inputSeconds || text != "" {

@@ -2,6 +2,7 @@ package realtimelive
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -13,7 +14,6 @@ import (
 // Only one configured tablet. Keep opaque admission data, never audio or text.
 type reminderAudioGate struct {
 	mu          sync.Mutex
-	delivery    string
 	replayAfter time.Time
 }
 
@@ -49,17 +49,31 @@ func (s *Server) tabletReminderAudio(w http.ResponseWriter, r *http.Request, who
 		return
 	}
 	defer gate.mu.Unlock()
+	fail := func(err error) {
+		switch {
+		case errors.Is(err, reminder.ErrConflict):
+			w.WriteHeader(409)
+		case errors.Is(err, reminder.ErrForbidden):
+			w.WriteHeader(403)
+		default:
+			w.WriteHeader(503)
+		}
+	}
 	row, err := s.reminderAudioItem(who, id, delivery)
 	if err != nil {
-		w.WriteHeader(409)
+		fail(err)
 		return
 	}
 	if delivery != "" {
-		if gate.delivery == delivery {
+		reserved, err := s.tabletReminders.ReserveAudio(who, id, delivery)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if !reserved {
 			w.WriteHeader(429)
 			return
 		}
-		gate.delivery = delivery
 	} else {
 		if time.Now().Before(gate.replayAfter) {
 			w.WriteHeader(429)
@@ -98,8 +112,8 @@ func (s *Server) tabletReminderAudio(w http.ResponseWriter, r *http.Request, who
 		return audit.update(fields)
 	}
 	result, err := c.Run(ctx, "tts", "", nil, row.Text)
-	if check() != nil {
-		w.WriteHeader(403)
+	if e := check(); e != nil {
+		fail(e)
 		return
 	}
 	if err != nil || len(result.PCM) == 0 {

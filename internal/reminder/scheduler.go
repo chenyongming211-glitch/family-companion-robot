@@ -92,6 +92,24 @@ func (s *Store) Claim(who Target, ready func() bool) (Item, error) {
 	return result, nil
 }
 
+// ReserveAudio persists an automatic synthesis attempt before provider I/O.
+// A crash or uncertain provider outcome must never re-arm that delivery.
+func (s *Store) ReserveAudio(who Target, id, delivery string) (bool, error) {
+	reserved := false
+	err := s.update(&who, func(d *ledger, _ time.Time) error {
+		for i := range d.Items {
+			r := &d.Items[i]
+			if r.ID == id && r.Status == Received && r.DeliveryID == delivery && delivery != "" {
+				reserved = !r.AudioAttempted
+				r.AudioAttempted = true
+				return nil
+			}
+		}
+		return ErrConflict
+	})
+	return reserved && err == nil, err
+}
+
 func (s *Store) Receipt(who Target, delivery, status string) (Item, error) {
 	var result Item
 	err := s.update(&who, func(d *ledger, now time.Time) error {
@@ -144,6 +162,9 @@ func (r Item) consistent() bool {
 	received := !r.ReceivedAt.IsZero()
 	played := !r.PlayedAt.IsZero()
 	finished := !r.FinishedAt.IsZero()
+	if r.AudioAttempted && !received {
+		return false
+	}
 	if claimed && !validToken(r.DeliveryID) || !claimed && r.DeliveryID != "" {
 		return false
 	}

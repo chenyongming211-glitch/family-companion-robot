@@ -70,8 +70,9 @@ func TestReminderTabletAudio(t *testing.T) {
 			}))
 			defer provider.Close()
 			cfg.ASRURL = "ws" + strings.TrimPrefix(provider.URL, "http")
-			app := NewServer(cfg, nil, t.TempDir(), "test")
-			defer app.CloseActive(context.Background())
+			root := t.TempDir()
+			app := NewServer(cfg, nil, root, "test")
+			defer func() { app.CloseActive(context.Background()) }()
 			r := app.tabletReminders
 			when := time.Now().Add(100 * time.Millisecond)
 			row, e := r.Schedule(target, reminder.Request{Key: "a", Recipient: "self", Text: "喝水", Zone: "Asia/Shanghai", Due: when})
@@ -121,6 +122,14 @@ func TestReminderTabletAudio(t *testing.T) {
 				t.Fatal("unauthorized synthesis")
 			}
 			audio(row.ID, item.DeliveryID, map[string]int{"finished": 200, "revoke": 403, "partial": 503}[mode])
+			if mode != "revoke" {
+				if err := app.CloseActive(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				app = NewServer(cfg, nil, root, "test")
+				r = app.tabletReminders
+				audio(row.ID, item.DeliveryID, 429)
+			}
 			if mode == "finished" {
 				rows, err := r.List(target)
 				if err != nil || len(rows) != 1 || rows[0].Status != reminder.Received {
@@ -144,5 +153,27 @@ func TestReminderTabletAudio(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReminderTabletSpeechInput(t *testing.T) {
+	for _, owner := range []string{"wechat_tablet:home", "mac_native"} {
+		target := reminder.Target{Owner: owner, Device: tabletFixtureID}
+		store, err := reminder.Open(t.TempDir(), func() (reminder.Target, error) { return target, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		v := voiceReminders{store, target, func() bool { return true }}
+		for _, text := range []string{strings.Repeat("喝水。", 17), strings.Repeat("a", 257), "✨", "喝水"} {
+			out, p := v.apply(context.Background(), reminderPlan{action: "create", text: text, due: time.Now().Add(time.Hour)})
+			if owner != "mac_native" && text != "喝水" {
+				if p != nil || out["status"] != "clarify" {
+					t.Error("unspeakable tablet reminder proposed")
+				}
+			} else if p == nil || out["status"] != "preview_create" {
+				t.Error("valid reminder rejected")
+			}
+		}
 	}
 }

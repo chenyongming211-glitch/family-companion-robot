@@ -45,6 +45,7 @@ type Request struct {
 }
 type Item struct {
 	Request
+	AudioAttempted                                           bool `json:",omitempty"`
 	ID, Status, DeliveryID                                   string
 	TriggeredAt, ClaimedAt, ReceivedAt, PlayedAt, FinishedAt time.Time
 }

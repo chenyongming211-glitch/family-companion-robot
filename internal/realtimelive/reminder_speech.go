@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"familyrobot/internal/reminder"
+	"familyrobot/internal/voicecompare"
 )
 
 type voiceReminders struct {
@@ -187,6 +188,9 @@ func (v *voiceReminders) apply(ctx context.Context, plan reminderPlan) (map[stri
 	}
 	out := result("preview_" + plan.action)
 	if plan.action == "create" {
+		if strings.HasPrefix(v.who.Owner, tabletClient+":") && !voicecompare.ValidTTSInput(plan.text) {
+			return result("clarify"), nil
+		}
 		item.Request = reminder.Request{Key: homeworkRequestID(), Recipient: "self", Zone: "Asia/Shanghai", Due: plan.due, Text: plan.text}
 		out["limits"] = "只在这台设备应用保持前台且联网时尝试播报，锁屏、退出或离线不能保证。"
 	} else if item.ID == "" {
