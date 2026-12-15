@@ -105,7 +105,59 @@ struct ReminderTests {
         check(failures.isEmpty, failures.joined(separator: ", "))
     }
 
+    static func checkOffer() async throws {
+        let api = endpoint()!
+        let offerData = #"{"type":"ready","session_id":"\#(item)","reminders":true}"#
+        let ready = try JSONSerialization.jsonObject(with: data(offerData)) as! [String: Any]
+        func offer(_ event: [String:Any], _ kind: String = "mac_native", test: Bool = false) -> ReminderOffer? {
+            ReminderOffer(event: event, endpoint: api, kind: kind, speakerTest: test)
+        }
+        for value in [false, 1, "true", NSNull()] as [Any] {
+            var bad = ready
+            bad["reminders"] = value
+            check(offer(bad) == nil, "non-boolean or false flag")
+        }
+        check(offer(["type":"ready", "session_id":item]) == nil, "old backend")
+        check(offer(["type":"ready", "session_id":"bad", "reminders":true]) == nil, "invalid session")
+        check(offer(ready, "mac_fixture") == nil && offer(ready, test:true) == nil, "diagnostic mode")
+        var active = true, denied = false, malformed = false
+        let box = ReminderInbox(isCurrent: { active }, canSpeak: { false },
+            request: { _ in
+                if denied { throw ReminderError.unavailable }
+                return data(malformed ? "{}" : #"{"items":[]}"#)
+            }, speak: { _, _ in false }, stop: {})
+        var pending = offer(ready)
+        func take(_ endpoint: ReminderEndpoint = api, voice: Bool = true) -> [String:String]? {
+            box.accept(&pending, endpoint: endpoint, hasVoice: voice)
+        }
+        check(take() == nil, "opt-in before authenticated list")
+        malformed = true
+        await box.poll()
+        check(take() == nil, "invalid list")
+        malformed = false
+        await box.poll()
+        active = false
+        check(take() == nil, "inactive window")
+        active = true
+        check(take(voice:false) == nil, "no speech voice")
+        let other = ReminderEndpoint(url:URL(string:base)!,device:device,credential:String(repeating:"x",count:43))!
+        check(take(other) == nil, "credential changed")
+        check(take() == ["type":"reminder_ready","session_id":item], "no scoped handshake")
+        check(take() == nil, "duplicate handshake")
+        pending = offer(ready)
+        box.suspend()
+        check(take() == nil, "resumed without reauthentication")
+        await box.poll()
+        denied = true
+        await box.poll()
+        check(take() == nil, "revoked list")
+        denied = false
+        await box.poll()
+        check(take() != nil, "new call after recovery")
+    }
+
     static func main() async throws {
+        try await checkOffer()
         for bad in ["ws://localhost:18040/live","ws://127.0.0.1:80/live",base+"?x=1",base+"#x", "ws://example.org:18040/live"] {
             check(endpoint(bad) == nil, "unsafe destination")
         }

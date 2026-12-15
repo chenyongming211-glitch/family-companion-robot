@@ -58,6 +58,7 @@ func (c *homeworkClient) connectTablet(enabled bool) {
 	if err := ws.ReadJSON(&ready); err != nil || ready["type"] != "ready" || (ready["homework"] == true) != enabled {
 		t.Fatalf("unexpected tablet ready %v %v", ready, err)
 	}
+	c.ready = ready
 	c.sessionID = ready["session_id"].(string)
 	c.ws = ws
 }

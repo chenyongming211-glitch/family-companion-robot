@@ -959,3 +959,85 @@ test("an oral update cannot inherit a previous image without matching task and v
     listeners.Stop({});
   }
 });
+
+test("only a live capable call and a successful foreground reminder list can opt in, in either order", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  platform.base64ToArrayBuffer = () => new ArrayBuffer(2);
+  t.after(() => delete platform.base64ToArrayBuffer);
+  for (const mode of ["list-first", "voice-first", "recovered", "revoked", "late", "unsupported", "numeric", "changed", "suspended"]) {
+    const p = page(definition);
+    const list = requests.shift();
+    assert.ok(list.url.endsWith("/api/tablet/reminders"));
+    const response = (r: any, statusCode = 200) => r.success({ statusCode, data: { items: [] } });
+    if (mode !== "voice-first" && mode !== "late") {
+      response(list, mode === "recovered" ? 503 : mode === "revoked" ? 403 : 200);
+      await tick();
+    }
+    p.startCall();
+    requests.shift().success({ statusCode: 200, data: { ticket: token } });
+    msg({ type: "ready", input_rate: 16000, output_rate: 24000, packet_samples: 1440,
+      reminders: mode === "unsupported" ? undefined : mode === "numeric" ? 1 : true });
+    assert.deepEqual(events(), [], "microphone not yet started");
+    auth.success();
+    listeners.Start();
+    if (mode === "changed") storage = { device_id: id, credential: token };
+    if (mode === "suspended") p.call.context.state = "suspended";
+    const pcm = () => listeners.FrameRecorded({ frameBuffer: new ArrayBuffer(640) });
+    pcm();
+    if (mode === "late") {
+      p.onHide();
+      response(list);
+      await tick();
+      assert.ok(!events().some((e:any) => e.type === "reminder_ready"));
+    } else {
+      if (mode === "voice-first" || mode === "recovered") {
+        assert.deepEqual(events(), []);
+        if (mode === "recovered") p.reminders.poll();
+        response(mode === "recovered" ? requests.shift() : list);
+        await tick();
+      }
+      const allow = ["voice-first", "list-first", "recovered"].includes(mode);
+      const want = allow ? [{ type:"reminder_ready", session_id:session }] : [];
+      assert.deepEqual(events(), want, mode);
+      assert.equal(p.data.reminderVoice, false);
+      msg({ type:"status", code:"reminder_ready" });
+      assert.equal(p.data.reminderVoice, allow);
+      if (allow) {
+        if (mode === "list-first") {
+          assert.equal(typeof socket.sent[0], "string", "negotiate before first microphone packet");
+        }
+        p.reminders.poll();
+        response(requests.shift());
+        await tick();
+        pcm();
+        assert.deepEqual(events(), want, "only one opt-in per call");
+        assert.ok(p.data.calling);
+        if (mode === "recovered") {
+          p.reminders.poll();
+          response(requests.shift(), 403);
+          await tick();
+          assert.equal(p.data.reminderVoice, false);
+          assert.ok(p.data.calling);
+        }
+        if (mode === "list-first") {
+          p.endCall();
+          assert.equal(p.data.reminderVoice, false);
+          listeners.Stop({});
+          p.startCall();
+          requests.shift().success({ statusCode: 200, data: { ticket: token } });
+          const next = "e".repeat(32);
+          msg({ type: "ready", input_rate: 16000, output_rate: 24000, packet_samples: 1440,
+            session_id: next, reminders: true });
+          auth.success();
+          listeners.Start();
+          pcm();
+          assert.deepEqual(events(), [{ type: "reminder_ready", session_id: next }]);
+        }
+      }
+      p.onHide();
+      assert.equal(p.data.reminderVoice, false);
+    }
+    listeners.Stop({});
+    p.onUnload();
+  }
+});

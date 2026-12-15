@@ -9,6 +9,18 @@ final class LiveClient: @unchecked Sendable {
     let speakerTest: Bool, speakerEnabled: Bool
     private var reminderGate = ReminderAudioGate()
     var interruptReminder: (() -> Void)?
+    var reminderOffered: ((ReminderOffer) -> Void)?
+    var reminderAccepted: (() -> Void)?
+    private var awaitingReminders = false
+
+    func acceptReminders(_ event: [String:String]) {
+        queue.async {
+            guard self.ready, !self.closed, let session = self.sessionID,
+                  event["session_id"] == session else { return }
+            self.awaitingReminders = true
+            self.send(event)
+        }
+    }
 
     // Called only from the foreground UI. No callback on queue waits for main.
     func reminderAvailable() -> Bool {
@@ -150,6 +162,10 @@ final class LiveClient: @unchecked Sendable {
                 audio.onFailure = { [weak self] _ in self?.fail("音频设备发生变化，请重新开始。") }
                 try audio.start(microphone: plan == nil)
                 ready = true; status?("对话中 · 插话后播完已收到的尾音，再接新回复")
+                if let device, let endpoint = ReminderEndpoint(url: url, device: device.deviceID, credential: device.credential),
+                   let offer = ReminderOffer(event: event, endpoint: endpoint, kind: device.clientType, speakerTest: speakerTest) {
+                    reminderOffered?(offer)
+                }
                 if event["homework"] as? Bool == true, !speakerTest, plan == nil,
                    let device, device.clientType == "mac_native", let sessionID,
                    let endpoint = HomeworkEndpoint(url: url, device: device.deviceID,
@@ -210,6 +226,9 @@ final class LiveClient: @unchecked Sendable {
                     interruptReminder?()
                 }
                 switch event["code"] as? String {
+                case "reminder_ready" where awaitingReminders:
+                    awaitingReminders = false
+                    reminderAccepted?()
                 case "listening": status?("正在听…")
                 case "thinking":
                     if speakerTest { speakerGuideEvent?(.responseWaiting(true), generation) }

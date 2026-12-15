@@ -24,6 +24,15 @@ struct ReminderBridge {
                 return true
             }, stop: { exit(3) })
         await box.poll()
+        if CommandLine.arguments.contains("--offer") {
+            guard let line = readLine(), let data = line.data(using: .utf8),
+                  let ready = try? JSONSerialization.jsonObject(with: data) as? [String:Any] else { exit(7) }
+            var pending = ReminderOffer(event: ready, endpoint: endpoint, kind: "mac_native", speakerTest: false)
+            guard let event = box.accept(&pending, endpoint: endpoint, hasVoice: true),
+                  let reply = try? JSONSerialization.data(withJSONObject: event) else { exit(8) }
+            FileHandle.standardOutput.write(reply)
+            return
+        }
         await box.poll()
         guard count == 1, let row = box.items.first, row.status == .received,
               !box.canConfirm(row.id), let playback else { exit(4) }

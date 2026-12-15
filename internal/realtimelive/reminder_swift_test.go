@@ -4,6 +4,7 @@ package realtimelive
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -84,4 +85,39 @@ func TestSwiftReminderBridge(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].Status != reminder.Confirmed || rows[0].PlayedAt.IsZero() || rows[0].ReceivedAt.IsZero() {
 		t.Fatal("missing durable receipt")
 	}
+}
+
+// Pass the real server offer through the portable Swift client. Its inbox
+// reads the authenticated list over loopback before returning a control frame.
+func TestSwiftReminderOffer(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "offer-client")
+	build := exec.CommandContext(t.Context(), "swiftc", "-swift-version", "5", "-parse-as-library", "Homework.swift", "Reminders.swift", "tests/ReminderBridge.swift", "-o", bin)
+	build.Dir = "../../tools/realtime-output-live"
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("Swift client build: %s", out)
+	}
+	h, _ := offeredVoice(t, false)
+	raw, err := json.Marshal(h.ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	run := exec.CommandContext(ctx, bin, "--offer")
+	run.Stdin = strings.NewReader("ws" + strings.TrimPrefix(h.server.URL, "http") + "/live\n" + h.id + "\n" + h.key + "\n" + string(raw) + "\n")
+	frame, err := run.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err = h.ws.WriteMessage(1, frame); err != nil {
+		t.Fatal(err)
+	}
+	var ack map[string]any
+	if err = h.ws.ReadJSON(&ack); err != nil || ack["type"] != "status" || ack["code"] != "reminder_ready" || ack["session_id"] != h.sessionID {
+		t.Fatal("Swift offer not acknowledged", err)
+	}
+	h.planReminder("list", "private-list", `{"intent":"list"}`, "")
+	h.reminderResult("list")
+	h.noPrivateRecords()
 }

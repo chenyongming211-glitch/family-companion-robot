@@ -14,6 +14,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var study: HomeworkPanel?
     private var reminders: ReminderPanel?
     private var closing = false
+    private let defaultNote = "先结束另一个窗口的对话，再开始这个窗口。关窗退出。"
     private let note = NSTextField(wrappingLabelWithString: "")
     var speakerGuide = SpeakerGuide()
     let guideLabel = NSTextField(wrappingLabelWithString: "")
@@ -45,7 +46,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         button.target = self; button.action = #selector(toggle); button.bezelStyle = .rounded
         button.font = .systemFont(ofSize: 21, weight: .medium)
         label.alignment = .center; label.font = .systemFont(ofSize: 15)
-        note.stringValue = speakerTest ? "同一位参与者、保持同一连接、一次一句、正常语速。等回答和原因结果后再进行下一步，三步之间不要点结束。访客标签是临时候选，不保存声纹，不代表真人姓名；多人及重叠尚未验证。" : "先结束另一个窗口的对话，再开始这个窗口。关窗退出。"
+        note.stringValue = speakerTest ? "同一位参与者、保持同一连接、一次一句、正常语速。等回答和原因结果后再进行下一步，三步之间不要点结束。访客标签是临时候选，不保存声纹，不代表真人姓名；多人及重叠尚未验证。" : defaultNote
         note.textColor = .secondaryLabelColor
         note.alignment = .center
         let content = window.contentView!
@@ -161,6 +162,16 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let client = LiveClient(url: sessionURL, ownsIdentity: self.backend != "python", deviceProfile: profile, speakerTest: self.speakerTest, speakerEnabled: enabled, generation: token); self.client = client
             if let panel = self.reminders {
                 panel.client = client
+                client.reminderOffered = { [weak self, weak client] offer in DispatchQueue.main.async {
+                    guard let self, let client, self.client === client, token == self.generation,
+                          self.button.isEnabled, !self.closing else { return }
+                    self.reminders?.offer(offer)
+                } }
+                client.reminderAccepted = { [weak self, weak client] in DispatchQueue.main.async {
+                    guard let self, let client, self.client === client, token == self.generation,
+                          self.button.isEnabled, !self.closing else { return }
+                    self.note.stringValue = "可用语音设置本机一次性提醒（北京时间）。请保持窗口在前台并联网，锁屏或退出可能错过。"
+                } }
                 client.interruptReminder = { [weak self, weak client] in DispatchQueue.main.async {
                     guard let self, let client, self.client === client else { return }
                     self.reminders?.interrupt()
@@ -191,6 +202,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 guard let self, token == self.generation else { return }
                 self.closeStudy()
                 self.reminders?.client = nil
+                if !self.speakerTest { self.note.stringValue = self.defaultNote }
                 self.client = nil; self.button.title = "开始对话"; self.button.isEnabled = true
                 self.speakerSwitch.isEnabled = true; self.speakerLabel.stringValue = "本次发言：—"
                 if success { self.label.stringValue = "已停止收音，可以再次开始。" }

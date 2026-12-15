@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -11,6 +12,21 @@ enum ReminderAction: Equatable {
 
 private func reminderID(_ s: String) -> Bool {
     s.utf8.count == 32 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+}
+
+// Only a native voice session may offer reminder commands. JSON numbers
+// bridge to Bool in Swift, so explicitly require the JSON boolean type.
+struct ReminderOffer {
+    let endpoint: ReminderEndpoint
+    let session: String
+
+    init?(event: [String:Any], endpoint: ReminderEndpoint, kind: String, speakerTest: Bool) {
+        guard kind == "mac_native", !speakerTest, event["type"] as? String == "ready",
+              let flag = event["reminders"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue,
+              let session = event["session_id"] as? String, reminderID(session) else { return nil }
+        self.endpoint = endpoint
+        self.session = session
+    }
 }
 
 struct ReminderEndpoint: Equatable {
@@ -96,6 +112,14 @@ final class ReminderInbox {
     private let stop: () -> Void
     private enum Choice { case confirm(String), replay(String) }
     private var choice: Choice?
+    private var verified = false
+
+    // The live socket and the foreground list can be ready in either order.
+    func accept(_ pending: inout ReminderOffer?, endpoint: ReminderEndpoint, hasVoice: Bool) -> [String:String]? {
+        guard verified, isCurrent(), hasVoice, let offer = pending, offer.endpoint == endpoint else { return nil }
+        pending = nil
+        return ["type":"reminder_ready", "session_id":offer.session]
+    }
     private var generation = 0, busy = false
     private var played: [String:String] = [:]
     private var seen: [String] = []
@@ -127,6 +151,7 @@ final class ReminderInbox {
     // Keep only opaque de-duplication and pending confirmation keys. They
     // cannot enable a button until an authenticated list again shows played.
     func suspend() {
+        verified = false
         generation += 1
         choice = nil
         busy = false
@@ -197,6 +222,7 @@ final class ReminderInbox {
         let rows = try JSONDecoder().decode(List.self, from: data).items
         guard rows.count <= 128, Set(rows.map(\.id)).count == rows.count,
               rows.allSatisfy({ $0.valid && $0.delivery_id == nil }) else { throw ReminderError.invalid }
+        verified = true
         items = rows.filter { $0.status != .canceled }
         played = played.filter { key, _ in items.contains { $0.id == key && $0.status == .played } }
     }

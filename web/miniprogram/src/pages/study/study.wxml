@@ -6,8 +6,9 @@
     <button wx:else bindtap="startCall" disabled="{{parent || testing || taking}}">开始对话</button>
   </view>
   <view class="family-notice" wx:if="{{callNote}}">{{callNote}}</view>
-  <view class="family-card" wx:if="{{bound && !parent && (reminders.length || reminderNote)}}">
+  <view class="family-card" wx:if="{{bound && !parent && (reminderVoice || reminders.length || reminderNote)}}">
     <view class="family-title">我的提醒</view>
+    <view class="study-note" wx:if="{{reminderVoice}}">可以说“今晚七点提醒我整理书包”。听完核对内容后再说“确认”。</view>
     <view class="study-note">北京时间 · 仅在本页前台联网时尝试播报。锁屏、退出或离线可能错过。</view>
     <view class="family-notice" wx:if="{{reminderNote}}">{{reminderNote}}</view>
     <view wx:for="{{reminders}}" wx:key="id">

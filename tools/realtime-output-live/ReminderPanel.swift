@@ -21,8 +21,26 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
     private var rendered: [String] = []
     private var visible = false
     private let resize: (Bool) -> Void
+    private var pendingOffer: ReminderOffer?
     weak var client: LiveClient? {
-        willSet { if newValue !== client { inbox?.interrupt() } }
+        willSet {
+            if newValue !== client {
+                pendingOffer = nil
+                inbox?.interrupt()
+            }
+        }
+    }
+
+    func offer(_ offer: ReminderOffer) {
+        pendingOffer = offer
+        enableVoiceIfReady()
+    }
+
+    private func enableVoiceIfReady() {
+        guard pendingOffer != nil, let client, let current, let inbox,
+              let event = inbox.accept(&pendingOffer, endpoint: current,
+                                       hasVoice: AVSpeechSynthesisVoice(language:"zh-CN") != nil) else { return }
+        client.acceptReminders(event)
     }
 
     init(url: URL, profile: String, resize: @escaping (Bool) -> Void) {
@@ -101,7 +119,7 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
             current = endpoint
             inbox = ReminderInbox(isCurrent: { [weak self] in self?.active(endpoint) == true },
                 canSpeak: { [weak self] in
-                    guard let self else { return false }
+                    guard let self, AVSpeechSynthesisVoice(language: "zh-CN") != nil else { return false }
                     return self.client?.reminderAvailable() ?? true
                 }, request: { [session] action in try await endpoint.fetch(action, using: session) },
                 speak: { [weak self] text, done in self?.say(text, done) ?? false },
@@ -119,6 +137,7 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
             return
         }
         guard let inbox, let current, active(current) else { clear(); return }
+        enableVoiceIfReady()
         let rows = inbox.items.reversed()
         let show = !rows.isEmpty || inbox.uncertain
         bar.isHidden = !show

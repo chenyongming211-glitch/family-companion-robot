@@ -8,7 +8,7 @@ import { localPhoto, photoCanvas, photoErrorMessage, preparePhoto } from "./phot
 
 Page({
   data: {
-    reminders: [], reminderNote: "", reminderBusy: false,
+    reminderVoice: false, reminders: [], reminderNote: "", reminderBusy: false,
     ...initialHomework, parent: false, takingHomework: false,
     bound: false, calling:false, callNote:"",
     device: "",
@@ -53,6 +53,7 @@ Page({
           this.setData({ bound: !!binding(), callNote: "授权已失效，请联系家长。" });
         },
       );
+      this.reminders.onVerified = () => this.call?.enableReminders();
       this.reminders.show();
     }
     return this.showCapture();
@@ -89,6 +90,7 @@ Page({
       if (this.call !== call) return;
       if (!calling) {
         this.call = undefined;
+        this.setData({ reminderVoice: false });
         this.homework.close();
         if (!this.homework.valid()) this.reminders?.hide();
       }
@@ -97,7 +99,10 @@ Page({
       if (this.call !== call) return;
       if (session === undefined) this.homework.read(true);
       else this.homework.open(session);
-    }, () => this.reminders?.interrupt());
+    }, () => this.reminders?.interrupt(), this.reminders);
+    call.onReminderAccepted = () => {
+      if (this.call === call && this.active) this.setData({ reminderVoice: true });
+    };
     this.call = call;
     call.start();
   },

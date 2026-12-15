@@ -28,6 +28,12 @@ export class Reminders {
   private rows: Row[] = [];
   private receipts = new Map<string, string>();
   private active = false;
+  private verified = false;
+  onVerified?: () => void;
+
+  canDeliver(device: Device) {
+    return this.verified && this.matches(device) && this.current(this.epoch);
+  }
   private epoch = 0;
   private timer?: number;
   private busy = false;
@@ -66,6 +72,8 @@ export class Reminders {
 
   hide() {
     this.active = false;
+    this.verified = false;
+    this.update({ reminderVoice: false });
     this.epoch++;
     clearTimeout(this.timer);
     this.busy = false;
@@ -138,6 +146,9 @@ export class Reminders {
     const data = await this.request(epoch);
     if (!this.current(epoch) || !Array.isArray(data?.items) || data.items.length > 128) throw Error();
     this.rows = data.items.map(parseRow);
+    this.verified = true;
+    this.onVerified?.();
+    if (!this.current(epoch)) return;
     this.note = "";
     for (const id of this.receipts.keys())
       if (!this.rows.some(r => r.id === id && r.status === "played")) this.receipts.delete(id);
@@ -247,6 +258,7 @@ export class Reminders {
       this.interrupt();
       this.pending = this.completed = undefined;
       this.rows = [];
+      this.verified = false;
       this.note = error === 429 ? "请等十秒再试。" : "提醒暂时不可用，请稍后再试。";
     } finally {
       if (this.current(epoch)) {

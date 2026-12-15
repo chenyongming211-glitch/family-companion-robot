@@ -79,6 +79,7 @@ type homeworkClient struct {
 	ws                 *websocket.Conn
 	photo              []byte
 	tablet             bool
+	ready              map[string]any
 }
 
 func newHomeworkClient(t *testing.T) *homeworkClient {
@@ -166,6 +167,7 @@ func (c *homeworkClient) connect(enabled bool) {
 	if flag, has := ready["homework"]; has != enabled || (enabled && flag != true) {
 		t.Fatalf("homework capability: %v want %t", flag, enabled)
 	}
+	c.ready = ready
 	c.sessionID = ready["session_id"].(string)
 	c.ws = ws
 }

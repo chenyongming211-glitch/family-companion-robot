@@ -1,5 +1,6 @@
 import { ORIGIN } from "../../api.ts";
 import { binding, forget, secret } from "../../tablet.ts";
+import type { Reminders } from "./reminders.ts";
 import { AudioCheck } from "./audio.ts";
 
 type Pending = { source: AudioBufferSourceNode; ended: boolean };
@@ -25,6 +26,11 @@ export class VoiceCall {
 
   private homework: (session?: string) => void;
 
+  private device?: ReturnType<typeof binding>;
+  private reminderOffered = false;
+  private awaitingReminders = false;
+  onReminderAccepted?: () => void;
+  private reminders?: Reminders;
   private interruptReminder: () => void;
   private quietAfter = 0;
   private mutedUntil = 0;
@@ -38,7 +44,16 @@ export class VoiceCall {
     this.mutedUntil = playing ? Infinity : Date.now() + 250;
   }
 
-  constructor(update: (calling: boolean, note: string) => void, homework: (session?: string) => void, interruptReminder = () => {}) {
+  enableReminders() {
+    if (this.closed || !this.reminderOffered || !this.sequence || this.context?.state !== "running" ||
+        !this.device || !this.reminders?.canDeliver(this.device)) return;
+    this.reminderOffered = false;
+    this.awaitingReminders = true;
+    this.send(JSON.stringify({ type: "reminder_ready", session_id: this.session }));
+  }
+
+  constructor(update: (calling: boolean, note: string) => void, homework: (session?: string) => void, interruptReminder = () => {}, reminders?: Reminders) {
+    this.reminders = reminders;
     this.interruptReminder = interruptReminder;
     this.homework = homework;
     this.update = update;
@@ -47,6 +62,7 @@ export class VoiceCall {
   start() {
     const device = binding();
     if (!device) return this.end("请先由家长授权这台平板。");
+    this.device = device;
     this.update(true, "正在连接小满…");
     this.timeout = setTimeout(() => this.end("连接超时，请重新开始。"), 20000);
     try {
@@ -114,6 +130,7 @@ export class VoiceCall {
       )
         throw Error();
       this.session = e.session_id;
+      this.reminderOffered = e.reminders === true;
       void this.listen();
       if (!this.closed) this.homework(e.homework === true ? this.session : "");
       return;
@@ -123,6 +140,10 @@ export class VoiceCall {
       if (e.code === "listening" || e.code === "thinking") {
         this.quietAfter = Date.now() + 1000;
         this.interruptReminder();
+      }
+      if (e.code === "reminder_ready" && this.awaitingReminders) {
+        this.awaitingReminders = false;
+        if (this.device && this.reminders?.canDeliver(this.device)) this.onReminderAccepted?.();
       }
       if (e.code === "homework_changed") this.homework();
       if (e.code === "turn_failed") this.update(true, "这次没能回答，请再说一遍。");
@@ -192,6 +213,7 @@ export class VoiceCall {
       const packet = new Uint8Array(644);
       new DataView(packet.buffer).setUint32(0, this.sequence++);
       packet.set(raw.subarray(pos, pos + 640), 4);
+      if (this.sequence === 1) this.enableReminders();
       this.send(packet.buffer);
     }
     this.remainder = raw.slice(pos);

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -13,7 +14,7 @@ import (
 	"familyrobot/internal/reminder"
 )
 
-func voiceFixture(t *testing.T, tablet bool) (*homeworkSpeechClient, *tabletAuthority) {
+func offeredVoice(t *testing.T, tablet bool) (*homeworkSpeechClient, *tabletAuthority) {
 	mac, pad, auth := tabletClients(t)
 	c := mac
 	if tablet {
@@ -27,6 +28,11 @@ func voiceFixture(t *testing.T, tablet bool) (*homeworkSpeechClient, *tabletAuth
 	if err := c.app.openReminders(); err != nil {
 		t.Fatal(err)
 	}
+	// Register the reminder routes after opting this isolated instance in.
+	if !tablet {
+		c.server = httptest.NewServer(c.app.Handler())
+		t.Cleanup(c.server.Close)
+	}
 	h := setupHomeworkSpeech(t, c, "C")
 	if tablet {
 		c.connectTablet(true)
@@ -37,6 +43,17 @@ func voiceFixture(t *testing.T, tablet bool) (*homeworkSpeechClient, *tabletAuth
 	if h.session == nil {
 		t.Fatal("no session")
 	}
+	h.session.mu.Lock()
+	active := h.session.reminderReady
+	h.session.mu.Unlock()
+	if c.ready["reminders"] != true || active {
+		t.Fatal("missing reminder offer or enabled without client consent")
+	}
+	return h, auth
+}
+
+func voiceFixture(t *testing.T, tablet bool) (*homeworkSpeechClient, *tabletAuthority) {
+	h, auth := offeredVoice(t, tablet)
 	if err := h.ws.WriteJSON(map[string]string{"type": "reminder_ready", "session_id": h.sessionID}); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +133,11 @@ func TestReminderVoiceLifecycle(t *testing.T) {
 			due := now.Add(9 * time.Hour).Format("2006-01-02 15:04")
 			create := fmt.Sprintf(`{"intent":"create","recipient":"self","time":"%s","text":"private-drink"}`, due)
 			h.planReminder("request", "private-create", create, "")
-			h.reminderResult("preview_create", due, "private-drink", "前台", "锁屏")
+			place := "Mac 窗口"
+			if tablet {
+				place = "和小满说话"
+			}
+			h.reminderResult("preview_create", due, "private-drink", "前台", "锁屏", "联网", "退出", place)
 			if len(h.reminders()) != 0 {
 				t.Fatal("preview scheduled without confirmation")
 			}
