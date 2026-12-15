@@ -1,6 +1,9 @@
 import { deviceID } from "./family.ts";
 
 const slot = "xiaoman.tablet.v1";
+// A failed storage operation must not make a revoked terminal active again
+// in this process. Rebinding issues a fresh device ID.
+const revokedDevices = new Set<string>();
 type Binding = { device_id: string; credential: string };
 
 export function secret(value: unknown): value is string {
@@ -9,13 +12,15 @@ export function secret(value: unknown): value is string {
 export function binding(): Binding | undefined {
   try {
     const row = wx.getStorageSync(slot);
-    if (secret(row?.credential))
+    if (secret(row?.credential) && !revokedDevices.has(row.device_id))
       return { device_id: deviceID(row.device_id), credential: row.credential };
   } catch {}
 }
 
 export function forget(id: string) {
-  if (binding()?.device_id === id) wx.removeStorageSync(slot);
+  revokedDevices.add(id);
+  if (wx.getStorageSync(slot)?.device_id === id) wx.removeStorageSync(slot);
+  if (wx.getStorageSync(slot)?.device_id !== id) revokedDevices.delete(id);
 }
 
 // Keep the credential out of page data. A successful bind expires the

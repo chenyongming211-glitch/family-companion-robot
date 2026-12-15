@@ -17,14 +17,16 @@ function fixture(t: any) {
   const requests: any[] = [], sources: any[] = [];
   const device = { device_id: "dev_" + "a".repeat(32), credential };
   const platform: any = {
-    getStorageSync: () => device,
+    getStorageSync: () => device.credential ? device : undefined,
     removeStorageSync: () => device.credential = "",
     request(options: any) {
       requests.push(options);
       return { abort: () => options.aborted = true };
     },
     base64ToArrayBuffer: (s: string) => Uint8Array.from(Buffer.from(s, "base64")).buffer,
+    contexts: 0,
     createWebAudioContext() {
+      platform.contexts++;
       const ctx: any = {
         state: "running", close: async () => {}, destination: {},
         createBuffer(n: number, size: number, rate: number) {
@@ -158,6 +160,7 @@ test("wait for quiet before claiming and before starting delayed audio", async t
   p.data.testing = true;
   await reply("/audio", audio);
   assert.equal(sources.length, 0);
+  assert.equal((globalThis as any).wx.contexts, 0);
   p.data.testing = false;
   p.reminders.poll();
   await reply("", { items: [row("received")] });
@@ -303,4 +306,30 @@ for (const mode of ["interrupt", "busy"]) test("defer interrupted resume before 
   assert.equal(requests.length, 0);
   sources[0].onended();
   await receipt("played");
+});
+
+test("failed credential deletion cannot keep reminders alive after study 401", async t => {
+  const { p, requests, reply, sources, due, device } = fixture(t);
+  p.onHide();
+  requests.pop();
+  device.device_id = "dev_" + "f".repeat(32);
+  p.onShow();
+  p.startCall();
+  requests.pop();
+  p.call.session = id;
+  p.call.microphone = { stop() {} };
+  await due();
+  await reply("/audio", audio);
+  const end = sources[0].onended;
+  (globalThis as any).wx.removeStorageSync = () => { throw Error("busy"); };
+  p.homework.open(id);
+  requests.shift().success({ statusCode: 401 });
+  assert.ok(sources[0].stopped);
+  assert.deepEqual(p.data.reminders, []);
+  assert.equal(p.data.bound, false);
+  end();
+  p.onHide();
+  p.onShow();
+  assert.equal(p.data.bound, false);
+  assert.equal(requests.length, 0);
 });
