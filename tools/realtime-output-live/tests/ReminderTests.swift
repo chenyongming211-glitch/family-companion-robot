@@ -25,6 +25,80 @@ struct ReminderTests {
     }
     static func data(_ string: String) -> Data { Data(string.utf8) }
 
+    static func checkRecovery() async {
+        var status = "due"
+        var fail = false, denied = false, blocked = true
+        var action: (() async -> Void)?
+        var starts = 0, proofs: [ReminderProof] = []
+        var completion: ((Bool) -> Void)?
+        let inbox = ReminderInbox(isCurrent: { true }, canSpeak: { true }, request: { op in
+            if denied { throw ReminderError.unavailable }
+            if fail { throw ReminderError.invalid }
+            switch op {
+            case .list:
+                let trigger = action
+                action = nil
+                await trigger?()
+                return data("{\"items\":[\(row(status))]}")
+            case .claim: return data(row("claimed", delivery))
+            case let .receipt(_, proof):
+                proofs.append(proof)
+                status = proof.rawValue
+                return data("{\"status\":\"\(status)\"}")
+            }
+        }, speak: { _, done in
+            if blocked { return false }
+            starts += 1
+            completion = done
+            return true
+        }, stop: {})
+        var failures: [String] = []
+        func expect(_ ok: Bool, _ why: String) {
+            if !ok { failures.append(why) }
+        }
+        await inbox.poll()
+        blocked = false
+        await inbox.poll()
+        expect(starts == 1 && proofs == [.received], "lost audio reservation")
+        if starts == 0 {
+            inbox.reset()
+            status = "due"
+            await inbox.poll()
+        }
+        completion?(true)
+        await inbox.poll()
+        expect(inbox.canConfirm(item), "missing initial confirmation")
+        action = { await inbox.replay(item) }
+        let old = starts
+        await inbox.poll()
+        expect(starts == old + 1, "click lost during polling")
+        completion?(true)
+        inbox.suspend() // simulate blur
+        expect(inbox.items.isEmpty && !inbox.canConfirm(item), "exposed on blur")
+        await inbox.poll()
+        expect(inbox.canConfirm(item), "lost proof after blur")
+        fail = true
+        await inbox.poll()
+        expect(!inbox.canConfirm(item), "exposed when offline")
+        fail = false
+        await inbox.poll()
+        expect(inbox.canConfirm(item), "lost proof after network error")
+        action = { await inbox.confirm(item) }
+        await inbox.poll()
+        expect(proofs.last == .confirmed, "confirmation ignored")
+        inbox.reset()
+        status = "due"
+        await inbox.poll()
+        completion?(true)
+        await inbox.poll()
+        denied = true
+        await inbox.poll()
+        denied = false
+        await inbox.poll()
+        expect(!inbox.canConfirm(item), "authorization loss kept proof")
+        check(failures.isEmpty, failures.joined(separator: ", "))
+    }
+
     static func main() async throws {
         for bad in ["ws://localhost:18040/live","ws://127.0.0.1:80/live",base+"?x=1",base+"#x", "ws://example.org:18040/live"] {
             check(endpoint(bad) == nil, "unsafe destination")
@@ -66,6 +140,7 @@ struct ReminderTests {
             }, speak: { text, done in
                 check(text.contains("合成提醒"), "wrong content")
                 completions.append(done)
+                return true
             }, stop: { interrupted += 1 })
         quiet = false
         await box.poll()
@@ -140,6 +215,7 @@ struct ReminderTests {
         failure = true
         await box.poll()
         check(box.items.isEmpty,"stale content shown on failure")
+        await checkRecovery()
         print("PASS \(checks) reminder checks")
     }
 }

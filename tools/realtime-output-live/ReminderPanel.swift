@@ -61,7 +61,8 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
         guard value != visible else { return }
         visible = value
         loop?.cancel()
-        clear()
+        inbox?.suspend()
+        hideContents()
         if value {
             loop = Task { [weak self] in
                 while !Task.isCancelled {
@@ -74,6 +75,7 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
 
     func close() {
         setForeground(false)
+        clear()
         session.invalidateAndCancel()
     }
 
@@ -81,6 +83,10 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
         inbox?.reset()
         inbox = nil
         current = nil
+        hideContents()
+    }
+
+    private func hideContents() {
         rendered = []
         menu.removeAllItems()
         bar.isHidden = true
@@ -98,7 +104,7 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
                     guard let self else { return false }
                     return self.client?.reminderAvailable() ?? true
                 }, request: { [session] action in try await endpoint.fetch(action, using: session) },
-                speak: { [weak self] text, done in self?.say(text, done) },
+                speak: { [weak self] text, done in self?.say(text, done) ?? false },
                 stop: { [weak self] in self?.stop() })
         }
         guard let inbox else { return }
@@ -163,9 +169,9 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
 
     func interrupt() { inbox?.interrupt() }
 
-    private func say(_ text: String, _ done: @escaping (Bool) -> Void) {
+    private func say(_ text: String, _ done: @escaping (Bool) -> Void) -> Bool {
         guard let current, active(current), let chinese = AVSpeechSynthesisVoice(language: "zh-CN"),
-              !voice.isSpeaking, client?.reserveReminder() ?? true else { done(false); return }
+              !voice.isSpeaking, client?.reserveReminder() ?? true else { return false }
         let line = AVSpeechUtterance(string: text)
         line.voice = chinese
         speaking = line
@@ -175,6 +181,7 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
             do { try await Task.sleep(nanoseconds: 90_000_000_000) } catch { return }
             self?.interrupt()
         }
+        return true
     }
 
     private func stop() {

@@ -92,8 +92,10 @@ final class ReminderInbox {
     private struct Delivery: Equatable { let id, token: String }
     private let isCurrent, canSpeak: () -> Bool
     private let request: (ReminderAction) async throws -> Data
-    private let speak: (String, @escaping (Bool) -> Void) -> Void
+    private let speak: (String, @escaping (Bool) -> Void) -> Bool
     private let stop: () -> Void
+    private enum Choice { case confirm(String), replay(String) }
+    private var choice: Choice?
     private var generation = 0, busy = false
     private var played: [String:String] = [:]
     private var seen: [String] = []
@@ -106,7 +108,7 @@ final class ReminderInbox {
 
     init(isCurrent: @escaping () -> Bool, canSpeak: @escaping () -> Bool,
          request: @escaping (ReminderAction) async throws -> Data,
-         speak: @escaping (String, @escaping (Bool) -> Void) -> Void,
+         speak: @escaping (String, @escaping (Bool) -> Void) -> Bool,
          stop: @escaping () -> Void) {
         self.isCurrent = isCurrent
         self.canSpeak = canSpeak
@@ -116,13 +118,20 @@ final class ReminderInbox {
     }
 
     func reset() {
+        suspend()
+        played = [:]
+        seen = []
+    }
+
+    // Keep only opaque de-duplication and pending confirmation keys. They
+    // cannot enable a button until an authenticated list again shows played.
+    func suspend() {
         generation += 1
+        choice = nil
         busy = false
         pending = nil
         finished = nil
         items = []
-        played = [:]
-        seen = []
         unavailable = false
         uncertain = false
         interrupt()
@@ -154,15 +163,29 @@ final class ReminderInbox {
         guard !busy else { return }
         let epoch = generation
         busy = true
-        defer { if generation == epoch { busy = false } }
         do {
             try await body(epoch)
-            if generation == epoch { uncertain = false; unavailable = false }
         } catch {
             guard generation == epoch else { return }
-            reset()
-            unavailable = error as? ReminderError == .unavailable
-            uncertain = !unavailable
+            if error as? ReminderError == .unavailable {
+                reset()
+                unavailable = true
+            } else {
+                suspend()
+                uncertain = true
+            }
+            return
+        }
+        guard generation == epoch else { return }
+        busy = false
+        uncertain = false
+        unavailable = false
+        let next = choice
+        choice = nil
+        switch next {
+        case .confirm(let id): await confirm(id)
+        case .replay(let id): await replay(id)
+        case nil: break
         }
     }
 
@@ -179,23 +202,26 @@ final class ReminderInbox {
         guard !speaking, isCurrent(), canSpeak() else { return }
         let nonce = UUID()
         speech = nonce
+        let started = speak("小满提醒你，" + row.text) { [weak self] completed in
+            guard let self, self.speech == nonce else { return }
+            self.speech = nil
+            if completed && self.isCurrent() { self.finished = delivery }
+        }
+        // Failure to reserve output is not an interrupted playback. Keep
+        // the claim until the next authenticated list says it has expired.
+        guard started else { speech = nil; return }
         if let delivery {
             pending = nil
             seen.append(delivery.token)
             if seen.count > 128 { seen.removeFirst() }
-        }
-        speak("小满提醒你，" + row.text) { [weak self] completed in
-            guard let self, self.speech == nonce else { return }
-            self.speech = nil
-            if completed && self.isCurrent() { self.finished = delivery }
         }
     }
 
     func poll() async {
         await run { epoch in
             if let done = finished {
-                try await receipt(done, .played, epoch)
                 played[done.id] = done.token
+                try await receipt(done, .played, epoch)
                 finished = nil
             }
             try await refresh(epoch)
@@ -223,6 +249,7 @@ final class ReminderInbox {
 
     func confirm(_ id: String) async {
         guard canConfirm(id), let token = played[id] else { return }
+        if busy { choice = .confirm(id); return }
         await run { epoch in
             try await receipt(Delivery(id: id, token: token), .confirmed, epoch)
             played.removeValue(forKey: id)
@@ -232,6 +259,7 @@ final class ReminderInbox {
     // Hearing an old reminder by choice never changes its original delivery evidence.
     func replay(_ id: String) async {
         guard !speaking, pending == nil, finished == nil else { return }
+        if busy { choice = .replay(id); return }
         await run { epoch in
             try await refresh(epoch)
             if let row = items.first(where: { $0.id == id && $0.canReplay }) {

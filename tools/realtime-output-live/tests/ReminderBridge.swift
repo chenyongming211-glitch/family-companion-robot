@@ -21,6 +21,7 @@ struct ReminderBridge {
                 guard text.contains("桥接测试") else { exit(2) }
                 count += 1
                 playback = done
+                return true
             }, stop: { exit(3) })
         await box.poll()
         await box.poll()
