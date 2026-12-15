@@ -66,6 +66,10 @@ func (s *Server) tabletStudy(w http.ResponseWriter, r *http.Request, id string) 
 		header.Set("Expect", "100-continue")
 		body = r.Body
 	}
+	s.forwardTablet(w, r, id, header, body, 32<<10)
+}
+
+func (s *Server) forwardTablet(w http.ResponseWriter, r *http.Request, id string, header http.Header, body io.Reader, limit int64) {
 	s.mu.Lock()
 	tracked, done := s.trackTabletLocked(r.Context(), id)
 	s.mu.Unlock()
@@ -108,9 +112,8 @@ func (s *Server) tabletStudy(w http.ResponseWriter, r *http.Request, id string) 
 		}
 		return
 	}
-	const limit = 32 << 10
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || len(data) > limit || !json.Valid(data) {
+	if err != nil || int64(len(data)) > limit || !json.Valid(data) {
 		sourceError(w, ErrSource)
 		return
 	}

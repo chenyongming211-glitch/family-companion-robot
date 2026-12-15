@@ -1,23 +1,38 @@
 package management
 
-import "familyrobot/internal/homework"
+import (
+	"familyrobot/internal/homework"
+	"familyrobot/internal/reminder"
+)
 
-// NewTabletHomeworkResolver returns an empty scope only for a confirmed
-// absence of authority. A failed private read must never trigger deletion.
+// Only confirmed absence is a revocation. A read failure must not delete
+// homework or pending reminders.
+func tabletBinding(path, family string) (string, string, error) {
+	c, err := LoadConfig(path)
+	if err != nil {
+		return "", "", err
+	}
+	if !ident.MatchString(family) {
+		return "", "", ErrInvalid
+	}
+	for _, b := range c.Tablets {
+		if b.FamilyID == family && canAdd(c, b.ActorID, family) {
+			return "wechat_tablet:" + family, b.DeviceID, nil
+		}
+	}
+	return "", "", nil
+}
+
 func NewTabletHomeworkResolver(path, family string) func() (homework.Scope, error) {
 	return func() (homework.Scope, error) {
-		c, err := LoadConfig(path)
-		if err != nil {
-			return homework.Scope{}, err
-		}
-		if !ident.MatchString(family) {
-			return homework.Scope{}, ErrInvalid
-		}
-		for _, b := range c.Tablets {
-			if b.FamilyID == family && canAdd(c, b.ActorID, family) {
-				return homework.Scope{Owner: "wechat_tablet:" + family, Device: b.DeviceID}, nil
-			}
-		}
-		return homework.Scope{}, nil
+		owner, device, err := tabletBinding(path, family)
+		return homework.Scope{Owner: owner, Device: device}, err
+	}
+}
+
+func NewTabletReminderResolver(path, family string) func() (reminder.Target, error) {
+	return func() (reminder.Target, error) {
+		owner, device, err := tabletBinding(path, family)
+		return reminder.Target{Owner: owner, Device: device}, err
 	}
 }

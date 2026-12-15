@@ -56,7 +56,7 @@ const familyTablets = "/api/family/tablets"
 
 func tabletPath(path string) bool {
 	return path == familyTablets || strings.HasPrefix(path, familyTablets+"/") ||
-		path == "/api/tablet/ticket" || path == "/api/tablet/live" || path == tabletStudyPath || path == tabletStudyPath+"/cancel"
+		path == "/api/tablet/ticket" || path == "/api/tablet/live" || tabletReminderPath(path) || path == tabletStudyPath || path == tabletStudyPath+"/cancel"
 }
 
 func (s *Server) tabletEndpoint(w http.ResponseWriter, r *http.Request, c Config) bool {
@@ -87,6 +87,8 @@ func (s *Server) tabletEndpoint(w http.ResponseWriter, r *http.Request, c Config
 		return true
 	}
 	switch {
+	case tabletReminderPath(path):
+		s.tabletReminder(w, r, tabletIdentity(c, token))
 	case path == tabletStudyPath || path == tabletStudyPath+"/cancel":
 		s.tabletStudy(w, r, tabletIdentity(c, token))
 	case path == "/api/tablet/ticket" && r.Method == "POST":

@@ -34,6 +34,8 @@ func main() {
 	musicLibrary := flag.String("music-library", "", "optional private family music library root")
 	musicOnline := flag.Bool("music-online", false, "enable complete publicly playable online songs")
 	memory := flag.Bool("memory", true, "restore bounded recent conversation memory per authenticated device")
+	reminderDevice := flag.String("reminder-device", "", "optional registered native Mac for one-time reminder delivery")
+	reminderFamily := flag.String("reminder-tablet-family", "", "optional family for tablet reminder delivery")
 	homeworkDevice := flag.String("homework-device", "", "optional registered native Mac ID allowed to submit homework")
 	homeworkTabletFamily := flag.String("homework-tablet-family", "", "optional family ID whose current tablet may submit homework")
 	parallelPlanning := flag.Bool("parallel-planning", false, "overlap silent music and device control planning (candidate)")
@@ -77,6 +79,10 @@ func main() {
 	}
 	cfg.MaxSessions = *maxSessions
 	cfg.MemoryEnabled = *memory
+	cfg.ReminderDevice = *reminderDevice
+	if err := configureTabletReminders(&cfg, *managementConfig, *memorySocket, *reminderFamily); err != nil {
+		log.Fatal("tablet_reminder_config_invalid")
+	}
 	cfg.HomeworkDevice = *homeworkDevice
 	if err := configureTabletHomework(&cfg, *managementConfig, *memorySocket, *homeworkTabletFamily); err != nil {
 		log.Fatal("tablet_homework_config_invalid")
@@ -174,6 +180,7 @@ func main() {
 // Exact dispatch avoids adding any private operation to the public handlers.
 func privateControlHandler(app *realtimelive.Server, configPath string) http.Handler {
 	tablet := app.TabletHandler(management.NewTabletGuard(configPath))
+	reminders := app.TabletReminderHandler()
 	homework := app.TabletHomeworkHandler()
 	memory := app.MemoryControlHandler(management.NewMemoryClearGuard(configPath))
 	routes := app.VoiceRouteControlHandler(management.NewVoiceRouteGuard(configPath))
@@ -181,6 +188,8 @@ func privateControlHandler(app *realtimelive.Server, configPath string) http.Han
 		switch r.URL.Path {
 		case "/tablet/live":
 			tablet.ServeHTTP(w, r)
+		case "/tablet/reminders", "/tablet/reminders/claim", "/tablet/reminders/receipt", "/tablet/reminders/cancel":
+			reminders.ServeHTTP(w, r)
 		case "/tablet/homework", "/tablet/homework/cancel":
 			homework.ServeHTTP(w, r)
 		case "/memory/clear":
@@ -234,10 +243,29 @@ func withDevVoiceRoute(resolve func(string) (string, error), devRoute string) (f
 	}, nil
 }
 
+func configureTabletReminders(cfg *realtimelive.Config, path, socket, family string) error {
+	if family == "" {
+		return nil
+	}
+	if err := validateTabletTrial(path, socket, family); err != nil {
+		return err
+	}
+	cfg.TabletReminders = management.NewTabletReminderResolver(path, family)
+	return nil
+}
+
 func configureTabletHomework(cfg *realtimelive.Config, path, socket, family string) error {
 	if family == "" {
 		return nil
 	}
+	if err := validateTabletTrial(path, socket, family); err != nil {
+		return err
+	}
+	cfg.TabletHomework = management.NewTabletHomeworkResolver(path, family)
+	return nil
+}
+
+func validateTabletTrial(path, socket, family string) error {
 	if path == "" || socket == "" {
 		return management.ErrInvalid
 	}
@@ -249,7 +277,6 @@ func configureTabletHomework(cfg *realtimelive.Config, path, socket, family stri
 	}
 	for _, f := range c.Families {
 		if f.ID == family {
-			cfg.TabletHomework = management.NewTabletHomeworkResolver(path, family)
 			return nil
 		}
 	}
