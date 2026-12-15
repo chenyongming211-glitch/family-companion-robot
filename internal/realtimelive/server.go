@@ -9,6 +9,7 @@ import (
 	"familyrobot/internal/deviceprofile"
 	"familyrobot/internal/realtimestate"
 	"familyrobot/internal/recordstore"
+	"familyrobot/internal/reminder"
 	"familyrobot/internal/voiceidentity"
 	"github.com/gorilla/websocket"
 	"log"
@@ -31,6 +32,8 @@ type Server struct {
 	devices            *voiceidentity.Store
 	homework           *homeworkService
 	tabletHomework     *homeworkService
+	macReminders       *reminder.Store
+	tabletReminders    *reminder.Store
 	homeworkUpload     sync.Mutex // One in-flight image across Mac and tablet, through decoding.
 	memory             *recordstore.Store
 	memoryErr          error
@@ -90,6 +93,9 @@ func NewServer(cfg Config, product *realtimestate.Product, root, build string) *
 			}
 		}
 	}
+	if s.initErr == nil {
+		s.initErr = s.openReminders()
+	}
 	if cfg.DeviceProfilesPath != "" {
 		var err error
 		s.profiles, err = deviceprofile.Open(cfg.DeviceProfilesPath)
@@ -134,6 +140,7 @@ func (s *Server) newSession(ws *websocket.Conn, dir string) *Session {
 	}
 	s.configureVoiceRoute(session)
 	s.attachMemory(session)
+	s.attachReminderSession(session)
 	if (s.homework != nil && session.rec.owner.ClientType == "mac_native" && session.rec.owner.DeviceID == s.cfg.HomeworkDevice) ||
 		(s.tabletHomework != nil && s.cfg.TabletHomework != nil && session.rec.owner.ClientType == tabletClient) {
 		session.enableHomework = s.enableHomework
@@ -157,14 +164,15 @@ func respond(w http.ResponseWriter, status int, v any) {
 // A lease belongs to one authenticated terminal (or the separate legacy scope).
 // Pointer identity prevents an old cleanup from releasing any newer lease.
 type sessionLease struct {
-	key      string
-	conn     *websocket.Conn
-	done     chan struct{}
-	released sync.Once
-	route    string
-	revoked  bool
-	cancel   context.CancelFunc
-	homework *Session // Set only when the authenticated homework client reaches ready.
+	key             string
+	conn            *websocket.Conn
+	done            chan struct{}
+	released        sync.Once
+	route           string
+	revoked         bool
+	cancel          context.CancelFunc
+	reminderSession *Session
+	homework        *Session // Set only when the authenticated homework client reaches ready.
 }
 
 func ownerKey(owner Ownership) string {
@@ -216,12 +224,18 @@ func (s *Server) CloseActive(ctx context.Context) error {
 	for _, conn := range conns {
 		conn.Close()
 	}
-	var homeworkErr error
+	var closeErr error
+	if s.macReminders != nil {
+		closeErr = s.macReminders.Close()
+	}
+	if s.tabletReminders != nil {
+		closeErr = errors.Join(closeErr, s.tabletReminders.Close())
+	}
 	if s.homework != nil {
-		homeworkErr = s.homework.close()
+		closeErr = errors.Join(closeErr, s.homework.close())
 	}
 	if s.tabletHomework != nil {
-		homeworkErr = errors.Join(homeworkErr, s.tabletHomework.close())
+		closeErr = errors.Join(closeErr, s.tabletHomework.close())
 	}
 	// Wait for destructive writes even if the shutdown deadline expires.
 	s.clearWG.Wait()
@@ -233,9 +247,9 @@ func (s *Server) CloseActive(ctx context.Context) error {
 		}
 	}
 	if s.memory != nil {
-		return errors.Join(homeworkErr, s.memory.Close(ctx))
+		return errors.Join(closeErr, s.memory.Close(ctx))
 	}
-	return homeworkErr
+	return closeErr
 }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -252,6 +266,11 @@ func (s *Server) Handler() http.Handler {
 		}
 		respond(w, status, map[string]any{"device_identity": 1, "device_memory": s.memory != nil, "memory_ready": s.cfg.MemoryEnabled && s.memoryErr == nil, "ready": s.initErr == nil, "busy": active > 0, "active_sessions": active, "max_sessions": s.cfg.MaxSessions, "capacity_full": active >= s.cfg.MaxSessions, "experiment": "output-asr-live", "backend": "go", "build": s.build, "speaker_test": s.cfg.MemoryOnly, "speaker_enabled": s.cfg.Speaker != nil, "diagnostics_armed": diagnosticArmed, "diagnostics_claimed": diagnosticClaimed, "diagnostics_active": diagnosticActive})
 	})
+	if s.macReminders != nil {
+		for _, path := range []string{"/reminders", "/reminders/claim", "/reminders/receipt", "/reminders/cancel"} {
+			mux.HandleFunc(path, s.macReminderRequest)
+		}
+	}
 	mux.HandleFunc("POST /devices", s.enrollDevice)
 	mux.HandleFunc("POST /pair", func(w http.ResponseWriter, r *http.Request) {
 		if s.initErr != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"familyrobot/internal/homework"
 	"familyrobot/internal/music"
+	"familyrobot/internal/reminder"
 	"familyrobot/internal/speakerlive"
 	"net/url"
 	"os"
@@ -24,6 +25,8 @@ type Config struct {
 	DeviceProfilesPath             string
 	MaxSessions                    int
 	MemoryEnabled                  bool
+	ReminderDevice                 string
+	TabletReminders                func() (reminder.Target, error)
 	HomeworkDevice                 string
 	TabletHomework                 func() (homework.Scope, error)
 	ParallelPlanning               bool
