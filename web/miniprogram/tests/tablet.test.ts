@@ -1000,7 +1000,18 @@ test("only a live capable call and a successful foreground reminder list can opt
       const want = allow ? [{ type:"reminder_ready", session_id:session }] : [];
       assert.deepEqual(events(), want, mode);
       assert.equal(p.data.reminderVoice, false);
+      if (mode === "voice-first") {
+        p.reminders.poll();
+        response(requests.shift(), 503);
+        await tick();
+      }
       msg({ type:"status", code:"reminder_ready" });
+      if (mode === "voice-first") {
+        assert.equal(p.data.reminderVoice, false);
+        p.reminders.poll();
+        response(requests.shift());
+        await tick();
+      }
       assert.equal(p.data.reminderVoice, allow);
       if (allow) {
         if (mode === "list-first") {
@@ -1013,11 +1024,20 @@ test("only a live capable call and a successful foreground reminder list can opt
         assert.deepEqual(events(), want, "only one opt-in per call");
         assert.ok(p.data.calling);
         if (mode === "recovered") {
-          p.reminders.poll();
-          response(requests.shift(), 403);
-          await tick();
-          assert.equal(p.data.reminderVoice, false);
-          assert.ok(p.data.calling);
+          for (const code of [403, 404, 503]) {
+            p.reminders.poll();
+            response(requests.shift(), code);
+            await tick();
+            assert.equal(p.data.reminderVoice, false);
+            assert.ok(p.data.calling);
+            t.mock.timers.tick(10000);
+            const retry = requests.shift();
+            assert.ok(retry?.url.endsWith("/api/tablet/reminders"), "foreground retry " + code);
+            response(retry);
+            await tick();
+            assert.equal(p.data.reminderVoice, true);
+            assert.deepEqual(events(), want, "retry without a second handshake");
+          }
         }
         if (mode === "list-first") {
           p.endCall();

@@ -29,6 +29,7 @@ export class Reminders {
   private receipts = new Map<string, string>();
   private active = false;
   private verified = false;
+  private hadAccess = false;
   onVerified?: () => void;
 
   canDeliver(device: Device) {
@@ -72,6 +73,7 @@ export class Reminders {
 
   hide() {
     this.active = false;
+    this.hadAccess = false;
     this.verified = false;
     this.update({ reminderVoice: false });
     this.epoch++;
@@ -125,7 +127,9 @@ export class Reminders {
     this.task = undefined;
     if ([401, 403, 404].includes(r.statusCode)) {
       this.receipts.clear();
-      this.hide();
+      // An unreadable binding can temporarily look like a disabled feature.
+      // Retry only if this foreground visit already had an authorized list.
+      if (!this.hadAccess || r.statusCode === 401) this.hide();
       if (r.statusCode === 401) {
         try { forget(this.device.device_id); } catch {}
         this.expired();
@@ -146,7 +150,7 @@ export class Reminders {
     const data = await this.request(epoch);
     if (!this.current(epoch) || !Array.isArray(data?.items) || data.items.length > 128) throw Error();
     this.rows = data.items.map(parseRow);
-    this.verified = true;
+    this.hadAccess = this.verified = true;
     this.onVerified?.();
     if (!this.current(epoch)) return;
     this.note = "";
@@ -259,13 +263,14 @@ export class Reminders {
       this.pending = this.completed = undefined;
       this.rows = [];
       this.verified = false;
+      this.update({ reminderVoice: false });
       this.note = error === 429 ? "请等十秒再试。" : "提醒暂时不可用，请稍后再试。";
     } finally {
       if (this.current(epoch)) {
         this.busy = false;
         this.render();
         if (this.completed) this.flush();
-        else this.timer = setTimeout(() => this.poll(), 3000);
+        else this.timer = setTimeout(() => this.poll(), this.verified ? 3000 : 10000);
       }
     }
   }

@@ -100,8 +100,9 @@ Page({
       if (session === undefined) this.homework.read(true);
       else this.homework.open(session);
     }, () => this.reminders?.interrupt(), this.reminders);
-    call.onReminderAccepted = () => {
-      if (this.call === call && this.active) this.setData({ reminderVoice: true });
+    call.onReminderAvailability = (reminderVoice: boolean) => {
+      if (this.call === call && this.active && this.data.reminderVoice !== reminderVoice)
+        this.setData({ reminderVoice });
     };
     this.call = call;
     call.start();

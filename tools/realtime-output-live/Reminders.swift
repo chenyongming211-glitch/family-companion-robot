@@ -114,9 +114,13 @@ final class ReminderInbox {
     private var choice: Choice?
     private var verified = false
 
+    func canAdvertise(_ accepted: ReminderEndpoint?, endpoint: ReminderEndpoint, hasVoice: Bool) -> Bool {
+        verified && isCurrent() && hasVoice && accepted == endpoint
+    }
+
     // The live socket and the foreground list can be ready in either order.
     func accept(_ pending: inout ReminderOffer?, endpoint: ReminderEndpoint, hasVoice: Bool) -> [String:String]? {
-        guard verified, isCurrent(), hasVoice, let offer = pending, offer.endpoint == endpoint else { return nil }
+        guard let offer = pending, canAdvertise(offer.endpoint, endpoint: endpoint, hasVoice: hasVoice) else { return nil }
         pending = nil
         return ["type":"reminder_ready", "session_id":offer.session]
     }

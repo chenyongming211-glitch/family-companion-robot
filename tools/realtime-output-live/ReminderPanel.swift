@@ -22,10 +22,15 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
     private var visible = false
     private let resize: (Bool) -> Void
     private var pendingOffer: ReminderOffer?
+    private var requested, acknowledged: ReminderEndpoint?
+    var voiceAvailability: ((Bool) -> Void)?
     weak var client: LiveClient? {
         willSet {
             if newValue !== client {
                 pendingOffer = nil
+                requested = nil
+                acknowledged = nil
+                voiceAvailability?(false)
                 inbox?.interrupt()
             }
         }
@@ -36,10 +41,23 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
         enableVoiceIfReady()
     }
 
+    func accepted() {
+        acknowledged = requested
+        requested = nil
+        updateVoiceHint()
+    }
+
+    private func updateVoiceHint() {
+        guard let current, let inbox, client != nil else { voiceAvailability?(false); return }
+        voiceAvailability?(inbox.canAdvertise(acknowledged, endpoint: current,
+                                              hasVoice: AVSpeechSynthesisVoice(language:"zh-CN") != nil))
+    }
+
     private func enableVoiceIfReady() {
         guard pendingOffer != nil, let client, let current, let inbox,
               let event = inbox.accept(&pendingOffer, endpoint: current,
                                        hasVoice: AVSpeechSynthesisVoice(language:"zh-CN") != nil) else { return }
+        requested = current
         client.acceptReminders(event)
     }
 
@@ -105,6 +123,7 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func hideContents() {
+        voiceAvailability?(false)
         rendered = []
         menu.removeAllItems()
         bar.isHidden = true
@@ -138,6 +157,7 @@ final class ReminderPanel: NSObject, AVSpeechSynthesizerDelegate {
         }
         guard let inbox, let current, active(current) else { clear(); return }
         enableVoiceIfReady()
+        updateVoiceHint()
         let rows = inbox.items.reversed()
         let show = !rows.isEmpty || inbox.uncertain
         bar.isHidden = !show

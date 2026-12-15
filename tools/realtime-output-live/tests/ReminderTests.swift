@@ -144,6 +144,15 @@ struct ReminderTests {
         check(take(other) == nil, "credential changed")
         check(take() == ["type":"reminder_ready","session_id":item], "no scoped handshake")
         check(take() == nil, "duplicate handshake")
+        func shows(_ accepted: ReminderEndpoint?, voice: Bool = true) -> Bool {
+            box.canAdvertise(accepted, endpoint: api, hasVoice: voice)
+        }
+        check(shows(api), "healthy acknowledged session")
+        check(!shows(nil) && !shows(other), "unacknowledged or stale endpoint")
+        check(!shows(api,voice:false), "voice no longer available")
+        active = false
+        check(!shows(api), "hidden acknowledged session")
+        active = true
         pending = offer(ready)
         box.suspend()
         check(take() == nil, "resumed without reauthentication")
@@ -151,8 +160,10 @@ struct ReminderTests {
         denied = true
         await box.poll()
         check(take() == nil, "revoked list")
+        check(!shows(api), "stale hint after denial")
         denied = false
         await box.poll()
+        check(shows(api), "missing hint after recovery")
         check(take() != nil, "new call after recovery")
     }
 

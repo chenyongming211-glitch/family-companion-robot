@@ -67,6 +67,12 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let panel = ReminderPanel(url: url, profile: deviceProfile) { shown in
                 noteBottom.constant = shown ? -56 : -22
             }
+            panel.voiceAvailability = { [weak self] available in
+                guard let self else { return }
+                self.note.stringValue = available
+                    ? "可用语音设置本机一次性提醒（北京时间）。请保持窗口在前台并联网，锁屏或退出可能错过。"
+                    : self.defaultNote
+            }
             reminders = panel
             content.addSubview(panel.bar)
             NSLayoutConstraint.activate([
@@ -170,7 +176,7 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 client.reminderAccepted = { [weak self, weak client] in DispatchQueue.main.async {
                     guard let self, let client, self.client === client, token == self.generation,
                           self.button.isEnabled, !self.closing else { return }
-                    self.note.stringValue = "可用语音设置本机一次性提醒（北京时间）。请保持窗口在前台并联网，锁屏或退出可能错过。"
+                    self.reminders?.accepted()
                 } }
                 client.interruptReminder = { [weak self, weak client] in DispatchQueue.main.async {
                     guard let self, let client, self.client === client else { return }
@@ -202,7 +208,6 @@ final class LiveApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 guard let self, token == self.generation else { return }
                 self.closeStudy()
                 self.reminders?.client = nil
-                if !self.speakerTest { self.note.stringValue = self.defaultNote }
                 self.client = nil; self.button.title = "开始对话"; self.button.isEnabled = true
                 self.speakerSwitch.isEnabled = true; self.speakerLabel.stringValue = "本次发言：—"
                 if success { self.label.stringValue = "已停止收音，可以再次开始。" }

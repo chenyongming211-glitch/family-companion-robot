@@ -29,7 +29,8 @@ export class VoiceCall {
   private device?: ReturnType<typeof binding>;
   private reminderOffered = false;
   private awaitingReminders = false;
-  onReminderAccepted?: () => void;
+  private acknowledged = false;
+  onReminderAvailability?: (available: boolean) => void;
   private reminders?: Reminders;
   private interruptReminder: () => void;
   private quietAfter = 0;
@@ -45,8 +46,13 @@ export class VoiceCall {
   }
 
   enableReminders() {
-    if (this.closed || !this.reminderOffered || !this.sequence || this.context?.state !== "running" ||
-        !this.device || !this.reminders?.canDeliver(this.device)) return;
+    if (this.closed || !this.sequence || !this.device) return;
+    const available = this.context?.state === "running" && !!this.reminders?.canDeliver(this.device);
+    if (this.acknowledged) {
+      this.onReminderAvailability?.(available);
+      return;
+    }
+    if (!this.reminderOffered || !available) return;
     this.reminderOffered = false;
     this.awaitingReminders = true;
     this.send(JSON.stringify({ type: "reminder_ready", session_id: this.session }));
@@ -143,7 +149,8 @@ export class VoiceCall {
       }
       if (e.code === "reminder_ready" && this.awaitingReminders) {
         this.awaitingReminders = false;
-        if (this.device && this.reminders?.canDeliver(this.device)) this.onReminderAccepted?.();
+        this.acknowledged = true;
+        this.enableReminders();
       }
       if (e.code === "homework_changed") this.homework();
       if (e.code === "turn_failed") this.update(true, "这次没能回答，请再说一遍。");
