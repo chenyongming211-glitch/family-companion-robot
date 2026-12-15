@@ -154,6 +154,9 @@ func (s *Store) Close() error {
 // uncommitted change. A failed directory sync can follow a successful rename,
 // so block further use until reopen instead of reissuing an uncertain claim.
 func (s *Store) update(who *Target, edit func(*ledger, time.Time) error) error {
+	return s.updateIf(who, nil, edit)
+}
+func (s *Store) updateIf(who *Target, current func() bool, edit func(*ledger, time.Time) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.failed {
@@ -170,12 +173,15 @@ func (s *Store) update(who *Target, edit func(*ledger, time.Time) error) error {
 	if next.Target != active {
 		next = ledger{Target: active}
 	}
+	// The session check may wait for file I/O. Use the clock only after
+	// authorization, including when advancing cancellation deadlines.
+	authorized := who != nil && active.valid() && *who == active && (current == nil || current())
 	now := time.Now().UTC()
 	next.Items = slices.Clone(next.Items)
 	next.Retired = slices.Clone(next.Retired)
 	next.advance(now)
 	if who != nil {
-		if !active.valid() || *who != active {
+		if !authorized {
 			err = ErrForbidden
 		} else {
 			err = edit(&next, now)
@@ -227,10 +233,7 @@ func (s *Store) Schedule(who Target, req Request) (Item, error) {
 // store and its authority lookup. The guard must not reenter this store.
 func (s *Store) ScheduleIf(who Target, req Request, current func() bool) (Item, error) {
 	var result Item
-	err := s.update(&who, func(d *ledger, now time.Time) error {
-		if current != nil && !current() {
-			return ErrForbidden
-		}
+	err := s.updateIf(&who, current, func(d *ledger, now time.Time) error {
 		req.Due = req.Due.UTC()
 		if !req.valid() {
 			return ErrInvalid
@@ -282,10 +285,7 @@ func (s *Store) Cancel(who Target, id string) (Item, error) {
 // CancelIf follows the same admission rule as ScheduleIf.
 func (s *Store) CancelIf(who Target, id string, current func() bool) (Item, error) {
 	var result Item
-	err := s.update(&who, func(d *ledger, now time.Time) error {
-		if current != nil && !current() {
-			return ErrForbidden
-		}
+	err := s.updateIf(&who, current, func(d *ledger, now time.Time) error {
 		for i := range d.Items {
 			r := &d.Items[i]
 			if r.ID != id {

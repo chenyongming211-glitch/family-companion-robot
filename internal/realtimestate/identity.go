@@ -232,6 +232,9 @@ func (p *Product) snapshot(cfg map[string]any, context string, connected bool) (
 	caps = append(caps, namedCapability{"recent_conversation", capability{"testing", "当前会话近期已播文字；识别和回忆可能有误"}}, namedCapability{"story_resume", capability{"testing", "插话后结合已播内容语义续讲，非精确逐字原稿恢复"}})
 	for _, pair := range [][2]string{{"full_history_search", "查询全部通话档案"}, {"cross_session_memory", "跨会话长期记忆"}, {"reminders", "设置并执行提醒或闹钟"}, {"image_analysis", "当前没有拍照、图片上传、查看或分析通道"}, {"live_information", "联网检索、实时天气或新闻查询"}, {"device_control", "控制音量、亮度、家电等设备"}, {"physical_actions", "移动、拿取等实体动作"}} {
 		value := capability{"not_connected", pair[1]}
+		if pair[0] == "reminders" && connected && cfg["reminders_enabled"] == true {
+			value = capability{"available", "本机一次性提醒的设置、查询和取消"}
+		}
 		if pair[0] == "image_analysis" && connected && cfg["homework_enabled"] == true {
 			value = capability{"available", "电脑端选图检查一道题并在窗口查看提示"}
 			if cfg["homework_tablet"] == true {
@@ -326,9 +329,13 @@ func (p *Product) InstructionsFor(cfg map[string]any, context string, connected 
 		return "", err
 	}
 	available, unavailable := []string{}, []string{}
+	reminderGuidance := "提醒可以讨论安排，由用户自己在手机或闹钟上设置，不会由你到时主动提醒。\n"
 	screenGuidance := ""
 	imageGuidance := "这个入口只有语音输入。图片相关可以请用户口述画面，基于描述交流；照片无法传给你看。"
 	for _, cap := range snapshot.Capabilities {
+		if cap.key == "reminders" && cap.value.Status == "available" {
+			reminderGuidance = "可以介绍本机一次性提醒。只支持本人、北京时间、应用保持前台联网。锁屏、退出或离线无法保证播报。普通聊天不能声称已保存、取消、查询或送达提醒，必须以专门操作的结果为准。\n"
+		}
 		if cap.key == "image_analysis" && cap.value.Status == "available" {
 			imageGuidance = "电脑对话窗口可用“选题图”选一道题，预览确认后点“检查”才会上传，改好后可点“改后再查”。提示或补拍要求显示在窗口里。"
 			if cfg["homework_tablet"] == true {
@@ -390,7 +397,7 @@ func (p *Product) InstructionsFor(cfg map[string]any, context string, connected 
 		modelOrigin +
 		fmt.Sprintf("当前可用：%s。当前没有接入：%s。\n", availableText, strings.Join(unavailable, "、")) +
 		memoryInstruction +
-		imageGuidance + "提醒可以讨论安排，由用户自己在手机或闹钟上设置，不会由你到时主动提醒。\n" +
+		imageGuidance + reminderGuidance +
 		screenGuidance +
 		"依据上述事实自然介绍，问到哪项就回答哪项；普通聊天直接交流，不反复自我介绍。" +
 		formalIdentity +

@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"familyrobot/internal/realtimestate"
 	"familyrobot/internal/reminder"
 )
 
@@ -329,4 +330,91 @@ func TestReminderVoiceRevoke(t *testing.T) {
 		t.Fatal("unauthorized confirmation accepted")
 	}
 	h.noPrivateRecords()
+}
+
+func TestReminderVoiceCarryBeforePlayback(t *testing.T) {
+	for _, extra := range []bool{false, true} {
+		t.Run(fmt.Sprint(extra), func(t *testing.T) {
+			h, _ := voiceFixture(t, false)
+			h.planReminder("start", "private-start", reminderExample, "")
+			ws, _ := h.privateReply()
+			sendHomeworkAudio(t, ws, 1, true)
+			id, n := h.readAudio("end")
+			h.capture("a")
+			s := h.session
+			if err := s.receiveReceipt(map[string]any{"id": id, "accepted": n, "completed": n, "terminal": "played", "basis": "CoreAudio_dataPlayedBack"}); err != nil {
+				t.Fatal(err)
+			}
+			text := "private-我确认创建这个提醒"
+			if err := s.previewInput(map[string]any{"item_id": "a", "text": text}); err != nil {
+				t.Fatal(err)
+			}
+			h.capture("b")
+			h.final("a", text)
+			if extra {
+				if err := s.previewInput(map[string]any{"item_id": "b", "text": "这次"}); err != nil {
+					t.Fatal(err)
+				}
+				h.capture("c")
+				h.final("b", "")
+				h.final("c", "")
+			} else {
+				h.final("b", "")
+			}
+			h.chooseReminder(text, `{"intent":"confirm"}`, "")
+			h.reminderResult("clarify")
+			if len(h.reminders()) != 0 {
+				t.Fatal("carried pre-playback confirmation scheduled")
+			}
+			h.noPrivateRecords()
+		})
+	}
+}
+
+func TestReminderVoiceDeadlineWhileAuthorizing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		target := reminder.Target{Owner: "test", Device: "mac"}
+		store, err := reminder.Open(t.TempDir(), func() (reminder.Target, error) { return target, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		var reads int
+		v := voiceReminders{store, target, func() bool {
+			reads++
+			if reads == 2 {
+				time.Sleep(10 * time.Millisecond)
+			}
+			return true
+		}}
+		now := time.Now()
+		p := &reminderProposal{action: "create", until: now.Add(90 * time.Second), item: reminder.Item{Request: reminder.Request{Key: "near", Zone: "Asia/Shanghai", Due: now.Add(5 * time.Millisecond), Text: "private-near", Recipient: "self"}}}
+		out, _ := v.apply(context.Background(), reminderPlan{action: "confirm", proposal: p})
+		rows, err := store.List(target)
+		if err != nil || out["status"] != "unverified" || len(rows) != 0 {
+			t.Fatal("scheduled a past time after authority delay", out, err)
+		}
+	})
+}
+
+func TestReminderVoiceAvailability(t *testing.T) {
+	h, auth := voiceFixture(t, true)
+	s := h.session
+	for _, step := range []struct{ ready, authorized, connected bool }{
+		{true, true, true}, {false, true, true}, {true, false, true}, {true, true, false},
+	} {
+		s.mu.Lock()
+		s.reminderReady = step.ready
+		s.mu.Unlock()
+		auth.unreadable.Store(!step.authorized)
+		facts := s.sessionFacts()
+		prompt, err := s.product.InstructionsFor(facts, realtimestate.ContextFor(nil), step.connected, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := step.ready && step.authorized && step.connected
+		if strings.Contains(prompt, "本机一次性提醒") != want || strings.Contains(prompt, "不会由你到时主动提醒") == want {
+			t.Errorf("wrong capability %v", step)
+		}
+	}
 }

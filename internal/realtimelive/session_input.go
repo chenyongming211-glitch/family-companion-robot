@@ -251,6 +251,11 @@ func (s *Session) startInput(event map[string]any) error {
 			p.proposal = s.proposal
 		}
 	}
+	// A late final or an empty tail may promote the earliest clause.
+	// Never grant it confirmation rights acquired by a later capture.
+	if carryFrom != nil && carryFrom.proposal != p.proposal {
+		p.proposal = nil
+	}
 	if topic != nil {
 		p.homeworkLast = s.lastPlaybackLocked(topic)
 		active := topic.service.pending.Load()

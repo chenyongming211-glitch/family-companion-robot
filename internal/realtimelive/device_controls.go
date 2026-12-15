@@ -387,6 +387,12 @@ func (s *Session) updateControlContext(rt *liveTurn, result ControlResult, err e
 
 func (s *Session) sessionFacts() map[string]any {
 	facts := s.voiceRouteFacts()
+	s.mu.Lock()
+	ready := s.reminderReady
+	s.mu.Unlock()
+	if ready && s.reminders != nil && s.reminders.allowed() {
+		facts["reminders_enabled"] = true
+	}
 	if s.homeworkPanel.Load() && s.homeworkActive != nil && s.homeworkActive() {
 		facts["homework_enabled"] = true
 		if s.rec.owner.ClientType == tabletClient {
