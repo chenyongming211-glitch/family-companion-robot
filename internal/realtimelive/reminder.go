@@ -77,18 +77,21 @@ func (s *Server) attachReminderSession(session *Session) {
 // Foreground pickup remains available with the microphone off. Never
 // start a competing prompt during admission, speech, or an outstanding drain.
 func (s *Server) reminderBusy(id string) bool {
-	s.mu.Lock()
-	l := s.leases[id]
-	if l == nil {
-		s.mu.Unlock()
-		return false
-	}
-	session, revoked := l.reminderSession, l.revoked
-	s.mu.Unlock()
-	if session == nil || revoked {
+	if !s.mu.TryLock() {
 		return true
 	}
-	session.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping {
+		return true
+	}
+	l := s.leases[id]
+	if l == nil {
+		return false
+	}
+	session := l.reminderSession
+	if session == nil || l.revoked || !session.mu.TryLock() {
+		return true
+	}
 	defer session.mu.Unlock()
 	if session.ctx.Err() != nil || session.activeOutputLocked() || session.lastInput != nil {
 		return true
@@ -184,7 +187,7 @@ func (s *Server) serveReminders(w http.ResponseWriter, r *http.Request, o Owners
 		}
 		out = map[string]any{"items": items}
 	case "/reminders/claim":
-		item, err = store.Claim(who, s.reminderBusy(who.Device))
+		item, err = store.Claim(who, func() bool { return !s.reminderBusy(who.Device) })
 		if item.ID == "" {
 			out = map[string]string{"status": "empty"}
 		} else {

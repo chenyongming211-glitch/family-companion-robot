@@ -70,6 +70,7 @@ func TestTabletReminderGateway(t *testing.T) {
 		}
 	}
 	send("GET", "", ticket, 401)
+	send("GET", "/claim", ticket, 401)
 	send("GET", "?other=x", credential, 400)
 	send("POST", "", credential, 405)
 	send("GET", "/claim", credential, 405)

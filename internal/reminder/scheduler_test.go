@@ -16,6 +16,7 @@ var home = Target{Owner: "wechat_tablet:home", Device: "tablet-a"}
 func request(key string, at time.Time) Request {
 	return Request{Key: key, Recipient: "我", Zone: "Asia/Shanghai", Due: at, Text: "整理书包"}
 }
+func available() bool          { return true }
 func enabled() (Target, error) { return home, nil }
 func mustOpen(t *testing.T, dir string, resolve func() (Target, error)) *Store {
 	t.Helper()
@@ -86,7 +87,7 @@ func TestReminderSchedule(t *testing.T) {
 		if _, err := s.Schedule(home, retry); !errors.Is(err, ErrConflict) {
 			t.Fatal("accepted different payload for same key", err)
 		}
-		if item, err := s.Claim(home, false); err != nil || item != (Item{}) {
+		if item, err := s.Claim(home, available); err != nil || item != (Item{}) {
 			t.Fatal("early claim", err)
 		}
 		if _, err := s.Cancel(home, "missing"); !errors.Is(err, ErrConflict) {
@@ -122,7 +123,7 @@ func TestSchedulerWithoutConversation(t *testing.T) {
 		if err != nil || len(state.Items) != 1 || state.Items[0].Status != Due || !state.Items[0].TriggeredAt.Equal(due) {
 			t.Fatal("idle scheduler did not fire at due time", err)
 		}
-		if item, err := s.Claim(home, true); err != nil || item != (Item{}) {
+		if item, err := s.Claim(home, func() bool { return false }); err != nil || item != (Item{}) {
 			t.Fatal("interrupted ongoing speech", err)
 		}
 		move(2 * time.Second)
@@ -132,7 +133,7 @@ func TestSchedulerWithoutConversation(t *testing.T) {
 		if got, err := s.Schedule(home, req); err != nil || got.ID != first.ID || got.Status != Due {
 			t.Fatal("late retry scheduled again", err)
 		}
-		claim, err := s.Claim(home, false)
+		claim, err := s.Claim(home, available)
 		if err != nil || claim.Status != Claimed || claim.ID != first.ID || claim.DeliveryID == "" {
 			t.Fatal("claim", err)
 		}
@@ -143,7 +144,7 @@ func TestSchedulerWithoutConversation(t *testing.T) {
 			t.Fatal(err)
 		}
 		s = mustOpen(t, dir, enabled)
-		if got, err := s.Claim(home, false); err != nil || got != (Item{}) {
+		if got, err := s.Claim(home, available); err != nil || got != (Item{}) {
 			t.Fatal("claimed again after restart", err)
 		}
 		if one(t, s, Claimed).DeliveryID != claim.DeliveryID {
@@ -201,7 +202,7 @@ func TestSchedulerMissesAndCancellation(t *testing.T) {
 				case "claimed", "received":
 					want = Unconfirmed
 					var err error
-					claim, err = s.Claim(home, false)
+					claim, err = s.Claim(home, available)
 					if err != nil || claim.DeliveryID == "" {
 						t.Fatal(err)
 					}
@@ -222,7 +223,7 @@ func TestSchedulerMissesAndCancellation(t *testing.T) {
 				if _, err := s.Receipt(home, claim.DeliveryID, Played); !errors.Is(err, ErrConflict) {
 					t.Error("late receipt changed terminal state")
 				}
-				if x, err := s.Claim(home, false); err != nil || x != (Item{}) {
+				if x, err := s.Claim(home, available); err != nil || x != (Item{}) {
 					t.Fatal("automatic replay", err)
 				}
 				s.Close()
@@ -262,7 +263,7 @@ func TestReminderBindingAndFailure(t *testing.T) {
 		if _, e := s.Cancel(wrong, a.ID); !errors.Is(e, ErrForbidden) {
 			t.Error("cross-binding cancellation")
 		}
-		if _, e := s.Claim(wrong, false); !errors.Is(e, ErrForbidden) {
+		if _, e := s.Claim(wrong, available); !errors.Is(e, ErrForbidden) {
 			t.Error("cross-binding claim")
 		}
 		if _, e := s.Receipt(wrong, "x", Received); !errors.Is(e, ErrForbidden) {
@@ -314,7 +315,7 @@ func TestReminderDurabilityAndClaimRace(t *testing.T) {
 		results := make(chan Item, 16)
 		for range cap(results) {
 			go func() {
-				item, err := s.Claim(home, false)
+				item, err := s.Claim(home, available)
 				if err != nil {
 					t.Error(err)
 				}
@@ -347,7 +348,7 @@ func TestReminderDurabilityAndClaimRace(t *testing.T) {
 		}
 		newer := mustOpen(t, dir, enabled)
 		defer newer.Close()
-		if item, err := newer.Claim(home, false); err != nil || item != (Item{}) {
+		if item, err := newer.Claim(home, available); err != nil || item != (Item{}) {
 			t.Fatal("overlapping delivery after restart", first.ID, err)
 		}
 	})

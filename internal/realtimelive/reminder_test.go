@@ -250,3 +250,70 @@ func TestReminderServiceSpeechBusy(t *testing.T) {
 	session.cancel()
 	check(true)
 }
+
+// A slow authority read can span both a user starting to talk and a deadline.
+// A pickup must observe an instant that is both due and idle.
+func TestReminderServiceBusyDuringAuthorityRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		target := reminder.Target{Owner: "wechat_tablet:home", Device: tabletFixtureID}
+		entered, release := make(chan struct{}), make(chan struct{})
+		checks := 0
+		cfg := Config{TabletReminders: func() (reminder.Target, error) {
+			if checks > 0 {
+				checks--
+				if checks == 0 {
+					close(entered)
+					<-release
+				}
+			}
+			return target, nil
+		}}
+		app := NewServer(cfg, nil, t.TempDir(), "test")
+		defer app.CloseActive(context.Background())
+		session := &Session{ctx: context.Background()}
+		app.mu.Lock()
+		l := app.reserveLocked(target.Device)
+		l.reminderSession = session
+		app.mu.Unlock()
+		defer app.releaseLease(l)
+		if _, err := app.tabletReminders.Schedule(target, reminder.Request{Key: "late", Recipient: "我", Text: "整理书包", Zone: "Asia/Shanghai", Due: time.Now().Add(500 * time.Millisecond)}); err != nil {
+			t.Fatal(err)
+		}
+		checks = 2 // request binding, then locked store validation
+		claim := func() string {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest("POST", "/tablet/reminders/claim", nil)
+			req.Header.Set("X-Tablet-ID", target.Device)
+			app.TabletReminderHandler().ServeHTTP(w, req)
+			if w.Code != 200 {
+				t.Error("claim failed", w.Code)
+			}
+			return w.Body.String()
+		}
+		done := make(chan string, 1)
+		go func() { done <- claim() }()
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			close(release)
+			t.Fatal("no authorization check")
+		}
+		session.mu.Lock()
+		session.lastInput = &pendingInput{}
+		session.mu.Unlock()
+		<-time.After(500 * time.Millisecond)
+		close(release)
+		if got := <-done; !strings.Contains(got, "empty") {
+			t.Fatal("claimed from stale idle state")
+		}
+		session.mu.Lock()
+		session.lastInput = nil
+		session.mu.Unlock()
+		if got := claim(); !strings.Contains(got, "delivery_id") {
+			t.Fatal("idle pickup lost")
+		}
+		if got := claim(); !strings.Contains(got, "empty") {
+			t.Fatal("idle pickup repeated")
+		}
+	})
+}

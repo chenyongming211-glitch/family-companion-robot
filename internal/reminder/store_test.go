@@ -31,7 +31,7 @@ func TestReminderBindingChangeWhileSaving(t *testing.T) {
 		add(t, s, request("a", time.Now().Add(time.Second)))
 		move(time.Second)
 		revokeOnRead = 2
-		got, err := s.Claim(home, false)
+		got, err := s.Claim(home, available)
 		if !errors.Is(err, ErrForbidden) || got != (Item{}) {
 			t.Error("revoked target received delivery")
 		}
@@ -122,7 +122,7 @@ func TestReminderFailedClaimNeverConfirms(t *testing.T) {
 		if err := s.records.Close(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if item, err := s.Claim(home, false); !errors.Is(err, ErrUnavailable) || item != (Item{}) {
+		if item, err := s.Claim(home, available); !errors.Is(err, ErrUnavailable) || item != (Item{}) {
 			t.Fatal("unpersisted delivery handed out")
 		}
 		if s.data.Items[0].Status != Due {
@@ -201,7 +201,7 @@ func TestReminderClockRollback(t *testing.T) {
 		s.mu.Lock()
 		s.data.advance(future)
 		s.mu.Unlock()
-		if got, err := s.Claim(home, false); err != nil || got != (Item{}) {
+		if got, err := s.Claim(home, available); err != nil || got != (Item{}) {
 			t.Error("claimed before original deadline")
 		}
 	})

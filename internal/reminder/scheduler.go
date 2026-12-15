@@ -65,12 +65,9 @@ func (d *ledger) advance(now time.Time) {
 
 // Claim returns the oldest eligible reminder, or a zero Item. Persist a
 // unique delivery before exposing it. A lost response cannot cause auto-replay.
-func (s *Store) Claim(who Target, busy bool) (Item, error) {
+func (s *Store) Claim(who Target, ready func() bool) (Item, error) {
 	var result Item
 	err := s.update(&who, func(d *ledger, now time.Time) error {
-		if busy {
-			return nil
-		}
 		var first *Item
 		for i := range d.Items {
 			r := &d.Items[i]
@@ -81,7 +78,9 @@ func (s *Store) Claim(who Target, busy bool) (Item, error) {
 				first = r
 			}
 		}
-		if first != nil {
+		// Readiness must be checked after locked authorization and the due
+		// transition. The callback must not block or re-enter the store.
+		if first != nil && ready != nil && ready() {
 			first.Status, first.DeliveryID, first.ClaimedAt = Claimed, token(), now
 			result = *first
 		}
