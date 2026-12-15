@@ -47,7 +47,7 @@ func TestReminderDeclinesInvalidSnapshots(t *testing.T) {
 	s := mustOpen(t, dir, enabled)
 	r := add(t, s, request("a", time.Now().Add(time.Hour)))
 	s.Close()
-	for _, mode := range []string{"rearmed", "duplicate", "bad state", "missing id", "overflow", "unknown version"} {
+	for _, mode := range []string{"rearmed", "duplicate", "bad state", "missing id", "overflow", "unknown status"} {
 		t.Run(mode, func(t *testing.T) {
 			items := []Item{r}
 			switch mode {
@@ -61,7 +61,7 @@ func TestReminderDeclinesInvalidSnapshots(t *testing.T) {
 				items[0].ID = ""
 			case "overflow":
 				items[0].Text = strings.Repeat("a", 513)
-			case "unknown version":
+			case "unknown status":
 				items[0].Status = "future"
 			}
 			raw, err := json.Marshal(ledger{Target: home, Items: items})
@@ -145,6 +145,64 @@ func TestReminderListAfterTransitionIsACopy(t *testing.T) {
 		rows[0].Text = "changed"
 		if one(t, s, Due).Text != starting.Text {
 			t.Fatal("mutable state exposed after transition")
+		}
+	})
+}
+
+// An old client retry must not revive a canceled reminder beyond the
+// visible history window, even if the server was offline throughout.
+func TestReminderCanceledBeyondHistory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		s := mustOpen(t, dir, enabled)
+		req := request("old-request", time.Now().Add(30*24*time.Hour))
+		first := add(t, s, req)
+		if _, err := s.Cancel(home, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		move(8 * 24 * time.Hour)
+		next := mustOpen(t, dir, enabled)
+		defer next.Close()
+		if rows, err := next.List(home); err != nil || len(rows) != 0 {
+			t.Fatal("expired content still visible")
+		}
+		if _, err := next.Schedule(home, req); !errors.Is(err, ErrConflict) {
+			t.Error("revived canceled reminder", err)
+		}
+		snapshot, err := next.records.Load(context.Background(), ledgerKey)
+		if err != nil || strings.Contains(string(snapshot.Data), req.Text) || strings.Contains(string(snapshot.Data), req.Key) {
+			t.Error("expired cancellation retained raw content", err)
+		}
+		req.Key = "new-request"
+		add(t, next, req)
+		next.Close()
+		move(23 * 24 * time.Hour)
+		final := mustOpen(t, dir, enabled)
+		defer final.Close()
+		if one(t, final, Missed).Key != "new-request" {
+			t.Fatal("wrong reminder triggered")
+		}
+	})
+}
+
+func TestReminderClockRollback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := mustOpen(t, t.TempDir(), enabled)
+		defer s.Close()
+		future := time.Now().UTC().Add(time.Hour)
+		item := add(t, s, request("future", future))
+		item.Status, item.TriggeredAt = Due, time.Now().UTC()
+		raw, _ := json.Marshal(ledger{Target: home, Items: []Item{item}})
+		if _, err := decode(raw); !errors.Is(err, recordstore.ErrCorrupt) {
+			t.Error("accepted premature trigger")
+		}
+		// Simulate a consistent already-fired snapshot after the clock rolled back.
+		s.mu.Lock()
+		s.data.advance(future)
+		s.mu.Unlock()
+		if got, err := s.Claim(home, false); err != nil || got != (Item{}) {
+			t.Error("claimed before original deadline")
 		}
 	})
 }

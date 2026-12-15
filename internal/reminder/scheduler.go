@@ -1,6 +1,7 @@
 package reminder
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"slices"
 	"time"
@@ -50,7 +51,16 @@ func (d *ledger) advance(now time.Time) {
 			r.Status, r.FinishedAt = Unconfirmed, now
 		}
 	}
-	d.Items = slices.DeleteFunc(d.Items, func(r Item) bool { return !r.FinishedAt.IsZero() && !now.Before(r.FinishedAt.Add(historyWindow)) })
+	d.Retired = slices.DeleteFunc(d.Retired, func(r withdrawn) bool { return !now.Before(r.Until) })
+	d.Items = slices.DeleteFunc(d.Items, func(r Item) bool {
+		if r.FinishedAt.IsZero() || now.Before(r.FinishedAt.Add(historyWindow)) {
+			return false
+		}
+		if r.Status == Canceled && now.Before(r.Due) {
+			d.Retired = append(d.Retired, withdrawn{KeyHash: sha256.Sum256([]byte(r.Key)), Until: r.Due})
+		}
+		return true
+	})
 }
 
 // Claim returns the oldest eligible reminder, or a zero Item. Persist a
@@ -67,7 +77,7 @@ func (s *Store) Claim(who Target, busy bool) (Item, error) {
 			if r.inFlight() {
 				return nil
 			}
-			if r.Status == Due && (first == nil || r.Due.Before(first.Due)) {
+			if r.Status == Due && !now.Before(r.Due) && (first == nil || r.Due.Before(first.Due)) {
 				first = r
 			}
 		}
@@ -128,6 +138,9 @@ func (r Item) consistent() bool {
 		return false
 	}
 	fired := !r.TriggeredAt.IsZero()
+	if fired && r.TriggeredAt.Before(r.Due) {
+		return false
+	}
 	claimed := !r.ClaimedAt.IsZero()
 	received := !r.ReceivedAt.IsZero()
 	played := !r.PlayedAt.IsZero()

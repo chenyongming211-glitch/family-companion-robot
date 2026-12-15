@@ -5,6 +5,7 @@ package reminder
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -47,9 +48,17 @@ type Item struct {
 	ID, Status, DeliveryID                                   string
 	TriggeredAt, ClaimedAt, ReceivedAt, PlayedAt, FinishedAt time.Time
 }
+
+// Keep only a key hash for a long-range cancellation once the visible
+// history expires. Otherwise a delayed retry can arm the same request.
+type withdrawn struct {
+	KeyHash [32]byte
+	Until   time.Time
+}
 type ledger struct {
-	Target Target
-	Items  []Item
+	Retired []withdrawn
+	Target  Target
+	Items   []Item
 }
 
 type Store struct {
@@ -76,16 +85,23 @@ func token() string {
 
 func decode(raw []byte) (ledger, error) {
 	var d ledger
-	if json.Unmarshal(raw, &d) != nil || !d.Target.valid() || d.Items == nil || len(d.Items) > maxItems {
+	if json.Unmarshal(raw, &d) != nil || !d.Target.valid() || d.Items == nil || len(d.Items)+len(d.Retired) > maxItems {
 		return ledger{}, recordstore.ErrCorrupt
 	}
-	keys, ids := map[string]bool{}, map[string]bool{}
-	active := false
-	for _, r := range d.Items {
-		if !r.valid() || keys[r.Key] || ids[r.ID] || !r.consistent() || r.DeliveryID != "" && ids[r.DeliveryID] || r.DeliveryID == r.ID || active && r.inFlight() {
+	keys, ids := map[[32]byte]bool{}, map[string]bool{}
+	for _, r := range d.Retired {
+		if r.Until.IsZero() || keys[r.KeyHash] {
 			return ledger{}, recordstore.ErrCorrupt
 		}
-		keys[r.Key], ids[r.ID] = true, true
+		keys[r.KeyHash] = true
+	}
+	active := false
+	for _, r := range d.Items {
+		hash := sha256.Sum256([]byte(r.Key))
+		if !r.valid() || keys[hash] || ids[r.ID] || !r.consistent() || r.DeliveryID != "" && ids[r.DeliveryID] || r.DeliveryID == r.ID || active && r.inFlight() {
+			return ledger{}, recordstore.ErrCorrupt
+		}
+		keys[hash], ids[r.ID] = true, true
 		if r.DeliveryID != "" {
 			ids[r.DeliveryID] = true
 		}
@@ -143,7 +159,7 @@ func (s *Store) update(who *Target, edit func(*ledger, time.Time) error) error {
 	if s.closed || s.failed {
 		return ErrUnavailable
 	}
-	if who == nil && len(s.data.Items) == 0 {
+	if who == nil && len(s.data.Items) == 0 && len(s.data.Retired) == 0 {
 		return nil
 	}
 	active, err := s.resolve()
@@ -156,6 +172,7 @@ func (s *Store) update(who *Target, edit func(*ledger, time.Time) error) error {
 	}
 	now := time.Now().UTC()
 	next.Items = slices.Clone(next.Items)
+	next.Retired = slices.Clone(next.Retired)
 	next.advance(now)
 	if who != nil {
 		if !active.valid() || *who != active {
@@ -164,10 +181,10 @@ func (s *Store) update(who *Target, edit func(*ledger, time.Time) error) error {
 			err = edit(&next, now)
 		}
 	}
-	if next.Target == s.data.Target && slices.Equal(next.Items, s.data.Items) {
+	if next.Target == s.data.Target && slices.Equal(next.Items, s.data.Items) && slices.Equal(next.Retired, s.data.Retired) {
 		return err
 	}
-	if len(next.Items) == 0 {
+	if len(next.Items) == 0 && len(next.Retired) == 0 {
 		e := s.records.Clear(context.Background(), ledgerKey)
 		if e != nil && !errors.Is(e, recordstore.ErrNotFound) {
 			s.failed = true
@@ -221,7 +238,13 @@ func (s *Store) Schedule(who Target, req Request) (Item, error) {
 		if !req.Due.After(now) {
 			return ErrInvalid
 		}
-		if len(d.Items) >= maxItems {
+		hash := sha256.Sum256([]byte(req.Key))
+		for _, r := range d.Retired {
+			if r.KeyHash == hash {
+				return ErrConflict
+			}
+		}
+		if len(d.Items)+len(d.Retired) >= maxItems {
 			return ErrFull
 		}
 		result = Item{Request: req, ID: token(), Status: Scheduled}
