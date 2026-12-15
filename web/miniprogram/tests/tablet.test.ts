@@ -1000,6 +1000,12 @@ test("only a live capable call and a successful foreground reminder list can opt
       const want = allow ? [{ type:"reminder_ready", session_id:session }] : [];
       assert.deepEqual(events(), want, mode);
       assert.equal(p.data.reminderVoice, false);
+      if (mode === "list-first") {
+        p.reminders.poll();
+        response(requests.shift());
+        await tick();
+        assert.deepEqual(events(), want, "no repeat while acknowledgement pending");
+      }
       if (mode === "voice-first") {
         p.reminders.poll();
         response(requests.shift(), 503);
@@ -1030,7 +1036,9 @@ test("only a live capable call and a successful foreground reminder list can opt
             await tick();
             assert.equal(p.data.reminderVoice, false);
             assert.ok(p.data.calling);
-            t.mock.timers.tick(10000);
+            t.mock.timers.tick(9999);
+            assert.equal(requests.length, 0, "retrying too soon");
+            t.mock.timers.tick(1);
             const retry = requests.shift();
             assert.ok(retry?.url.endsWith("/api/tablet/reminders"), "foreground retry " + code);
             response(retry);
