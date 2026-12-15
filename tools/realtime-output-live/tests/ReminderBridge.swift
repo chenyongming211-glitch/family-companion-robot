@@ -14,11 +14,14 @@ struct ReminderBridge {
         let network = HomeworkTransport.open()
         defer { network.invalidateAndCancel() }
         var playback: ((Bool) -> Void)?
+        let delivery = CommandLine.arguments.contains("--delivery")
+        let mode = delivery ? readLine() : "online"
+        guard mode == "online" || mode == "missed" else { exit(9) }
         var count = 0
         let box = ReminderInbox(isCurrent: { true }, canSpeak: { true },
             request: { try await endpoint.fetch($0, using: network) },
             speak: { text, done in
-                guard text.contains("桥接测试") else { exit(2) }
+                guard text == "小满提醒你，" + (delivery ? "喝水" : "桥接测试") else { exit(2) }
                 count += 1
                 playback = done
                 return true
@@ -34,6 +37,17 @@ struct ReminderBridge {
             return
         }
         await box.poll()
+        if mode == "missed" {
+            guard count == 0, let row = box.items.first, row.status == .missed,
+                  row.canReplay, !box.canConfirm(row.id) else { exit(10) }
+            await box.replay(row.id)
+            guard count == 1, let playback else { exit(11) }
+            playback(true)
+            await box.poll()
+            guard count == 1, box.items.first?.status == .missed,
+                  !box.canConfirm(row.id) else { exit(12) }
+            return
+        }
         guard count == 1, let row = box.items.first, row.status == .received,
               !box.canConfirm(row.id), let playback else { exit(4) }
         playback(true)

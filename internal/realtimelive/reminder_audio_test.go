@@ -15,6 +15,53 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func tabletAudioProvider(t *testing.T, mode string, revoked *atomic.Bool, calls *atomic.Int32) string {
+	t.Helper()
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		c, e := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if e != nil {
+			t.Error(e)
+			return
+		}
+		defer c.Close()
+		var run, cont, end map[string]any
+		if c.ReadJSON(&run) != nil || object(run["payload"])["task"] != "tts" {
+			t.Error("wrong model task")
+			return
+		}
+		id := object(run["header"])["task_id"]
+		event := func(name string, output any) {
+			c.WriteJSON(map[string]any{"header": map[string]any{"task_id": id, "event": name}, "payload": map[string]any{"output": output, "usage": map[string]int{"characters": 2}}})
+		}
+		event("task-started", nil)
+		if c.ReadJSON(&cont) != nil || c.ReadJSON(&end) != nil {
+			return
+		}
+		text := object(object(cont["payload"])["input"])["text"]
+		if text != "喝水" {
+			t.Error("synthesized non-ledger text")
+			return
+		}
+		emit := func(kind string, words any) {
+			event("result-generated", map[string]any{"type": kind, "original_text": text, "sentence": map[string]any{"index": 0, "words": words}})
+		}
+		emit("sentence-begin", nil)
+		emit("sentence-synthesis", nil)
+		c.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte{1, 2}, 4800))
+		if mode == "partial" {
+			return
+		}
+		if mode == "revoke" {
+			revoked.Store(true)
+		}
+		emit("sentence-end", []any{map[string]any{"text": text, "begin_index": 0, "end_index": 2, "begin_time": 0, "end_time": 200}})
+		event("task-finished", nil)
+	}))
+	t.Cleanup(provider.Close)
+	return "ws" + strings.TrimPrefix(provider.URL, "http")
+}
+
 func TestReminderTabletAudio(t *testing.T) {
 	for _, mode := range []string{"finished", "revoke", "partial"} {
 		t.Run(mode, func(t *testing.T) {
@@ -27,49 +74,7 @@ func TestReminderTabletAudio(t *testing.T) {
 				return target, nil
 			}}
 			var calls atomic.Int32
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				c, e := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-				if e != nil {
-					t.Error(e)
-					return
-				}
-				defer c.Close()
-				var run, cont, end map[string]any
-				if c.ReadJSON(&run) != nil || object(run["payload"])["task"] != "tts" {
-					t.Error("wrong model task")
-					return
-				}
-				id := object(run["header"])["task_id"]
-				event := func(name string, output any) {
-					c.WriteJSON(map[string]any{"header": map[string]any{"task_id": id, "event": name}, "payload": map[string]any{"output": output, "usage": map[string]int{"characters": 2}}})
-				}
-				event("task-started", nil)
-				if c.ReadJSON(&cont) != nil || c.ReadJSON(&end) != nil {
-					return
-				}
-				text := object(object(cont["payload"])["input"])["text"]
-				if text != "喝水" {
-					t.Error("synthesized non-ledger text")
-					return
-				}
-				emit := func(kind string, words any) {
-					event("result-generated", map[string]any{"type": kind, "original_text": text, "sentence": map[string]any{"index": 0, "words": words}})
-				}
-				emit("sentence-begin", nil)
-				emit("sentence-synthesis", nil)
-				c.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte{1, 2}, 4800))
-				if mode == "partial" {
-					return
-				}
-				if mode == "revoke" {
-					revoked.Store(true)
-				}
-				emit("sentence-end", []any{map[string]any{"text": text, "begin_index": 0, "end_index": 2, "begin_time": 0, "end_time": 200}})
-				event("task-finished", nil)
-			}))
-			defer provider.Close()
-			cfg.ASRURL = "ws" + strings.TrimPrefix(provider.URL, "http")
+			cfg.ASRURL = tabletAudioProvider(t, mode, &revoked, &calls)
 			root := t.TempDir()
 			app := NewServer(cfg, nil, root, "test")
 			defer func() { app.CloseActive(context.Background()) }()
