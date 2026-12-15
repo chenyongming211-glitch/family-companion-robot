@@ -138,7 +138,7 @@ func (s *Server) TabletReminderHandler() http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/tablet/reminders", "/tablet/reminders/claim", "/tablet/reminders/receipt", "/tablet/reminders/cancel":
+		case "/tablet/reminders", "/tablet/reminders/claim", "/tablet/reminders/receipt", "/tablet/reminders/cancel", "/tablet/reminders/audio":
 		default:
 			w.WriteHeader(404)
 			return
@@ -207,6 +207,13 @@ func (s *Server) serveReminders(w http.ResponseWriter, r *http.Request, o Owners
 			claim["delivery_id"] = item.DeliveryID
 			out = claim
 		}
+	case "/reminders/audio":
+		if o.ClientType != tabletClient || len(r.Header.Values("X-Reminder-ID")) != 1 || len(r.Header.Values("X-Reminder-Delivery")) > 1 {
+			w.WriteHeader(400)
+			return
+		}
+		s.tabletReminderAudio(w, r, who, single("X-Reminder-ID"), single("X-Reminder-Delivery"))
+		return
 	case "/reminders/cancel":
 		item, err = store.Cancel(who, single("X-Reminder-ID"))
 		out = map[string]string{"status": item.Status}

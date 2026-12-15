@@ -58,6 +58,14 @@ func TestReminderTabletConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(200)
+	req := httptest.NewRequest("POST", "/tablet/reminders/audio", nil)
+	req.Header.Set("X-Tablet-ID", id)
+	req.Header.Set("X-Reminder-ID", strings.Repeat("c", 32))
+	w := httptest.NewRecorder()
+	privateControlHandler(app, path).ServeHTTP(w, req)
+	if w.Code != 409 {
+		t.Error("missing private audio route", w.Code)
+	}
 	c.Accounts[0].Memberships[0].CanAddDevices = false
 	if err := management.WritePrivateConfig(path, c); err != nil {
 		t.Fatal(err)

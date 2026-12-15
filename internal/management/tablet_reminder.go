@@ -9,7 +9,7 @@ const tabletReminders = "/api/tablet/reminders"
 
 func tabletReminderPath(path string) bool {
 	switch path {
-	case tabletReminders, tabletReminders + "/claim", tabletReminders + "/cancel", tabletReminders + "/receipt":
+	case tabletReminders, tabletReminders + "/claim", tabletReminders + "/cancel", tabletReminders + "/receipt", tabletReminders + "/audio":
 		return true
 	}
 	return false
@@ -42,6 +42,13 @@ func (s *Server) tabletReminder(w http.ResponseWriter, r *http.Request, id strin
 		return true
 	}
 	switch r.URL.Path {
+	case tabletReminders + "/audio":
+		if !copyID("X-Reminder-ID") || len(r.Header.Values("X-Reminder-Delivery")) > 0 && !copyID("X-Reminder-Delivery") {
+			sourceError(w, ErrInvalid)
+			return
+		}
+		s.forwardTablet(w, r, id, header, nil, 2<<20)
+		return
 	case tabletReminders + "/cancel":
 		if !copyID("X-Reminder-ID") {
 			sourceError(w, ErrInvalid)

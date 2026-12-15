@@ -188,7 +188,7 @@ func privateControlHandler(app *realtimelive.Server, configPath string) http.Han
 		switch r.URL.Path {
 		case "/tablet/live":
 			tablet.ServeHTTP(w, r)
-		case "/tablet/reminders", "/tablet/reminders/claim", "/tablet/reminders/receipt", "/tablet/reminders/cancel":
+		case "/tablet/reminders", "/tablet/reminders/claim", "/tablet/reminders/receipt", "/tablet/reminders/cancel", "/tablet/reminders/audio":
 			reminders.ServeHTTP(w, r)
 		case "/tablet/homework", "/tablet/homework/cancel":
 			homework.ServeHTTP(w, r)

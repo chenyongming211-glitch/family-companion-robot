@@ -37,6 +37,10 @@ func TestTabletReminderGateway(t *testing.T) {
 			if r.Header.Get("X-Reminder-Delivery") != studySession || r.Header.Get("X-Reminder-Receipt") != "played" {
 				t.Error("incorrect receipt")
 			}
+		case "/tablet/reminders/audio":
+			if r.Header.Get("X-Reminder-ID") != studySession || r.Header.Get("X-Reminder-Delivery") != studySession || r.Header.Get("X-Reminder-Receipt") != "" {
+				t.Error("wrong audio scope")
+			}
 		case "/tablet/reminders/cancel":
 			if r.Header.Get("X-Reminder-ID") != studySession {
 				t.Error("missing ID")
@@ -74,8 +78,10 @@ func TestTabletReminderGateway(t *testing.T) {
 	send("GET", "?other=x", credential, 400)
 	send("POST", "", credential, 405)
 	send("GET", "/claim", credential, 405)
+	send("GET", "/audio", credential, 405)
+	send("POST", "/audio", ticket, 401)
 	send("GET", "", credential, 200)
-	for _, suffix := range []string{"/claim", "/cancel", "/receipt"} {
+	for _, suffix := range []string{"/claim", "/cancel", "/receipt", "/audio"} {
 		send("POST", suffix, credential, 200)
 	}
 	for _, name := range []string{"body", "duplicate", "missing", "wrong receipt", "unknown id"} {
@@ -102,14 +108,14 @@ func TestTabletReminderGateway(t *testing.T) {
 			t.Error(name, w.Code)
 		}
 	}
-	if calls.Load() != 4 {
+	if calls.Load() != 5 {
 		t.Fatal("unauthorized forwarding", calls.Load())
 	}
 	if request(s, "DELETE", tabletsPath+"/"+id, "", login(t, s, "family", "alice")).Code != 200 {
 		t.Fatal("revoke")
 	}
 	send("GET", "", credential, 401)
-	if calls.Load() != 4 {
+	if calls.Load() != 5 {
 		t.Fatal("revoked request forwarded")
 	}
 }

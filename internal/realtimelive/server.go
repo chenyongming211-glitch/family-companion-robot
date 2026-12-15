@@ -34,6 +34,7 @@ type Server struct {
 	tabletHomework     *homeworkService
 	macReminders       *reminder.Store
 	tabletReminders    *reminder.Store
+	tabletAudio        reminderAudioGate
 	homeworkUpload     sync.Mutex // One in-flight image across Mac and tablet, through decoding.
 	memory             *recordstore.Store
 	memoryErr          error
