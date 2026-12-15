@@ -220,8 +220,17 @@ func (s *Store) update(who *Target, edit func(*ledger, time.Time) error) error {
 }
 
 func (s *Store) Schedule(who Target, req Request) (Item, error) {
+	return s.ScheduleIf(who, req, nil)
+}
+
+// ScheduleIf checks a session-bound confirmation after any wait for the
+// store and its authority lookup. The guard must not reenter this store.
+func (s *Store) ScheduleIf(who Target, req Request, current func() bool) (Item, error) {
 	var result Item
 	err := s.update(&who, func(d *ledger, now time.Time) error {
+		if current != nil && !current() {
+			return ErrForbidden
+		}
 		req.Due = req.Due.UTC()
 		if !req.valid() {
 			return ErrInvalid
@@ -267,8 +276,16 @@ func (s *Store) List(who Target) ([]Item, error) {
 }
 
 func (s *Store) Cancel(who Target, id string) (Item, error) {
+	return s.CancelIf(who, id, nil)
+}
+
+// CancelIf follows the same admission rule as ScheduleIf.
+func (s *Store) CancelIf(who Target, id string, current func() bool) (Item, error) {
 	var result Item
 	err := s.update(&who, func(d *ledger, now time.Time) error {
+		if current != nil && !current() {
+			return ErrForbidden
+		}
 		for i := range d.Items {
 			r := &d.Items[i]
 			if r.ID != id {

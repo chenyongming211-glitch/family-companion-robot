@@ -1,0 +1,332 @@
+package realtimelive
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"familyrobot/internal/reminder"
+)
+
+func voiceFixture(t *testing.T, tablet bool) (*homeworkSpeechClient, *tabletAuthority) {
+	mac, pad, auth := tabletClients(t)
+	c := mac
+	if tablet {
+		c = pad
+	}
+	c.app.cfg.ReminderDevice = mac.id
+	c.app.cfg.TabletReminders = func() (reminder.Target, error) {
+		scope, err := auth.resolve()
+		return reminder.Target{Owner: scope.Owner, Device: scope.Device}, err
+	}
+	if err := c.app.openReminders(); err != nil {
+		t.Fatal(err)
+	}
+	h := setupHomeworkSpeech(t, c, "C")
+	if tablet {
+		c.connectTablet(true)
+	} else {
+		c.connect(true)
+	}
+	h.session = c.app.activeHomeworkSession(c.id, c.sessionID)
+	if h.session == nil {
+		t.Fatal("no session")
+	}
+	if err := h.ws.WriteJSON(map[string]string{"type": "reminder_ready", "session_id": h.sessionID}); err != nil {
+		t.Fatal(err)
+	}
+	var ev map[string]any
+	if err := h.ws.ReadJSON(&ev); err != nil || ev["code"] != "reminder_ready" || ev["session_id"] != h.sessionID {
+		t.Fatalf("client capability not bound %v %v", ev, err)
+	}
+	return h, auth
+}
+
+func (h *homeworkSpeechClient) planReminder(id, text, raw, pending string) {
+	h.t.Helper()
+	h.ask(id, text)
+	if h.session.homeworkTopic.Load() != nil {
+		req, data := h.nextRequest()
+		if data["current_request"] != text || !strings.Contains(fmt.Sprint(req.settings["instructions"]), "提醒") || pending != "" && !strings.Contains(fmt.Sprint(req.settings["instructions"]), "等待确认") {
+			h.t.Error("homework router lacks reminder context")
+		}
+		h.decide(req.upstream, `{"intent":"ordinary"}`, "completed")
+	}
+	h.chooseReminder(text, raw, pending)
+}
+func (h *homeworkSpeechClient) chooseReminder(text, raw, pending string) {
+	h.t.Helper()
+	req, in := h.nextRequest()
+	tools, _ := req.settings["tools"].([]any)
+	if len(tools) != 1 || object(object(tools[0])["function"])["name"] != "submit_reminder_intent" || len(in) != 3 || in["current_request"] != text || in["pending"] != pending || !strings.HasSuffix(fmt.Sprint(in["now"]), "+08:00") {
+		h.t.Fatalf("wrong reminder classifier input %+v", in)
+	}
+	h.returnReminder(req, raw)
+}
+func (h *homeworkSpeechClient) returnReminder(req homeworkSpeechRequest, raw string) {
+	h.t.Helper()
+	call := map[string]any{"type": "function_call", "call_id": "pick", "name": "submit_reminder_intent", "arguments": raw}
+	for _, ev := range []map[string]any{
+		{"type": "response.created", "response": map[string]string{"id": "route"}},
+		{"type": "response.function_call_arguments.done", "response_id": "route", "call_id": "pick", "name": call["name"], "arguments": raw},
+		{"type": "response.done", "response": map[string]any{"id": "route", "status": "completed", "output": []any{call}}},
+	} {
+		if err := req.upstream.WriteJSON(ev); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+func (h *homeworkSpeechClient) reminderResult(status string, contains ...string) {
+	h.t.Helper()
+	ws, data := h.privateReply()
+	raw, _ := json.Marshal(data)
+	if data["status"] != status || strings.Contains(string(raw), "delivery_id") || strings.Contains(string(raw), "request_id") {
+		h.t.Fatalf("unexpected reminder reply %s want %s", raw, status)
+	}
+	for _, word := range contains {
+		if !strings.Contains(string(raw), word) {
+			h.t.Fatalf("reply missing %q: %s", word, raw)
+		}
+	}
+	h.play(ws)
+}
+func (h *homeworkSpeechClient) reminders() []reminder.Item {
+	h.t.Helper()
+	store, who := h.app.remindersFor(h.session.rec.owner)
+	rows, err := store.List(who)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return rows
+}
+
+func TestReminderVoiceLifecycle(t *testing.T) {
+	for _, tablet := range []bool{false, true} {
+		t.Run(fmt.Sprint(tablet), func(t *testing.T) {
+			h, _ := voiceFixture(t, tablet)
+			if tablet {
+				h.waitStatus("empty")
+			}
+			now := time.Now().UTC()
+			due := now.Add(9 * time.Hour).Format("2006-01-02 15:04")
+			create := fmt.Sprintf(`{"intent":"create","recipient":"self","time":"%s","text":"private-drink"}`, due)
+			h.planReminder("request", "private-create", create, "")
+			h.reminderResult("preview_create", due, "private-drink", "前台", "锁屏")
+			if len(h.reminders()) != 0 {
+				t.Fatal("preview scheduled without confirmation")
+			}
+			h.planReminder("yes", "private-yes", `{"intent":"confirm"}`, "create")
+			h.reminderResult("scheduled", due)
+			rows := h.reminders()
+			if len(rows) != 1 || rows[0].Status != reminder.Scheduled || rows[0].Text != "private-drink" || rows[0].Zone != "Asia/Shanghai" || rows[0].Due.UTC().Format("2006-01-02 15:04") != now.Add(time.Hour).Format("2006-01-02 15:04") {
+				t.Fatalf("wrong schedule %v", rows)
+			}
+			h.planReminder("again", "private-again", create, "")
+			h.reminderResult("already_scheduled")
+			h.planReminder("list", "private-list", `{"intent":"list"}`, "")
+			h.reminderResult("list", "private-drink", "scheduled", due)
+			h.planReminder("cancel", "private-cancel", fmt.Sprintf(`{"intent":"cancel","time":"%s"}`, due), "")
+			h.reminderResult("preview_cancel", due, "private-drink")
+			if h.reminders()[0].Status != reminder.Scheduled {
+				t.Fatal("canceled before confirmation")
+			}
+			h.planReminder("confirm", "private-confirm", `{"intent":"confirm"}`, "cancel")
+			h.reminderResult("canceled")
+			if rows := h.reminders(); len(rows) != 1 || rows[0].Status != reminder.Canceled {
+				t.Fatal("not canceled")
+			}
+			h.planReminder("stale", "private-stale", `{"intent":"confirm"}`, "")
+			h.reminderResult("clarify")
+			h.noPrivateRecords()
+		})
+	}
+}
+
+const reminderExample = `{"intent":"create","recipient":"self","time":"2099-11-12 09:05","text":"private-snack"}`
+
+func TestReminderVoicePrivateAdmission(t *testing.T) {
+	h, _ := voiceFixture(t, false)
+	ordinary := h.observeOrdinary()
+	h.planReminder("start", "private-start", reminderExample, "")
+	ws, _ := h.privateReply()
+	sendHomeworkAudio(t, ws, 1, true)
+	id, n := h.readAudio("end")
+	h.capture("early")
+	if err := h.session.receiveReceipt(map[string]any{"id": id, "accepted": n, "completed": n, "terminal": "played", "basis": "CoreAudio_dataPlayedBack"}); err != nil {
+		t.Fatal(err)
+	}
+	h.final("early", "private-early")
+	h.chooseReminder("private-early", `{"intent":"confirm"}`, "")
+	h.reminderResult("clarify")
+	h.planReminder("fresh", "private-second", reminderExample, "")
+	h.reminderResult("preview_create")
+	h.planReminder("reject", "private-stop", `{"intent":"decline"}`, "create")
+	h.reminderResult("decline")
+	h.ask("keep", "private-keep")
+	h.capture("noise")
+	h.final("noise", "")
+	h.chooseReminder("private-keep", reminderExample, "")
+	h.reminderResult("preview_create")
+	h.planReminder("chat", "讲一个故事", `{"intent":"ordinary"}`, "create")
+	h.expectOrdinary(ordinary, "讲一个故事")
+	if len(h.reminders()) != 0 {
+		t.Fatal("unconfirmed reminder persisted")
+	}
+	h.disconnect()
+	h.noPrivateRecords()
+}
+func TestReminderVoiceStrictPlan(t *testing.T) {
+	now := time.Date(2099, 11, 12, 1, 4, 0, 0, time.UTC)
+	for _, raw := range []string{
+		`{}`, `{"intent":"list","intent":"ordinary"}`, `{"intent":"ordinary","text":"private-data"}`, `{"intent":"cancel","id":"evil"}`, `{"intent":"confirm","time":"2099-11-12 09:05"}`,
+		`{"intent":"cancel","time":"2099-11-12 9:05"}`, `{"intent":"cancel","time":"2099-02-29 12:22"}`, `{"intent":"confirm"}`,
+		strings.Replace(reminderExample, "self", "parent", 1), strings.Replace(reminderExample, "09:05", "09:04", 1), strings.Replace(reminderExample, "09:05", "09:05Z", 1), strings.Replace(reminderExample, "private-snack", " ", 1), strings.Replace(reminderExample, "private-snack", `hello\nthere`, 1), strings.Replace(reminderExample, "private-snack", strings.Repeat("a", 513), 1), strings.Replace(reminderExample, `"self",`, `"self","device":"bad",`, 1),
+	} {
+		if got := parseReminderPlan(raw, nil, now); got.action != "clarify" {
+			t.Errorf("admitted %q as %s", raw, got.action)
+		}
+	}
+	if parseReminderPlan(`{"intent":"confirm"}`, &reminderProposal{until: now}, now).action != "clarify" {
+		t.Fatal("expired proposal")
+	}
+}
+
+func TestReminderVoiceAuthorityAndSideEffects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		target := reminder.Target{Owner: "test", Device: "mac"}
+		live := target
+		allowed := true
+		var duringRead func()
+		store, err := reminder.Open(t.TempDir(), func() (reminder.Target, error) {
+			if duringRead != nil {
+				duringRead()
+			}
+			return live, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		v := voiceReminders{store, target, func() bool { return allowed }}
+		ctx := context.Background()
+		due := time.Now().Add(time.Hour)
+		create := reminderPlan{action: "create", text: "private-test", due: due}
+		cancel := reminderPlan{action: "cancel", due: due}
+		test := func(plan reminderPlan, status string) *reminderProposal {
+			t.Helper()
+			out, p := v.apply(ctx, plan)
+			if out["status"] != status {
+				t.Fatalf("want %s got %v", status, out)
+			}
+			return p
+		}
+		confirm := func(p *reminderProposal) reminderPlan { return reminderPlan{action: "confirm", proposal: p} }
+		test(cancel, "not_found")
+		stale := test(create, "preview_create")
+		time.Sleep(90 * time.Second)
+		test(confirm(stale), "clarify")
+		p := test(create, "preview_create")
+		allowed = false
+		test(confirm(p), "unverified")
+		allowed = true
+		session, stop := context.WithCancel(ctx)
+		reads := 0
+		duringRead = func() {
+			reads++
+			if reads == 2 {
+				stop()
+			}
+		}
+		out, _ := v.apply(session, confirm(p))
+		duringRead = nil
+		if out["status"] != "unverified" {
+			t.Error("confirmed after session ended during binding lookup")
+		}
+		if rows, _ := store.List(target); len(rows) != 0 {
+			t.Error("stale confirmation scheduled a reminder")
+		}
+		test(confirm(p), "scheduled")
+		test(confirm(p), "scheduled")
+		a := test(cancel, "preview_cancel")
+		create.text = "private-other"
+		b := test(create, "preview_create")
+		test(confirm(b), "scheduled")
+		test(cancel, "ambiguous")
+		session, stop = context.WithCancel(ctx)
+		reads = 0
+		duringRead = func() {
+			reads++
+			if reads == 2 {
+				stop()
+			}
+		}
+		out, _ = v.apply(session, confirm(a))
+		duringRead = nil
+		if out["status"] != "unverified" {
+			t.Error("canceled after session ended during binding lookup")
+		}
+		test(confirm(a), "canceled")
+		rows, _ := store.List(target)
+		if len(rows) != 2 || rows[0].Status != reminder.Canceled || rows[1].Status != reminder.Scheduled {
+			t.Fatal("wrong cancellation or duplicate")
+		}
+		b = test(cancel, "preview_cancel")
+		live = reminder.Target{}
+		test(confirm(b), "unverified")
+	})
+}
+
+func TestReminderVoiceListUpcoming(t *testing.T) {
+	h, _ := voiceFixture(t, false)
+	store, who := h.app.remindersFor(h.session.rec.owner)
+	for i := range 4 {
+		at := time.Now().Add(time.Duration(i+1) * time.Hour)
+		if _, err := store.Schedule(who, reminder.Request{Key: fmt.Sprint(i), Recipient: "self", Text: fmt.Sprintf("private-%d", i), Zone: "Asia/Shanghai", Due: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A bounded reply must still disclose how many items it omitted.
+	h.planReminder("list", "private-list", `{"intent":"list"}`, "")
+	ws, data := h.privateReply()
+	items, _ := data["items"].([]any)
+	if len(items) != 3 || data["total"] != float64(4) || object(items[0])["text"] != "private-0" || len(object(items[0])) != 4 {
+		t.Errorf("unbounded or unsorted %v", data)
+	}
+	h.play(ws)
+}
+
+func TestReminderVoiceRevoke(t *testing.T) {
+	h, a := voiceFixture(t, true)
+	h.planReminder("request", "private-create", reminderExample, "")
+	h.reminderResult("preview_create")
+	h.ask("yes", "private-confirm")
+	req, _ := h.nextRequest()
+	s := h.session
+	s.mu.Lock()
+	p := s.lastInput
+	retired := make(chan struct{})
+	cancel := p.cancelIntent
+	p.cancelIntent = func() { cancel(); close(retired) }
+	s.mu.Unlock()
+	a.unreadable.Store(true)
+	h.returnReminder(req, `{"intent":"confirm"}`)
+	select {
+	case <-retired:
+	case <-time.After(3 * time.Second):
+		t.Fatal("classification did not retire")
+	}
+	s.mu.Lock()
+	if s.output != nil && s.output.turn.ID == p.id {
+		t.Error("revoked turn promoted")
+	}
+	s.mu.Unlock()
+	a.unreadable.Store(false)
+	if len(h.reminders()) != 0 {
+		t.Fatal("unauthorized confirmation accepted")
+	}
+	h.noPrivateRecords()
+}

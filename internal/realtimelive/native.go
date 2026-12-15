@@ -379,6 +379,9 @@ func (n *Native) streamText(ctx context.Context, text string, emit func(string, 
 	if homeworkAllowed != nil {
 		stage = "homework_speech"
 	}
+	return n.streamPrivateText(ctx, text, emit, homeworkAllowed, stage)
+}
+func (n *Native) streamPrivateText(ctx context.Context, text string, emit func(string, []byte) error, homeworkAllowed func() bool, stage string) (err error) {
 	audit, e := newIntent(n.dir, stage, n.cfg.Synthetic, n.cfg.MemoryOnly)
 	if e != nil {
 		return e

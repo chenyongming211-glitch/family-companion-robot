@@ -211,6 +211,9 @@ func (s *Session) speakHomework(ctx context.Context, answer homework.Analysis, s
 }
 
 func (s *Session) homeworkVoice(ctx context.Context, prompt string, input any, allowed func() bool, emit func(string, []byte) error) error {
+	return s.privateVoice(ctx, prompt, input, allowed, emit, "homework_speech")
+}
+func (s *Session) privateVoice(ctx context.Context, prompt string, input any, allowed func() bool, emit func(string, []byte) error, stage string) error {
 	if !allowed() {
 		return context.Canceled
 	}
@@ -223,5 +226,5 @@ func (s *Session) homeworkVoice(ctx context.Context, prompt string, input any, a
 		return err
 	}
 	data, _ := json.Marshal(input)
-	return n.streamText(ctx, string(data), emit, allowed)
+	return n.streamPrivateText(ctx, string(data), emit, allowed, stage)
 }

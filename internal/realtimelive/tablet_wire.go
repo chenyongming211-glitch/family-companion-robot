@@ -112,6 +112,9 @@ func (w *tabletWire) sendEvent(e map[string]any) error {
 	out := map[string]any{"type": e["type"], "session_id": e["session_id"]}
 	switch e["type"] {
 	case "ready":
+		if e["reminders"] == true {
+			out["reminders"] = true
+		}
 		if e["homework"] == true {
 			out["homework"] = true
 		}
@@ -135,7 +138,7 @@ func (w *tabletWire) control(b []byte) (map[string]any, error) {
 	if err != nil {
 		return nil, errTabletFrame
 	}
-	if (e["type"] == "stop" && len(e) == 2) || (e["type"] == "receipt" && len(e) == 7 && e["terminal"] != nil) {
+	if ((e["type"] == "stop" || e["type"] == "reminder_ready") && len(e) == 2) || (e["type"] == "receipt" && len(e) == 7 && e["terminal"] != nil) {
 		return e, nil
 	}
 	return nil, errTabletFrame

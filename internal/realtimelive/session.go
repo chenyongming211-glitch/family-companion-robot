@@ -21,7 +21,7 @@ import (
 
 type liveTurn struct {
 	homeworkFor             *homeworkTopic // Capture version only. No study materials.
-	homeworkAllowed         func() bool    // Non-nil only for private homework speech.
+	homeworkAllowed         func() bool    // Shared privacy guard for homework and reminder speech.
 	homeworkBegan           chan struct{}
 	homeworkReceipt         chan struct{} // A direct reply can be withdrawn until played.
 	homeworkOpening         []rune        // Session.mu; short echo reference, never a transcript.
@@ -86,6 +86,9 @@ type Session struct {
 	manifest         SessionInfo
 	ownerErr         error
 	serverStopping   func() bool
+	reminders        *voiceReminders
+	reminderReady    bool              // Session.mu. Only a foreground client supporting delivery can opt in.
+	proposal         *reminderProposal // Session.mu. Never copied to the transcript.
 	enableHomework   func(*Session) bool
 	homeworkActive   func() bool // Bound only after the authenticated client reaches ready.
 	tabletScope      homework.Scope
@@ -497,6 +500,9 @@ func (s *Session) Run() (err error) {
 	// provider setup must not consume the Bridge's discovery timeout.
 	s.startDeviceControls()
 	if !device {
+		if s.reminders != nil && s.reminders.allowed() {
+			ready["reminders"] = true
+		}
 		if s.enableHomework != nil && s.enableHomework(s) {
 			ready["homework"] = true
 		}
@@ -616,6 +622,17 @@ func (s *Session) Run() (err error) {
 				return e
 			}
 			switch event["type"] {
+			case "reminder_ready":
+				if len(event) != 2 || rejectDuplicateJSON(string(b)) != nil || s.reminders == nil || !s.reminders.allowed() {
+					return errors.New("invalid_reminder_client")
+				}
+				s.mu.Lock()
+				s.reminderReady = true
+				e = s.sendLocked(map[string]any{"type": "status", "code": "reminder_ready"})
+				s.mu.Unlock()
+				if e != nil {
+					return e
+				}
 			case "stop":
 				reason = "client_stop"
 				return nil

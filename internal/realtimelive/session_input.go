@@ -36,6 +36,8 @@ type pendingInput struct {
 	homework                              *homeworkTopic     // Snapshot at VAD open, never rebound by a late final.
 	homeworkLast                          string
 	homeworkPending                       bool
+	reminderReady                         bool
+	proposal                              *reminderProposal
 	cancelIntent                          context.CancelFunc
 	resumeIntent                          chan struct{}
 	stopRequested                         bool // An explicit stop_request preview already interrupted playback.
@@ -110,6 +112,7 @@ func retireInputLocked(p *pendingInput) {
 	p.outputAtStart = nil
 	p.weakPreview = ""
 	p.homeworkEcho = nil
+	p.proposal = nil
 	if p.cancelIntent != nil {
 		p.cancelIntent()
 		p.cancelIntent = nil
@@ -158,7 +161,7 @@ func (s *Session) releaseHeldHomeworkLocked(restore bool) {
 		return
 	}
 	s.heldHomework = nil
-	if restore && p.homework.ctx.Err() == nil && !p.retired {
+	if restore && (p.homework == nil || p.homework.ctx.Err() == nil) && !p.retired {
 		s.lastInput = p
 	} else {
 		retireInputLocked(p)
@@ -240,6 +243,13 @@ func (s *Session) startInput(event map[string]any) error {
 		speakerStartValid: valid && pos >= 0 && pos*16 <= float64(s.providerEnd),
 		outputAtStart:     s.output, overlapped: s.speechPlayingLocked(), activeOutputAtStart: s.activeOutputLocked(),
 		carryFrom: carryFrom, carryText: carryText, carryPCM: carryPCM,
+	}
+	p.reminderReady = s.reminderReady
+	if n := len(s.history); p.reminderReady && s.proposal != nil && n > 0 {
+		prev := s.history[n-1]
+		if prev.turn.ID == s.proposal.turn && prev.homeworkPlayed && !prev.turn.Cut && now.Before(s.proposal.until) {
+			p.proposal = s.proposal
+		}
 	}
 	if topic != nil {
 		p.homeworkLast = s.lastPlaybackLocked(topic)
@@ -588,7 +598,7 @@ func (s *Session) finishInput(event map[string]any) error {
 		intoID := cur.id
 		retireInputLocked(p)
 		s.mu.Unlock()
-		if p.homework != nil || s.homeworkTopic.Load() != nil {
+		if p.reminderReady || p.homework != nil || s.homeworkTopic.Load() != nil {
 			return nil // A clause is still private until the joined utterance is classified.
 		}
 		return s.record("input_carried", map[string]any{"id": p.id, "into_id": intoID, "text": text, "input_decision": fields})
@@ -622,6 +632,7 @@ func (s *Session) finishInput(event map[string]any) error {
 	clear(p.carryPCM)
 	p.carryPCM = nil
 	p.carryText = ""
+	s.proposal = nil
 	if topic := p.homework; topic != nil {
 		if s.homeworkPlayerIdleLocked() {
 			if err := s.sendLocked(map[string]any{"type": "status", "code": "thinking"}); err != nil {
@@ -647,13 +658,20 @@ func (s *Session) finishInput(event map[string]any) error {
 		s.mu.Unlock()
 		return err
 	}
-	return s.promoteInputLocked(p, text, fields, nil)
+	if p.reminderReady {
+		ctx, cancel := context.WithCancel(s.ctx)
+		p.cancelIntent = cancel
+		s.mu.Unlock()
+		s.spawn(func() { s.routeReminder(ctx, p, text, fields) })
+		return nil
+	}
+	return s.promoteInputLocked(p, text, fields, nil, nil)
 }
 
 // Takes ownership of the input and releases Session.mu. Only confirmed
 // ordinary turns can enter the public archive and normal reply pipeline.
-func (s *Session) promoteInputLocked(p *pendingInput, text string, fields map[string]any, private *homeworkReply) error {
-	if n := len(s.history); n > 0 && private == nil {
+func (s *Session) promoteInputLocked(p *pendingInput, text string, fields map[string]any, private *homeworkReply, plan *reminderPlan) error {
+	if n := len(s.history); n > 0 && private == nil && plan == nil {
 		prev := s.history[n-1]
 		name := ""
 		if s.product != nil {
@@ -677,7 +695,10 @@ func (s *Session) promoteInputLocked(p *pendingInput, text string, fields map[st
 	rt.overlapped = overlapped
 	rt.playbackSeen = playbackSeen
 	rt.homeworkFor = p.homework
-	if private == nil {
+	if plan != nil {
+		rt.homeworkFor = nil
+		rt.homeworkAllowed = s.reminders.allowed
+	} else if private == nil {
 		rt.turn.User = text
 	} else {
 		rt.homeworkFor = private.topic
@@ -699,6 +720,11 @@ func (s *Session) promoteInputLocked(p *pendingInput, text string, fields map[st
 			close(rt.done)
 			return err
 		}
+	}
+	if plan != nil {
+		clear(pcm)
+		s.spawn(func() { defer close(rt.done); s.answerReminder(rt, *plan) })
+		return nil
 	}
 	if private != nil {
 		clear(pcm)

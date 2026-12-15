@@ -67,10 +67,22 @@ func (s *Server) attachReminderSession(session *Session) {
 	if session.ownerErr != nil || session.ws == nil || s.macReminders == nil && s.tabletReminders == nil {
 		return
 	}
+	store, who := s.remindersFor(session.rec.owner)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if l := s.leases[session.rec.owner.DeviceID]; l != nil && l.conn == session.ws && !l.revoked {
 		l.reminderSession = session
+		if store != nil && session.voiceRoute == "C" && session.product != nil {
+			session.reminders = &voiceReminders{store: store, who: who, allowed: func() bool {
+				_, active := s.remindersFor(session.rec.owner)
+				if active != who {
+					return false
+				}
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return !s.stopping && !l.revoked && s.leases[who.Device] == l && l.reminderSession == session && session.ctx.Err() == nil
+			}}
+		}
 	}
 }
 

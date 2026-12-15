@@ -60,7 +60,7 @@ func (s *Session) lastPlaybackLocked(topic *homeworkTopic) string {
 		if rt.homeworkAllowed == nil {
 			return "ordinary"
 		}
-		if rt.homeworkFor == topic {
+		if rt.homeworkFor != nil && rt.homeworkFor == topic {
 			return "homework"
 		}
 		break
@@ -84,7 +84,7 @@ const homeworkIntentPrompt = homeworkClassifier + "孩子的作业面板有一�
 	"只说纸上已改好、没有说出具体新答案，或必须另看照片才知道改了什么，用 resubmit。新答案或条件说不完整、是否要求重算不明、数字用途不明用 clarify。" +
 	"只让暂停或停止讲解用 stop，保留题目。仅在明确要求取消当前检查或放弃本题时用 cancel，明确改看另一道题用 switch。换话题、打断说话不代表取消作业。指代其他题、意图混杂、不能确定是否涉及本题用 clarify，不猜测。"
 
-func (s *Session) homeworkIntent(parent context.Context, text, last string, hasPhoto bool) string {
+func (s *Session) homeworkIntent(parent context.Context, text, last string, hasPhoto, reminders, pending bool) string {
 	prompt := homeworkIntentPrompt
 	intents := []string{"ordinary", "repeat", "explain", "progress", "resubmit", "stop", "cancel", "switch", "clarify",
 		homework.OralBoth, homework.OralAnswer, homework.OralCondition, homework.Recalculate}
@@ -92,36 +92,17 @@ func (s *Session) homeworkIntent(parent context.Context, text, last string, hasP
 		prompt = homeworkEmptyPrompt
 		intents = []string{"ordinary", "select_photo", "clarify"}
 	}
+	if reminders {
+		prompt += "只涉及设置、查询或取消定时提醒的发言用 ordinary，不能把取消提醒当成取消作业。"
+		if pending {
+			prompt += "上次已播完提醒操作的询问，正在等待确认。单纯同意或拒绝该操作用 ordinary。涉及题目材料的发言仍按作业分类。"
+		}
+	}
 	if utf8.RuneCountInString(text) > inputTextLimit {
 		return "clarify"
 	}
-	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
-	defer cancel()
-	cfg := s.cfg
-	off := false
-	cfg.Search = &off
-	cfg.Tools = []any{map[string]any{"type": "function", "function": map[string]any{
-		"name": homeworkIntentName, "description": "只提交本轮分类，不执行任何动作。",
-		"parameters": map[string]any{"type": "object", "properties": map[string]any{"intent": map[string]any{"type": "string", "enum": intents}}, "required": []string{"intent"}, "additionalProperties": false},
-	}}}
-	n := NewNative(cfg, s.directory)
-	defer n.Close()
-	if ctx.Err() != nil || !s.homeworkActive() || n.Open(ctx, prompt, false) != nil {
-		return "clarify"
-	}
-	stop := context.AfterFunc(ctx, n.Close)
-	defer stop()
-	data, _ := json.Marshal(map[string]string{"current_request": text, "last_playback": last})
-	item := map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": string(data)}}}
-	if ctx.Err() != nil || !s.homeworkActive() || n.write(map[string]any{"type": "conversation.item.create", "item": item}) != nil ||
-		ctx.Err() != nil || !s.homeworkActive() || n.write(map[string]any{"type": "response.create"}) != nil {
-		return "clarify"
-	}
-	calls, err := n.completedControlCalls(ctx, map[string]bool{homeworkIntentName: true}, map[string]bool{})
-	if err != nil || ctx.Err() != nil || len(calls) != 1 {
-		return "clarify"
-	}
-	raw := calls[0].args
+	raw := s.privateIntent(parent, homeworkIntentName, prompt, map[string]any{"intent": map[string]any{"type": "string", "enum": intents}}, map[string]string{"current_request": text, "last_playback": last}, s.homeworkActive)
+
 	var fields map[string]string
 	if rejectDuplicateJSON(raw) != nil || json.Unmarshal([]byte(raw), &fields) != nil || len(fields) != 1 || !slices.Contains(intents, fields["intent"]) {
 		return "clarify"
@@ -169,6 +150,10 @@ func (s *Session) waitHomeworkInputLocked(p *pendingInput) {
 	if s.heldHomework != p {
 		return
 	}
+	ctx := s.ctx
+	if p.homework != nil {
+		ctx = p.homework.ctx
+	}
 	deadline := time.NewTimer(inputPCMLimit / 32000 * time.Second)
 	defer deadline.Stop()
 	for s.heldHomework == p {
@@ -177,7 +162,7 @@ func (s *Session) waitHomeworkInputLocked(p *pendingInput) {
 		s.mu.Unlock()
 		select {
 		case <-ready:
-		case <-p.homework.ctx.Done():
+		case <-ctx.Done():
 		case <-deadline.C:
 		}
 		s.mu.Lock()
@@ -195,7 +180,10 @@ func (s *Session) routeHomework(ctx context.Context, p *pendingInput, text strin
 	_, active, checkErr := s.currentHomeworkLocked(ctx, p.homework)
 	h.mu.Unlock()
 	if active {
-		intent = s.homeworkIntent(ctx, text, p.homeworkLast, p.homework.hasPhoto())
+		s.mu.Lock()
+		pending := p.proposal != nil && time.Now().Before(p.proposal.until)
+		s.mu.Unlock()
+		intent = s.homeworkIntent(ctx, text, p.homeworkLast, p.homework.hasPhoto(), p.reminderReady, pending)
 		s.mu.Lock()
 		s.waitHomeworkInputLocked(p)
 		s.mu.Unlock()
@@ -233,9 +221,14 @@ func (s *Session) routeHomework(ctx context.Context, p *pendingInput, text strin
 		return
 	}
 	if intent == "ordinary" {
+		if p.reminderReady {
+			s.mu.Unlock()
+			s.routeReminder(ctx, p, text, fields)
+			return
+		}
 		reply = nil
 	}
-	if s.promoteInputLocked(p, text, fields, reply) != nil {
+	if s.promoteInputLocked(p, text, fields, reply, nil) != nil {
 		s.fail()
 	}
 }
@@ -332,6 +325,12 @@ func (s *Session) answerHomework(rt *liveTurn, r homeworkReply) {
 			}
 		}
 	})
+	if !s.waitPrivateDrain(rt) {
+		return
+	}
+	s.streamHomeworkAnswer(rt, r)
+}
+func (s *Session) waitPrivateDrain(rt *liveTurn) bool {
 	s.mu.Lock()
 	var drains []<-chan struct{}
 	for _, old := range s.history {
@@ -343,10 +342,13 @@ func (s *Session) answerHomework(rt *liveTurn, r homeworkReply) {
 	for _, done := range drains {
 		select {
 		case <-rt.ctx.Done():
-			return
+			return false
 		case <-done:
 		}
 	}
+	return true
+}
+func (s *Session) streamHomeworkAnswer(rt *liveTurn, r homeworkReply) {
 	s.streamReply(rt, musicRoute{}, nil, func(ctx context.Context, emit func(string, []byte) error) error {
 		if r.analysis.Verdict != "" && (r.intent == "repeat" || r.status == homework.Retake) {
 			return s.speakHomework(ctx, r.analysis, r.source, rt.homeworkAllowed, emit)
@@ -382,4 +384,35 @@ func (s *Session) answerHomework(rt *liveTurn, r homeworkReply) {
 	if rt.ctx.Err() == nil && !rt.homeworkAllowed() {
 		_ = s.interruptFrom(rt, "homework_withdrawn")
 	}
+}
+
+// Only a single complete, matching terminal may leave the private selector.
+func (s *Session) privateIntent(parent context.Context, name, prompt string, properties map[string]any, input map[string]string, allowed func() bool) string {
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
+	defer cancel()
+	cfg := s.cfg
+	off := false
+	cfg.Search = &off
+	cfg.Tools = []any{map[string]any{"type": "function", "function": map[string]any{
+		"name": name, "description": "只提交本轮分类，不执行任何动作。",
+		"parameters": map[string]any{"type": "object", "properties": properties, "required": []string{"intent"}, "additionalProperties": false},
+	}}}
+	n := NewNative(cfg, s.directory)
+	defer n.Close()
+	if ctx.Err() != nil || !allowed() || n.Open(ctx, prompt, false) != nil {
+		return ""
+	}
+	stop := context.AfterFunc(ctx, n.Close)
+	defer stop()
+	data, _ := json.Marshal(input)
+	item := map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": string(data)}}}
+	if ctx.Err() != nil || !allowed() || n.write(map[string]any{"type": "conversation.item.create", "item": item}) != nil ||
+		ctx.Err() != nil || !allowed() || n.write(map[string]any{"type": "response.create"}) != nil {
+		return ""
+	}
+	calls, err := n.completedControlCalls(ctx, map[string]bool{name: true}, map[string]bool{})
+	if err != nil || ctx.Err() != nil || len(calls) != 1 {
+		return ""
+	}
+	return calls[0].args
 }
