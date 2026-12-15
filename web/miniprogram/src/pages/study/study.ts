@@ -47,6 +47,11 @@ Page({
         () => this.active && !this.api.authenticated,
         () => !this.data.testing && !this.camera && (!this.call || this.call.reminderQuiet()),
         playing => this.call?.reminderPlaying(playing),
+        () => {
+          this.endCall();
+          if (this.camera?.target) this.cancelCapture();
+          this.setData({ bound: !!binding(), callNote: "授权已失效，请联系家长。" });
+        },
       );
       this.reminders.show();
     }
@@ -85,6 +90,7 @@ Page({
       if (!calling) {
         this.call = undefined;
         this.homework.close();
+        if (!this.homework.valid()) this.reminders?.hide();
       }
       this.setData({ calling, callNote, bound: calling || !!binding(), parent: this.api.authenticated });
     }, session => {

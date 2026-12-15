@@ -39,13 +39,15 @@ export class Reminders {
   private note = "";
 
   constructor(device: Device, update: (fields: object) => void, visible: () => boolean,
-              quiet: () => boolean, mute: (playing: boolean) => void) {
+              quiet: () => boolean, mute: (playing: boolean) => void, expired: () => void) {
+    this.expired = expired;
     this.device = device;
     this.update = update;
     this.visible = visible;
     this.quiet = quiet;
     this.mute = mute;
   }
+  private expired: () => void;
   private device: Device;
   private update: (fields: object) => void;
   private visible: () => boolean;
@@ -118,7 +120,7 @@ export class Reminders {
       this.hide();
       if (r.statusCode === 401) {
         try { forget(this.device.device_id); } catch {}
-        this.update({ bound: !!binding(), callNote: "授权已失效，请联系家长。" });
+        this.expired();
       }
     }
     if (r.statusCode !== 200) throw r.statusCode;
@@ -161,13 +163,14 @@ export class Reminders {
   }
 
   private play(epoch: number) {
-    const item = this.pending;
-    if (!item || !this.current(epoch) || !this.quiet()) return;
+    if (!this.pending || !this.current(epoch) || !this.quiet()) return;
+    // A deferred resume callback belongs only to this playback attempt.
+    const item = { ...this.pending };
     this.pending = undefined;
     const ctx: AudioContext = wx.createWebAudioContext();
     this.playing = item;
     let source: AudioBufferSourceNode | undefined, timer: number, started = false;
-    const finish = (natural = false) => {
+    const finish = (natural = false, preempted = false) => {
       if (this.playing !== item) return;
       this.playing = this.stop = undefined;
       clearTimeout(timer);
@@ -179,6 +182,11 @@ export class Reminders {
       try { ctx.close().catch(() => {}); } catch {}
       this.mute(false);
       if (!this.current(epoch)) return;
+      if (preempted && !started && item.delivery) {
+        this.pending = item;
+        this.render();
+        return;
+      }
       if (played && item.delivery) {
         this.completed = item;
         this.flush();
@@ -187,11 +195,12 @@ export class Reminders {
         this.render();
       }
     };
-    this.stop = () => finish();
-    timer = setTimeout(this.stop, 5000 + Math.ceil(item.bytes.byteLength / 48));
+    this.stop = () => finish(false, true);
+    timer = setTimeout(() => finish(), 5000 + Math.ceil(item.bytes.byteLength / 48));
     const start = () => {
       if (this.playing !== item || !this.current(epoch)) return;
-      if (ctx.state !== "running" || !this.quiet()) return finish();
+      if (!this.quiet()) return finish(false, true);
+      if (ctx.state !== "running") return finish();
       const pcm = new DataView(item.bytes);
       const buffer = ctx.createBuffer(1, pcm.byteLength / 2, 24000);
       const samples = buffer.getChannelData(0);

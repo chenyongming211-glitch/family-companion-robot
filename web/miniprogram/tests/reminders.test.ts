@@ -136,6 +136,11 @@ for (const mode of ["hide", "revoked", "replace", "interrupted", "suspended", "l
       if (mode === "suspended") s.ctx.state = "suspended";
       end();
       if (["hide", "revoked", "interrupted"].includes(mode)) assert.ok(s.stopped);
+      if (mode === "interrupted") {
+        p.reminders.poll();
+        await reply("", { items: [row("received")] });
+        assert.equal(sources.length, 1);
+      }
       if (["hide", "revoked", "replace"].includes(mode)) assert.deepEqual(p.data.reminders, []);
     }
     assert.equal(requests.length, 0);
@@ -232,4 +237,70 @@ test("lost played response restores confirmation only after authorized server ev
   assert.equal(p.data.reminders[0].confirm, true);
   p.confirmReminder(tap);
   await receipt("confirmed");
+});
+
+test("reminder 401 terminates active mic and aborts study request before hiding controls", async t => {
+  const { p, requests, reply } = fixture(t);
+  p.startCall();
+  const ticket = requests.pop();
+  let stopped = false;
+  const call = p.call;
+  call.microphone = { stop() { stopped = true; } };
+  p.homework.open(id);
+  const work = requests.pop();
+  await reply("", {}, 401);
+  assert.ok(stopped);
+  assert.ok(work.aborted);
+  assert.equal(p.data.calling, false);
+  assert.equal(p.data.bound, false);
+  ticket.success({ statusCode: 200, data: { ticket: credential } });
+  assert.equal(p.data.calling, false);
+});
+
+test("study 401 immediately stops playing reminder and clears text", async t => {
+  const { p, requests, reply, sources, due } = fixture(t);
+  p.startCall();
+  requests.pop();
+  p.call.session = id;
+  p.call.microphone = { stop() {} };
+  await due();
+  await reply("/audio", audio);
+  p.homework.open(id);
+  requests.shift().success({ statusCode: 401 });
+  assert.ok(sources[0].stopped);
+  assert.deepEqual(p.data.reminders, []);
+  assert.equal(p.data.calling, false);
+  assert.equal(requests.length, 0);
+});
+
+for (const mode of ["interrupt", "busy"]) test("defer interrupted resume before playback: " + mode, async t => {
+  const { p, reply, sources, requests, due, receipt } = fixture(t);
+  const wx = (globalThis as any).wx;
+  const create = wx.createWebAudioContext;
+  let resume: Function;
+  wx.createWebAudioContext = () => {
+    wx.createWebAudioContext = create;
+    const ctx = create();
+    ctx.state = "suspended";
+    ctx.resume = () => new Promise<void>(resolve => { resume = () => { ctx.state = "running"; resolve(); }; });
+    return ctx;
+  };
+  await due();
+  await reply("/audio", audio);
+  if (mode === "interrupt") p.reminders.interrupt();
+  else {
+    p.data.testing = true;
+    resume!();
+    await tick();
+    p.data.testing = false;
+  }
+  assert.equal(sources.length, 0);
+  p.reminders.poll();
+  await reply("", { items: [row("received")] });
+  assert.equal(sources.length, 1);
+  if (mode === "interrupt") { resume!(); await tick(); }
+  assert.equal(sources.length, 1);
+  assert.equal(requests.length, 0);
+  sources[0].onended();
+  await receipt("played");
 });
