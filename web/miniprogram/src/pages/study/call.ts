@@ -25,7 +25,21 @@ export class VoiceCall {
 
   private homework: (session?: string) => void;
 
-  constructor(update: (calling: boolean, note: string) => void, homework: (session?: string) => void) {
+  private interruptReminder: () => void;
+  private quietAfter = 0;
+  private mutedUntil = 0;
+
+  reminderQuiet() {
+    return !this.closed && !!this.microphone && !!this.session && !this.pending.length &&
+      (!this.reply || !!this.reply.terminal) && Date.now() >= this.quietAfter;
+  }
+
+  reminderPlaying(playing: boolean) {
+    this.mutedUntil = playing ? Infinity : Date.now() + 250;
+  }
+
+  constructor(update: (calling: boolean, note: string) => void, homework: (session?: string) => void, interruptReminder = () => {}) {
+    this.interruptReminder = interruptReminder;
     this.homework = homework;
     this.update = update;
   }
@@ -106,6 +120,10 @@ export class VoiceCall {
     }
     if (e.session_id !== this.session) throw Error();
     if (e.type === "status") {
+      if (e.code === "listening" || e.code === "thinking") {
+        this.quietAfter = Date.now() + 1000;
+        this.interruptReminder();
+      }
       if (e.code === "homework_changed") this.homework();
       if (e.code === "turn_failed") this.update(true, "这次没能回答，请再说一遍。");
       return;
@@ -118,6 +136,7 @@ export class VoiceCall {
         (this.reply && (!this.reply.terminal || e.id <= this.reply.id))
       )
         throw Error();
+      this.interruptReminder();
       this.reply = { id: e.id, accepted: 0, completed: 0 };
       this.nextStart = 0;
       return;
@@ -157,7 +176,17 @@ export class VoiceCall {
     clearTimeout(this.timeout);
     const raw = new Uint8Array(this.remainder.length + pcm.byteLength);
     raw.set(this.remainder);
-    raw.set(new Uint8Array(pcm), this.remainder.length);
+    const now = Date.now();
+    if (now >= this.mutedUntil) {
+      raw.set(new Uint8Array(pcm), this.remainder.length);
+      const view = new DataView(raw.buffer);
+      for (let i = 0; i + 1 < raw.length; i += 2) {
+        if (Math.abs(view.getInt16(i, true)) > 1200) {
+          this.quietAfter = now + 650;
+          break;
+        }
+      }
+    }
     let pos = 0;
     for (; pos + 640 <= raw.length && !this.closed; pos += 640) {
       const packet = new Uint8Array(644);

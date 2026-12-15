@@ -1,0 +1,235 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Api, ORIGIN } from "../src/api.ts";
+import { VoiceCall } from "../src/pages/study/call.ts";
+
+let definition: any;
+(globalThis as any).Page = (d: any) => definition = d;
+await import("../src/pages/study/study.ts");
+
+const id = "b".repeat(32), delivery = "c".repeat(32), credential = "a".repeat(64);
+const row = (status: string) => ({ id, text: "喝水", zone: "Asia/Shanghai", recipient: "self", due: "2026-12-16T16:10:00.012345Z", status });
+const audio = { id, rate: 24000, pcm: "AIAAQA==" };
+const tap = { currentTarget: { dataset: { id } } };
+const tick = () => new Promise<void>(done => setImmediate(done));
+
+function fixture(t: any) {
+  const requests: any[] = [], sources: any[] = [];
+  const device = { device_id: "dev_" + "a".repeat(32), credential };
+  const platform: any = {
+    getStorageSync: () => device,
+    removeStorageSync: () => device.credential = "",
+    request(options: any) {
+      requests.push(options);
+      return { abort: () => options.aborted = true };
+    },
+    base64ToArrayBuffer: (s: string) => Uint8Array.from(Buffer.from(s, "base64")).buffer,
+    createWebAudioContext() {
+      const ctx: any = {
+        state: "running", close: async () => {}, destination: {},
+        createBuffer(n: number, size: number, rate: number) {
+          const data = new Float32Array(size);
+          return { n, rate, getChannelData: () => data };
+        },
+        createBufferSource() {
+          const s: any = { ctx, connect() {}, start() { s.started = true; }, stop() { s.stopped = true; s.onended?.(); } };
+          sources.push(s);
+          return s;
+        },
+      };
+      return ctx;
+    },
+  };
+  (globalThis as any).wx = platform;
+  const familyApi = new Api(platform);
+  (globalThis as any).getApp = () => ({ familyApi });
+  const p: any = { ...definition, data: { ...definition.data }, setData(o: any) { Object.assign(this.data, o); } };
+  p.onLoad();
+  t.after(() => p.onUnload());
+  p.onShow();
+  async function reply(path: string, data: any, statusCode = 200) {
+    const r = requests.shift();
+    assert.equal(r?.url, ORIGIN + "/api/tablet/reminders" + path);
+    assert.equal(r.method, path ? "POST" : "GET");
+    assert.equal(r.enableCache, false);
+    assert.equal(r.header.Authorization, "Bearer " + credential);
+    assert.equal(r.data, undefined);
+    r.success({ data, statusCode });
+    await tick();
+    return r.header;
+  }
+  async function receipt(status: string) {
+    const headers = await reply("/receipt", { status });
+    assert.equal(headers["X-Reminder-Delivery"], delivery);
+    assert.equal(headers["X-Reminder-Receipt"], status);
+  }
+  async function due() {
+    await reply("", { items: [row("due")] });
+    await reply("/claim", { ...row("claimed"), delivery_id: delivery });
+    await receipt("received");
+  }
+  return { p, requests, sources, device, reply, receipt, due };
+}
+
+test("only natural playback then explicit tap advances a self reminder", async t => {
+  const { p, requests, sources, reply, due, receipt } = fixture(t);
+  await due();
+  const h = await reply("/audio", audio);
+  assert.equal(h["X-Reminder-ID"], id);
+  assert.equal(h["X-Reminder-Delivery"], delivery);
+  const s = sources[0];
+  assert.ok(s.started);
+  assert.deepEqual([s.buffer.n, s.buffer.rate, ...s.buffer.getChannelData(0)], [1, 24000, -1, .5]);
+  assert.match(JSON.stringify(p.data.reminders), /12月17日 00:10/);
+  for (const value of [credential, delivery, audio.pcm]) assert.ok(!JSON.stringify(p.data).includes(value));
+  p.confirmReminder(tap);
+  assert.equal(requests.length, 0);
+  const end = s.onended;
+  end(); end();
+  await receipt("played");
+  assert.equal(requests.length, 0);
+  assert.equal(p.data.reminders[0].confirm, true);
+  p.confirmReminder(tap);
+  p.confirmReminder(tap);
+  await receipt("confirmed");
+  assert.equal(requests.length, 0);
+  assert.equal(p.data.reminders[0].confirm, false);
+});
+
+test("missed reminders require manual replay and never change playback evidence", async t => {
+  const { p, requests, sources, reply } = fixture(t);
+  const items = [row("missed")];
+  await reply("", { items });
+  assert.match(JSON.stringify(p.data.reminders), /错过/);
+  assert.equal(requests.length, 0);
+  p.replayReminder(tap);
+  await reply("", { items });
+  const h = await reply("/audio", audio);
+  assert.equal(h["X-Reminder-Delivery"], undefined);
+  sources[0].onended();
+  assert.equal(p.data.reminderBusy, false);
+  assert.equal(requests.length, 0);
+  assert.equal(p.data.reminders[0].confirm, false);
+});
+
+for (const mode of ["hide", "revoked", "replace", "interrupted", "suspended", "late", "malformed", "wrong"]) {
+  test("no false played receipt on " + mode, async t => {
+    const { p, requests, sources, reply, device, due } = fixture(t);
+    await due();
+    if (mode === "late") {
+      p.onHide();
+      assert.ok(requests[0].aborted);
+      p.onShow();
+      await reply("/audio", audio);
+      await reply("", { items: [row("received")] });
+    } else {
+      await reply("/audio", mode === "malformed" ? { ...audio, pcm: "AQ==" } :
+        mode === "wrong" ? { ...audio, id: delivery } : audio);
+    }
+    if (["late", "malformed", "wrong"].includes(mode)) assert.equal(sources.length, 0);
+    else {
+      const s = sources[0], end = s.onended;
+      if (mode === "hide") p.onHide();
+      if (mode === "revoked") { p.reminders.poll(); await reply("", {}, 401); assert.equal(device.credential, ""); }
+      if (mode === "replace") device.credential = "d".repeat(64);
+      if (mode === "interrupted") p.reminders.interrupt();
+      if (mode === "suspended") s.ctx.state = "suspended";
+      end();
+      if (["hide", "revoked", "interrupted"].includes(mode)) assert.ok(s.stopped);
+      if (["hide", "revoked", "replace"].includes(mode)) assert.deepEqual(p.data.reminders, []);
+    }
+    assert.equal(requests.length, 0);
+  });
+}
+
+test("wait for quiet before claiming and before starting delayed audio", async t => {
+  const { p, requests, sources, reply, due } = fixture(t);
+  p.data.testing = true;
+  await reply("", { items: [row("due")] });
+  assert.equal(requests.length, 0);
+  p.data.testing = false;
+  p.reminders.poll();
+  await due();
+  p.data.testing = true;
+  await reply("/audio", audio);
+  assert.equal(sources.length, 0);
+  p.data.testing = false;
+  p.reminders.poll();
+  await reply("", { items: [row("received")] });
+  assert.equal(sources.length, 1);
+  assert.equal(requests.length, 0);
+});
+
+test("voice reply preempts reminder and reminder sound is excluded from microphone packets", () => {
+  let interrupts = 0;
+  const call: any = new VoiceCall(() => {}, () => {}, () => interrupts++);
+  const sent: ArrayBuffer[] = [];
+  call.socket = { send: ({ data }: any) => sent.push(data) };
+  call.session = id;
+  call.microphone = {};
+  assert.ok(call.reminderQuiet());
+  const loud = new Int16Array(320).fill(3000).buffer;
+  call.capture(loud);
+  assert.ok(!call.reminderQuiet());
+  assert.ok(new Uint8Array(sent[0]).slice(4).some(Boolean));
+  call.reminderPlaying(true);
+  call.capture(loud);
+  call.reminderPlaying(false);
+  call.capture(loud);
+  for (const packet of sent.slice(1)) assert.ok(!new Uint8Array(packet).slice(4).some(Boolean));
+  assert.equal(sent.length, 3);
+  call.event({ type: "begin", session_id: id, id: 1 });
+  assert.equal(interrupts, 1);
+});
+
+test("a foreground refresh racing natural completion sends one receipt, reauthorizes after hide", async t => {
+  const { p, requests, sources, reply, due, receipt } = fixture(t);
+  await due();
+  await reply("/audio", audio);
+  p.reminders.poll();
+  sources[0].onended();
+  assert.equal(requests.length, 1);
+  await reply("", { items: [row("received")] });
+  await receipt("played");
+  p.onHide();
+  p.onShow();
+  p.confirmReminder(tap);
+  assert.equal(requests.length, 1);
+  await reply("", { items: [row("played")] });
+  p.confirmReminder(tap);
+  await receipt("confirmed");
+});
+
+test("a failed refresh clears stale text, the next valid response clears the error", async t => {
+  const { p, reply } = fixture(t);
+  await reply("", { items: [row("scheduled")] });
+  p.reminders.poll();
+  await reply("", {}, 503);
+  assert.deepEqual(p.data.reminders, []);
+  assert.ok(p.data.reminderNote);
+  p.reminders.poll();
+  await reply("", { items: [] });
+  assert.equal(p.data.reminderNote, "");
+});
+
+test("unavailable feature never claims and does not erase the device", async t => {
+  const { p, requests, reply, device } = fixture(t);
+  await reply("", {}, 403);
+  p.reminders.poll();
+  assert.equal(requests.length, 0);
+  assert.equal(device.credential, credential);
+});
+
+test("lost played response restores confirmation only after authorized server evidence", async t => {
+  const { p, sources, reply, due, receipt } = fixture(t);
+  await due();
+  await reply("/audio", audio);
+  sources[0].onended();
+  await reply("/receipt", {}, 503);
+  assert.deepEqual(p.data.reminders, []);
+  p.reminders.poll();
+  await reply("", { items: [row("played")] });
+  assert.equal(p.data.reminders[0].confirm, true);
+  p.confirmReminder(tap);
+  await receipt("confirmed");
+});

@@ -1,12 +1,14 @@
 import { familySession } from "../../family.ts";
 import { binding } from "../../tablet.ts";
 import { Homework, initialHomework } from "./homework.ts";
+import { Reminders } from "./reminders.ts";
 import { VoiceCall } from "./call.ts";
 import { AudioCheck, discard } from "./audio.ts";
 import { localPhoto, photoCanvas, photoErrorMessage, preparePhoto } from "./photo.ts";
 
 Page({
   data: {
+    reminders: [], reminderNote: "", reminderBusy: false,
     ...initialHomework, parent: false, takingHomework: false,
     bound: false, calling:false, callNote:"",
     device: "",
@@ -35,9 +37,29 @@ Page({
         note => this.call?.end(note),
       ) : undefined;
     }
+    if (parent || !this.reminders?.matches(device)) {
+      this.reminders?.hide();
+      this.reminders = undefined;
+    }
+    if (device && !parent && wx.base64ToArrayBuffer && wx.createWebAudioContext) {
+      this.reminders ??= new Reminders(device,
+        fields => this.setData(fields),
+        () => this.active && !this.api.authenticated,
+        () => !this.data.testing && !this.camera && (!this.call || this.call.reminderQuiet()),
+        playing => this.call?.reminderPlaying(playing),
+      );
+      this.reminders.show();
+    }
     return this.showCapture();
   },
+  confirmReminder(this: any, event: any) {
+    this.reminders?.confirm(event.currentTarget.dataset.id);
+  },
+  replayReminder(this: any, event: any) {
+    this.reminders?.replay(event.currentTarget.dataset.id);
+  },
   onHide(this: any) {
+    this.reminders?.hide();
     this.endCall();
     this.active = false;
     this.stopAudio();
@@ -57,6 +79,7 @@ Page({
   },
   startCall(this:any) {
     if (!this.active || this.call || this.data.testing || this.camera || !this.homework?.valid()) return;
+    this.reminders?.interrupt();
     const call = new VoiceCall((calling,callNote) => {
       if (this.call !== call) return;
       if (!calling) {
@@ -68,7 +91,7 @@ Page({
       if (this.call !== call) return;
       if (session === undefined) this.homework.read(true);
       else this.homework.open(session);
-    });
+    }, () => this.reminders?.interrupt());
     this.call = call;
     call.start();
   },
@@ -78,6 +101,7 @@ Page({
   },
   startAudio(this: any) {
     if (!this.active || this.call || this.data.testing || this.camera || this.data.homeworkDraft) return;
+    this.reminders?.interrupt();
     this.setData({ result: false, before: 0, during: 0, heard: "" });
     const audio = new AudioCheck((fields) => {
       if (this.active && this.audio === audio) this.setData(fields);
@@ -119,6 +143,7 @@ Page({
       this.setData(target ? { homeworkNote: note } : { photoNote: note });
       return;
     }
+    this.reminders?.interrupt();
     this.removePhoto();
     const camera = this.camera = { hidden: false, result: null as any, target };
     this.setData({ taking: true, takingHomework: !!target });

@@ -93,7 +93,7 @@ func (s *Server) forwardTablet(w http.ResponseWriter, r *http.Request, id string
 	}
 	req.Header = header
 	req.ContentLength = r.ContentLength
-	transport := tabletTransport(socket)
+	transport := tabletTransport(socket, r.URL.Path)
 	// Wait for the private listener to check the session, family and decode
 	// slot before consuming any JPEG bytes. Never retry or follow redirects.
 	transport.ExpectContinueTimeout = 30 * time.Second

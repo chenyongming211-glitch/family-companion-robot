@@ -81,7 +81,7 @@ func (s *Server) tabletReminderAudio(w http.ResponseWriter, r *http.Request, who
 		}
 		gate.replayAfter = time.Now().Add(10 * time.Second)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	check := func() error {
 		if ctx.Err() != nil {

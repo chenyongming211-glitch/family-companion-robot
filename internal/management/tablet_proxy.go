@@ -48,7 +48,7 @@ func (s *Server) tabletLive(w http.ResponseWriter, r *http.Request, ticket strin
 		return
 	}
 
-	transport := tabletTransport(socket)
+	transport := tabletTransport(socket, r.URL.Path)
 	defer transport.CloseIdleConnections()
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
@@ -90,9 +90,15 @@ func (s *Server) trackTabletLocked(parent context.Context, id string) (context.C
 		s.mu.Unlock()
 	}
 }
-func tabletTransport(socket string) *http.Transport {
+func tabletTransport(socket, path string) *http.Transport {
+	wait := 5 * time.Second
+	if path == tabletReminders+"/audio" {
+		// Allow the 10s synthesis budget while keeping room for the
+		// response body under management's 15s write deadline.
+		wait = 12 * time.Second
+	}
 	return &http.Transport{
-		ResponseHeaderTimeout: 5 * time.Second,
+		ResponseHeaderTimeout: wait,
 		DisableCompression:    true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", socket)

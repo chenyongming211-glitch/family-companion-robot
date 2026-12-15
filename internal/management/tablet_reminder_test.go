@@ -7,11 +7,22 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const reminderRoute = "/api/tablet/reminders"
 
 func TestTabletReminderGateway(t *testing.T) {
+	for _, path := range []string{reminderRoute + "/audio", reminderRoute + "/claim", "/api/tablet/live"} {
+		wait := tabletTransport("", path).ResponseHeaderTimeout
+		if path == reminderRoute+"/audio" {
+			if wait <= 10*time.Second || wait >= 15*time.Second {
+				t.Fatal("audio deadline outside synthesis and public writer deadlines", wait)
+			}
+		} else if wait != 5*time.Second {
+			t.Fatal("changed non-audio deadline")
+		}
+	}
 	s, _ := tabletFixture(t)
 	id, credential := bindTablet(t, s, login(t, s, "family", "alice"))
 	ticket := issueTicket(t, s, credential)
