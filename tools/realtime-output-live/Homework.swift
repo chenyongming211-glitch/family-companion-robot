@@ -138,7 +138,10 @@ struct HomeworkResult: Decodable {
     func keepsPreview(from previous: Self?, action: HomeworkAction) -> Bool {
         if case .submit = action { return true }
         guard let previous, ref != nil, taskID == previous.taskID else { return false }
-        if photoID == nil && previous.photoID == nil { return ref == previous.ref }
+        // Cancel acknowledges only the ref. A later GET restores its marker.
+        if photoID == nil || previous.photoID == nil {
+            return ref == previous.ref && (status == .canceled || photoID == previous.photoID)
+        }
         guard let photoID, photoID == previous.photoID else { return false }
         return photoID.utf8.count == 32 && photoID.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }

@@ -58,7 +58,8 @@ import FoundationNetworking
             guard third.taskID != second.taskID, third.poll else { throw HomeworkError.invalid }
             step = "cancel"
             let stopped = try await run(.cancel(third.ref!))
-            guard stopped.status == .canceled else { throw HomeworkError.invalid }
+            guard stopped.status == .canceled, stopped.keepsPreview(from: third, action: .cancel(third.ref!)),
+                  try await run(.read).keepsPreview(from: stopped, action: .read) else { throw HomeworkError.invalid }
             step = "clear"
             _ = try await run(.clear(stopped.ref!))
             guard try await run(.read).status == .empty else { throw HomeworkError.invalid }

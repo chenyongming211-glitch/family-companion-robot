@@ -123,6 +123,13 @@ import FoundationNetworking
         }
         let noMarker = try HomeworkResult.parse(other)
         check(!noMarker.keepsPreview(from: pending, action: .read), "two missing markers do not match")
+        let cancelReceipt = try HomeworkResult.parse(response("canceled"))
+        let canceledRead = try HomeworkResult.parse(withFields(response("canceled"), ["photo_id": marker]))
+        check(cancelReceipt.keepsPreview(from: submitted, action: .cancel("v2")), "cancel is not a deletion")
+        check(canceledRead.keepsPreview(from: cancelReceipt, action: .read), "refresh after cancellation")
+        check(!cancelReceipt.keepsPreview(from: noMarker, action: .read), "cancellation cannot carry another version")
+        let failedRead = try HomeworkResult.parse(response("failed"))
+        check(!failedRead.keepsPreview(from: submitted, action: .read), "missing photo after failure clears preview")
         let conflicting = try HomeworkResult.parse(withFields(readyData, ["photo_id": String(repeating: "b", count: 32)]))
         check(!conflicting.keepsPreview(from: submitted, action: .read), "conflicting marker even on same version")
 
