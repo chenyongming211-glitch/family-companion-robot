@@ -78,6 +78,74 @@ func TestHomeworkRevisionSpokenCorrection(t *testing.T) {
 	h.noPrivateRecords()
 }
 
+// The child first corrects the photographed answer, then changes it back
+// to a wrong result. A follow-up must use the latest work, not the last
+// correct answer, and must not start a new check.
+func TestHomeworkRevisionNewestAnswer(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		t.Run(terminal, func(t *testing.T) {
+			var h *homeworkSpeechClient
+			if terminal == "tablet" {
+				_, c, a := tabletClients(t)
+				h = setupHomeworkSpeech(t, c, "C")
+				c.connectTablet(true)
+				h.session = c.app.activeHomeworkSession(c.id, c.sessionID)
+				h.scope, _ = a.resolve()
+				h.waitStatus("empty")
+			} else {
+				h = newHomeworkSpeechClient(t, "C", true)
+			}
+			first := h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+
+			const eight = "private-我又改成每组八支了"
+			for i, turn := range []struct{ item, text, intent, wantOral, answer, verdict, hint string }{
+				{"six", oralSix, homework.OralAnswer, oralSix, "6", "correct", "结果正确"},
+				{"eight", eight, homework.OralAnswer, eight, "8", "incorrect", "每组八支，四组一共多少支？"},
+				{"redo", "private-请按刚才的答案重算", homework.Recalculate, eight, "8", "incorrect", "检查四组的总数。"},
+			} {
+				pending := h.revision(turn.item, turn.text, turn.intent)
+				job := nextHomeworkCall(t, h.calls, pending["request_id"].(string))
+				current, err := h.service().store.Current(h.scope)
+				if err != nil || current.Ref != job.ref || current.Version != first.Version+uint64(i)+1 ||
+					current.OralAnswer != turn.wantOral || current.Analysis != (homework.Analysis{}) ||
+					len(current.FollowUps) != 0 || pending["photo_id"] != first.Token || pending["answer_source"] != "oral" {
+					t.Fatalf("%s: wrong material before grading", turn.item)
+				}
+				answer := homeworkHint
+				answer.Answer, answer.Verdict, answer.Hint = turn.answer, turn.verdict, turn.hint
+				answer.KeyFacts = "24÷4=6"
+				answer.Reason = "比较每组" + turn.answer + "支和6支"
+				job.result <- answer
+				h.play(h.speech())
+				h.playback(homework.Played)
+				ready := h.waitStatus(homework.Ready)
+				if ready["ref"] != pending["ref"] || ready["answer_source"] != "oral" ||
+					ready["verdict"] != turn.verdict || ready["hint"] != turn.hint || ready["photo_id"] != first.Token {
+					t.Fatalf("%s: stale panel", turn.item)
+				}
+				question := "private-为什么" + turn.answer + "支是这个判断？"
+				h.ask("why-"+turn.item, question)
+				h.classify(question, "explain")
+				ws, data := h.privateReply()
+				material := object(data["analysis"])
+				if data["question"] != question || material["answer"] != turn.answer || material["verdict"] != turn.verdict ||
+					material["hint"] != turn.hint || material["reason"] != answer.Reason || material["key_facts"] != answer.KeyFacts {
+					t.Fatalf("%s: explanation did not use current answer and arithmetic", turn.item)
+				}
+				h.play(ws)
+				after, err := h.service().store.Current(h.scope)
+				if err != nil || after.Ref != job.ref || len(h.calls) != 0 || len(after.FollowUps) != 1 || after.FollowUps[0] != question {
+					t.Fatalf("%s: follow-up retried analysis or mixed versions", turn.item)
+				}
+			}
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
 func TestHomeworkRevisionInFlight(t *testing.T) {
 	h := newHomeworkSpeechClient(t, "C", true)
 	h.do(h.request("POST", "/homework", ""), 200)

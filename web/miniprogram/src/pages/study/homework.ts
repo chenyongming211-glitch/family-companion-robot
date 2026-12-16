@@ -56,6 +56,17 @@ function progress(r: any, action: Action, base?: string): Progress | undefined {
   return { status: r.status, ref: r.ref, task_id: r.task_id, photo_id, message };
 }
 
+// An oral correction changes the revision but keeps the same photo. A
+// cancellation receipt can omit its marker. A failed recovery without one
+// means the server could not verify the stored photo, even at the same ref.
+function keepsPreview(current: Progress | undefined, next: Progress, uploaded: boolean) {
+  if (next.status === "failed" && !next.photo_id) return false;
+  if (uploaded) return true;
+  if (!current?.ref || !next.ref || current.task_id !== next.task_id) return false;
+  if (current.photo_id && next.photo_id) return current.photo_id === next.photo_id;
+  return current.ref === next.ref && (next.status === "canceled" || current.photo_id === next.photo_id);
+}
+
 function randomIDs() {
   return new Promise<ArrayBuffer>((resolve, reject) => wx.getRandomValues({
     length: 32, success: (r: any) => resolve(r.randomValues), fail: reject,
@@ -235,14 +246,13 @@ export class Homework {
         if (action === "read") this.render("没查到最新进度，请先刷新，再问作业。");
         else this.render(status === 409 ? "题目已更新，请刷新后再操作。" : status === 413 ? "照片太大，请刷新后重拍。" : uncertain);
       } else {
-        if (typeof action === "object") this.draft = undefined;
-        else if (this.draft) {
+        const uploaded = typeof action === "object";
+        if (uploaded) this.draft = undefined;
+        if (this.draft) {
           // Pin the first successful lookup for a photo taken before connecting.
           if (this.draft.base === null) this.draft.base = next.ref;
-        } else if (base !== next.ref) {
-          // A spoken recalculation can reuse the photo without an oral answer.
-          if (!next.photo_id || next.photo_id !== this.current?.photo_id ||
-              next.task_id !== this.current?.task_id) this.discardPhoto();
+        } else if (this.photo && !keepsPreview(this.current, next, uploaded)) {
+          this.discardPhoto();
         }
         this.current = next;
         this.render();

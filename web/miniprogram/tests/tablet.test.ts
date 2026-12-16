@@ -1028,6 +1028,79 @@ test("spoken recalculation keeps the same photo through pending and ready, witho
   assert.equal(requests.length, 0);
 });
 
+test("the same version cannot keep a missing or conflicting photo, even after cancellation", async t => {
+  const { p, capture, connect, removed } = homeworkPage(t);
+  for (const mode of ["lost", "lost-after-cancel", "marker", "task", "upload", "invalid"]) {
+    p.takeHomework();
+    await capture();
+    connect();
+    respond(empty);
+    const photo = p.data.homeworkPhoto;
+    await p.checkHomework();
+    const sent = uploaded(requests[0]);
+    const missing = { ...sent, status: "failed", photo_id: undefined };
+    if (mode !== "upload") {
+      respond(sent);
+      if (mode === "lost-after-cancel") {
+        p.cancelHomework();
+        respond({ ...sent, status: "canceled", photo_id: undefined });
+        assert.equal(p.data.homeworkPhoto, photo);
+      }
+      p.refreshHomework();
+      assert.deepEqual(requests.map(r => r.method), ["GET"]);
+    }
+    if (mode === "marker") respond({ ...sent, photo_id: "a".repeat(32) });
+    else if (mode === "task") respond({ ...sent, task_id: task.task_id });
+    else if (mode === "invalid") respond({ ...sent, photo_id: "invalid" });
+    else respond(missing);
+    assert.equal(p.data.homeworkPhoto, "", mode);
+    assert.ok(removed.includes(photo), mode);
+    assert.equal(p.data.homeworkCurrent, true, mode);
+    assert.equal(requests.length, 0);
+    p.clearHomework();
+    assert.equal(requests[0].method, "DELETE");
+    assert.equal(requests[0].header["X-Homework-Base"], sent.ref);
+    respond(empty);
+    p.endCall();
+    listeners.Stop({});
+  }
+});
+
+test("cancel refresh, a failed analysis and a fresh draft preserve the right local picture", async t => {
+  const { p, capture, connect, removed } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  connect();
+  respond(empty);
+  const photo = p.data.homeworkPhoto;
+  await p.checkHomework();
+  const sent = uploaded(requests[0]);
+  respond(sent);
+  p.cancelHomework();
+  respond({ ...sent, status: "canceled", photo_id: undefined });
+  p.refreshHomework();
+  respond({ ...sent, status: "canceled" });
+  assert.equal(p.data.homeworkPhoto, photo);
+  assert.ok(!removed.includes(photo));
+  p.retakeHomework();
+  listeners.Stop({});
+  await capture();
+  const draft = p.data.homeworkPhoto;
+  connect();
+  respond({ ...sent, status: "failed", photo_id: undefined });
+  assert.equal(p.data.homeworkPhoto, draft);
+  assert.equal(p.data.homeworkCheck, "再检查");
+  assert.equal(requests.length, 0);
+  await p.checkHomework();
+  const revised = { ...uploaded(requests[0]), version: 2, ref: "v2", photo_id: "e".repeat(32) };
+  respond(revised);
+  p.refreshHomework();
+  respond({ ...revised, status: "failed" });
+  assert.equal(p.data.homeworkPhoto, draft);
+  assert.ok(!removed.includes(draft));
+  assert.equal(requests.length, 0);
+});
+
 test("an oral update cannot inherit a previous image without matching task and valid photo identity", async (t) => {
   const { p, capture, connect, removed } = homeworkPage(t);
   const valid = task.photo_id;
