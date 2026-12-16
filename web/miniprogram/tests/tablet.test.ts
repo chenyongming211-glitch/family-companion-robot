@@ -1030,7 +1030,7 @@ test("spoken recalculation keeps the same photo through pending and ready, witho
 
 test("the same version cannot keep a missing or conflicting photo, even after cancellation", async t => {
   const { p, capture, connect, removed } = homeworkPage(t);
-  for (const mode of ["lost", "lost-after-cancel", "marker-after-cancel", "bad-cancel", "marker", "task", "upload", "invalid"]) {
+  for (const mode of ["lost", "lost-after-cancel", "marker-after-cancel", "missing-after-cancel", "bad-cancel", "marker", "task", "upload", "invalid"]) {
     p.takeHomework();
     await capture();
     connect();
@@ -1049,7 +1049,8 @@ test("the same version cannot keep a missing or conflicting photo, even after ca
       p.refreshHomework();
       assert.deepEqual(requests.map(r => r.method), ["GET"]);
     }
-    if (mode === "bad-cancel") respond({ ...sent, status: "canceled", photo_id: null });
+    if (mode === "missing-after-cancel") respond({ ...sent, status: "canceled", photo_id: undefined });
+    else if (mode === "bad-cancel") respond({ ...sent, status: "canceled", photo_id: null });
     else if (mode === "marker-after-cancel") respond({ ...sent, status: "canceled", photo_id: "a".repeat(32) });
     else if (mode === "marker") respond({ ...sent, photo_id: "a".repeat(32) });
     else if (mode === "task") respond({ ...sent, task_id: task.task_id });

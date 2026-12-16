@@ -134,6 +134,7 @@ import FoundationNetworking
         check(canceledRead.keepsPreview(from: cancelFlow.current, action: .read), "refresh after cancellation")
         let otherCancel = try HomeworkResult.parse(withFields(response("canceled"), ["photo_id": String(repeating: "b", count: 32)]))
         check(!otherCancel.keepsPreview(from: cancelFlow.current, action: .read), "conflicting marker after cancellation")
+        check(!cancelReceipt.keepsPreview(from: cancelFlow.current, action: .read), "refresh cannot omit the known marker")
         let malformedCancel = try HomeworkResult.parse(withFields(response("canceled"), ["photo_id": NSNull()]))
         check(!malformedCancel.keepsPreview(from: submitted, action: .read), "invalid marker is not a markerless cancel")
         check(!cancelReceipt.keepsPreview(from: noMarker, action: .read), "cancellation cannot carry another version")

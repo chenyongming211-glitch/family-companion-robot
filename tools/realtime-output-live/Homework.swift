@@ -142,7 +142,8 @@ struct HomeworkResult: Decodable {
         guard let previous, ref != nil, taskID == previous.taskID else { return false }
         // Only the markerless cancel receipt itself may omit a known marker.
         if photoID == nil || previous.photoID == nil {
-            return ref == previous.ref && (photoID == previous.photoID || (status == .canceled && photoID == nil))
+            if case .cancel = action, status == .canceled, photoID == nil { return ref == previous.ref }
+            return ref == previous.ref && photoID == previous.photoID
         }
         guard let photoID, photoID == previous.photoID else { return false }
         return photoID.utf8.count == 32 && photoID.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
@@ -264,7 +265,7 @@ struct HomeworkFlow {
         // Keep the original marker across a ref-only cancellation so the
         // next GET cannot silently substitute another photo.
         var accepted = result
-        if result.status == .canceled, result.photoID == nil, result.ref == current?.ref, result.taskID == current?.taskID {
+        if case .cancel = action, result.photoID == nil, result.ref == current?.ref, result.taskID == current?.taskID {
             accepted.photoID = current?.photoID
         }
         current = accepted

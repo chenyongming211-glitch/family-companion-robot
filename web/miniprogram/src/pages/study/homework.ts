@@ -248,7 +248,7 @@ export class Homework {
       } else {
         // The cancel receipt has no marker. Keep the verified identity so
         // that a later refresh still has to match the original photo.
-        if (next.status === "canceled" && data.photo_id === undefined && next.ref === base &&
+        if (action === "cancel" && data.photo_id === undefined && next.ref === base &&
             this.current && next.task_id === this.current.task_id) next.photo_id = this.current.photo_id;
         const uploaded = typeof action === "object";
         if (uploaded) this.draft = undefined;
