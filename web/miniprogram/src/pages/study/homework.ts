@@ -64,7 +64,7 @@ function keepsPreview(current: Progress | undefined, next: Progress, uploaded: b
   if (uploaded) return true;
   if (!current?.ref || !next.ref || current.task_id !== next.task_id) return false;
   if (current.photo_id && next.photo_id) return current.photo_id === next.photo_id;
-  return current.ref === next.ref && (next.status === "canceled" || current.photo_id === next.photo_id);
+  return current.ref === next.ref && current.photo_id === next.photo_id;
 }
 
 function randomIDs() {
@@ -246,6 +246,10 @@ export class Homework {
         if (action === "read") this.render("没查到最新进度，请先刷新，再问作业。");
         else this.render(status === 409 ? "题目已更新，请刷新后再操作。" : status === 413 ? "照片太大，请刷新后重拍。" : uncertain);
       } else {
+        // The cancel receipt has no marker. Keep the verified identity so
+        // that a later refresh still has to match the original photo.
+        if (next.status === "canceled" && data.photo_id === undefined && next.ref === base &&
+            this.current && next.task_id === this.current.task_id) next.photo_id = this.current.photo_id;
         const uploaded = typeof action === "object";
         if (uploaded) this.draft = undefined;
         if (this.draft) {

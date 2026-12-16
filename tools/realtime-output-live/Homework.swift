@@ -82,7 +82,7 @@ struct HomeworkResult: Decodable {
     let status: Status
     let ref, taskID, requestID, verdict, hint, clarification: String?
     let version: Int?
-    private let photoID: String?
+    fileprivate var photoID: String?
     private let answerSource: AnswerSource?
     private let oralCondition: Bool
     private enum CodingKeys: String, CodingKey {
@@ -102,7 +102,7 @@ struct HomeworkResult: Decodable {
         hint = try fields.decodeIfPresent(String.self, forKey: .hint)
         clarification = try fields.decodeIfPresent(String.self, forKey: .clarification)
         // This optional marker is only for matching a local preview across revisions.
-        photoID = try? fields.decode(String.self, forKey: .photoID)
+        photoID = fields.contains(.photoID) ? (try? fields.decode(String.self, forKey: .photoID)) ?? "" : nil
         // Missing fields mean a photo-only check. Malformed fields must not silently change the source.
         answerSource = fields.contains(.answerSource) ? try fields.decode(AnswerSource.self, forKey: .answerSource) : nil
         oralCondition = fields.contains(.oralCondition) ? try fields.decode(Bool.self, forKey: .oralCondition) : false
@@ -140,9 +140,9 @@ struct HomeworkResult: Decodable {
         if status == .failed && photoID == nil { return false }
         if case .submit = action { return true }
         guard let previous, ref != nil, taskID == previous.taskID else { return false }
-        // Cancel acknowledges only the ref. A later GET restores its marker.
+        // Only the markerless cancel receipt itself may omit a known marker.
         if photoID == nil || previous.photoID == nil {
-            return ref == previous.ref && (status == .canceled || photoID == previous.photoID)
+            return ref == previous.ref && (photoID == previous.photoID || (status == .canceled && photoID == nil))
         }
         guard let photoID, photoID == previous.photoID else { return false }
         return photoID.utf8.count == 32 && photoID.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
@@ -261,7 +261,13 @@ struct HomeworkFlow {
         case .clear:
             guard result.status == .empty else { return false }
         }
-        current = result
+        // Keep the original marker across a ref-only cancellation so the
+        // next GET cannot silently substitute another photo.
+        var accepted = result
+        if result.status == .canceled, result.photoID == nil, result.ref == current?.ref, result.taskID == current?.taskID {
+            accepted.photoID = current?.photoID
+        }
+        current = accepted
         finish()
         return true
     }

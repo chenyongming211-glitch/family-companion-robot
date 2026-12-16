@@ -19,7 +19,8 @@ import FoundationNetworking
             let (data, reply) = try await network.data(for: endpoint.request(action))
             let result = try HomeworkTransport.result(data: data, response: reply, error: nil)
             guard flow.receive(result, for: token, action: action) else { throw HomeworkError.invalid }
-            return result
+            guard let accepted = flow.current else { throw HomeworkError.invalid }
+            return accepted
         }
 
         func checked() async throws -> HomeworkResult {
