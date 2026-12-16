@@ -145,7 +145,11 @@ struct HomeworkResult: Decodable {
             if case .cancel = action, status == .canceled, photoID == nil { return ref == previous.ref }
             return ref == previous.ref && photoID == previous.photoID
         }
-        guard let photoID, photoID == previous.photoID else { return false }
+        return hasPhotoMarker && photoID == previous.photoID
+    }
+
+    private var hasPhotoMarker: Bool {
+        guard let photoID else { return false }
         return photoID.utf8.count == 32 && photoID.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
@@ -164,7 +168,8 @@ struct HomeworkResult: Decodable {
             return (title[verdict ?? ""] ?? "提示") + "（\(source)）\n" + (hint ?? "")
         case .retake: return "需要补充信息（\(source)）\n" + (clarification ?? "")
         case .unknown: return "上次检查结果未确认，没有自动重试。"
-        case .failed: return "这次没能完成检查，可以重新选图。"
+        case .failed:
+            return hasPhotoMarker ? "这次没能完成检查。题图还在，没有自动重试。" : "这次没能完成检查。无法确认题图，请重新选图。"
         case .canceled: return "检查已取消。可以换题或清除这道题。"
         }
     }

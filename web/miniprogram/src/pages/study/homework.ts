@@ -28,6 +28,7 @@ function progress(r: any, action: Action, base?: string): Progress | undefined {
       (r.answer_source !== undefined && r.answer_source !== "oral") ||
       (r.oral_condition !== undefined && typeof r.oral_condition !== "boolean")) return;
 
+  const photo_id = typeof r.photo_id === "string" && /^[0-9a-f]{32}$/.test(r.photo_id) ? r.photo_id : undefined;
   const source = r.answer_source === "oral"
     ? (r.oral_condition ? "你说的条件和答案" : "你说的答案")
     : (r.oral_condition ? "你补充的条件和照片上的答案" : "照片上的答案");
@@ -48,11 +49,12 @@ function progress(r: any, action: Action, base?: string): Progress | undefined {
       message = "需要补充信息（" + source + "）\n" + r.clarification;
       break;
     case "unknown": message = "上次检查结果未知，没有自动重试。"; break;
-    case "failed": message = "这次没能完成检查，可以重新拍题。"; break;
+    case "failed":
+      message = photo_id ? "这次没能完成检查。题图还在，没有自动重试。" : "这次没能完成检查。无法确认题图，请重新拍题。";
+      break;
     case "canceled": message = "已停止检查。"; break;
     default: return;
   }
-  const photo_id = typeof r.photo_id === "string" && /^[0-9a-f]{32}$/.test(r.photo_id) ? r.photo_id : undefined;
   return { status: r.status, ref: r.ref, task_id: r.task_id, photo_id, message };
 }
 

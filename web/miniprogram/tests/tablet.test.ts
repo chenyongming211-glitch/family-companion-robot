@@ -1069,6 +1069,27 @@ test("the same version cannot keep a missing or conflicting photo, even after ca
   }
 });
 
+test("failed checks distinguish a retained photo from missing material without retrying", async t => {
+  const { p, connect } = homeworkPage(t);
+  connect();
+  for (const photo_id of [task.photo_id, undefined, "bad", null]) {
+    respond({ ...task, status: "failed", photo_id });
+    if (photo_id === task.photo_id) {
+      assert.match(p.data.homeworkNote, /题图还在.*没有自动重试/);
+      assert.doesNotMatch(p.data.homeworkNote, /重新拍/);
+    } else {
+      assert.match(p.data.homeworkNote, /无法确认题图.*重新拍/);
+    }
+    t.mock.timers.tick(5000);
+    assert.equal(requests.length, 0);
+    p.refreshHomework();
+    assert.equal(requests[0].method, "GET");
+  }
+  respond({ ...task, status: "unknown" });
+  assert.match(p.data.homeworkNote, /未知.*没有自动重试/);
+  assert.equal(requests.length, 0);
+});
+
 test("cancel refresh, a failed analysis and a fresh draft preserve the right local picture", async t => {
   const { p, capture, connect, removed } = homeworkPage(t);
   p.takeHomework();

@@ -142,6 +142,13 @@ import FoundationNetworking
         check(!failedRead.keepsPreview(from: submitted, action: .read), "missing photo after failure clears preview")
         check(!failedRead.keepsPreview(from: cancelReceipt, action: .read), "missing photo after cancel clears preview")
         let providerFailure = try HomeworkResult.parse(withFields(response("failed"), ["photo_id": marker]))
+        check(providerFailure.message.contains("题图还在") && providerFailure.message.contains("没有自动重试")
+              && !providerFailure.message.contains("重新选图"), "analysis failed without losing the photo")
+        for invalid: Any in [NSNull(), "bad", String(repeating: "g", count: 32)] {
+            let unverified = try HomeworkResult.parse(withFields(response("failed"), ["photo_id": invalid]))
+            check(unverified.message == failedRead.message, "bad marker cannot imply a stored photo")
+        }
+        check(failedRead.message.contains("无法确认题图") && failedRead.message.contains("重新选图"), "ask for missing photo")
         check(providerFailure.keepsPreview(from: submitted, action: .read), "failed analysis can still have an image")
         check(!pending.keepsPreview(from: submitted, action: .read), "missing marker outside cancellation")
         let conflicting = try HomeworkResult.parse(withFields(readyData, ["photo_id": String(repeating: "b", count: 32)]))
