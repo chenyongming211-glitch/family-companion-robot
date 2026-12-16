@@ -153,7 +153,7 @@ final class HomeworkPanel: NSView {
         guard let window, !flow.busy, flow.current != nil else { return }
         poll?.cancel()
         let token = flow.begin()
-        let changing = flow.draft?.newQuestion ?? (sender === change)
+        let newQuestion = sender === change
         let panel = NSOpenPanel()
         picker = panel
         panel.allowedContentTypes = [.jpeg, .png]
@@ -162,8 +162,15 @@ final class HomeworkPanel: NSView {
         panel.beginSheetModal(for: window) { [weak self] answer in
             guard let self, token == self.flow.generation else { return }
             self.picker = nil
-            guard answer == .OK, let url = panel.url else {
+            let replacing = self.flow.draft != nil
+            guard let changing = self.flow.finishPicker(accepted: answer == .OK, newQuestion: newQuestion) else {
+                self.scheduleRead()
+                return
+            }
+            if replacing { self.preview.image = nil }
+            guard let url = panel.url else {
                 self.flow.finish()
+                self.render("没有读取到图片，请重新选图。")
                 self.scheduleRead()
                 return
             }

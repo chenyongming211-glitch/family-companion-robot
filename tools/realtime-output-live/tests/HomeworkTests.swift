@@ -245,6 +245,42 @@ import FoundationNetworking
         flow.reset()
         check(!flow.busy && !flow.receive(pending, for: oldSession) && flow.nextRead() == .none, "disconnect drops deferred read")
 
+        for changing in [false, true] {
+            var picker = HomeworkFlow()
+            let initialRead = picker.begin()
+            check(picker.receive(pending, for: initialRead), "load current question before selection")
+            _ = picker.begin()
+            let initialMode = picker.finishPicker(accepted: true, newQuestion: changing)
+            check(initialMode == changing && picker.busy, "first selection uses the requested mode")
+            picker.finish()
+            picker.prepareDraft(bytes, newQuestion: changing)
+
+            _ = picker.begin()
+            check(picker.finishPicker(accepted: false, newQuestion: false) == nil, "cancel does not prepare an image")
+            let kept = try picker.confirmDraft().map(connection.request)
+            check(!picker.busy && kept?.httpBody == bytes, "canceling the picker preserves the visible draft")
+
+            _ = picker.begin()
+            let mode = picker.finishPicker(accepted: true, newQuestion: false)
+            check(mode == changing && picker.busy, "replacement preserves change or revise mode")
+            var failed = picker
+            failed.finish() // New file could not be decoded. No new preview.
+            let stale = try failed.confirmDraft().map(connection.request)
+            check(stale == nil && failed.checkTitle == nil && failed.draft == nil, "failed replacement must not offer the previous photo")
+            check(failed.current?.ref == "v2" && failed.nextRead() == .poll, "failed replacement resumes current task")
+            var changed = picker
+            check(changed.nextRead(changed: true) == .none, "voice change waits for image preparation")
+            changed.finish()
+            check(changed.nextRead() == .now && changed.confirmDraft() == nil, "refresh after failed replacement with voice update")
+
+            let replacement = Data([255,216,1,255,217])
+            picker.finish()
+            picker.prepareDraft(replacement, newQuestion: mode!)
+            let replaced = try picker.confirmDraft().map(connection.request)
+            check(replaced?.httpBody == replacement && replaced?.value(forHTTPHeaderField: "X-Homework-Base") == "v2", "send only the new draft on confirmation")
+            check((replaced?.value(forHTTPHeaderField: "X-Homework-Task") == task) == !changing, "replacement targets the chosen question")
+        }
+
         let beforePicker = flow.begin()
         check(flow.receive(pending, for: beforePicker), "start from photo")
         flow.prepareDraft(bytes, newQuestion: false)

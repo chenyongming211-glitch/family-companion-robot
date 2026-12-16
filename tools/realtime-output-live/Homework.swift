@@ -185,6 +185,15 @@ struct HomeworkFlow {
     private var refreshPending = false
     enum Read { case none, now, poll }
 
+    // Cancel keeps the visible draft. Accepting a file retires it before
+    // decoding starts, even if the new file cannot be previewed.
+    mutating func finishPicker(accepted: Bool, newQuestion: Bool) -> Bool? {
+        guard accepted else { finish(); return nil }
+        let changing = draft?.newQuestion ?? newQuestion
+        draft = nil
+        return changing
+    }
+
     mutating func prepareDraft(_ photo: Data, newQuestion: Bool) {
         guard let current else { return }
         draft = (photo, newQuestion, current)
