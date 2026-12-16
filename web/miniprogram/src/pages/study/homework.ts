@@ -3,6 +3,7 @@ import { binding, forget } from "../../tablet.ts";
 import { discard } from "./audio.ts";
 
 type Device = NonNullable<ReturnType<typeof binding>>;
+export type CaptureMode = "new" | "revise" | "retry";
 type Target = { revise: boolean; base: string | undefined | null }; // null until first GET, undefined for empty
 type Progress = {
   status: "empty" | "pending" | "ready" | "retake" | "unknown" | "failed" | "canceled";
@@ -69,7 +70,7 @@ function makeID(bytes: Uint8Array) {
 }
 
 export const initialHomework = {
-  homeworkPhoto: "", homeworkDraft: false, homeworkBusy: false, homeworkStatus: "",
+  homeworkPhoto: "", homeworkDraft: false, homeworkRetry: false, homeworkBusy: false, homeworkStatus: "",
   homeworkNote: "", homeworkEnabled: false, homeworkCheck: "", homeworkCurrent: false,
 };
 
@@ -100,9 +101,17 @@ export class Homework {
     return this.authorized() && device?.device_id === this.device.device_id && device.credential === this.device.credential;
   }
 
-  target(revise: boolean): Target | undefined {
-    if (this.operation || !this.valid() || (revise && !this.current?.ref)) return;
-    return { revise, base: this.current ? this.current.ref : null };
+  private get staleDraft() {
+    return !!this.draft && !!this.current && this.draft.base !== this.current.ref;
+  }
+
+  target(mode: CaptureMode): Target | undefined {
+    if (this.operation || !this.valid()) return;
+    // Retrying only replaces the pixels. Keep the original target even
+    // when disconnected, until the next successful read checks its base.
+    if (mode === "retry") return this.staleDraft ? undefined : this.draft;
+    if (this.draft || (mode === "revise" && !this.current?.ref)) return;
+    return { revise: mode === "revise", base: this.current ? this.current.ref : null };
   }
 
   preview(path: string, target: Target, note: string) {
@@ -131,12 +140,13 @@ export class Homework {
 
   private render(note = "") {
     const { current, draft } = this;
-    const stale = draft && current && draft.base !== current.ref;
+    const stale = this.staleDraft;
     if (!note && draft) note = stale ? "原题已变更，请移除预览后重新拍题。"
       : current ? (draft.revise ? "这张照片将更新原题。" : current.ref ? "检查后会替换上一题。" : "看清题目和答案了吗？")
       : "照片还没提交，请先刷新。";
     this.update({
-      homeworkPhoto: this.photo, homeworkDraft: !!draft, homeworkEnabled: !!this.session,
+      homeworkPhoto: this.photo, homeworkDraft: !!draft, homeworkRetry: !!draft && !stale,
+      homeworkEnabled: !!this.session,
       homeworkBusy: !!this.operation, homeworkStatus: current?.status || "",
       homeworkNote: note || current?.message || "", homeworkCurrent: !draft && !!current?.ref,
       homeworkCheck: draft && current && !stale ? (draft.revise ? "再检查" : "检查") : "",

@@ -1,6 +1,6 @@
 import { familySession } from "../../family.ts";
 import { binding } from "../../tablet.ts";
-import { Homework, initialHomework } from "./homework.ts";
+import { type CaptureMode, Homework, initialHomework } from "./homework.ts";
 import { Reminders } from "./reminders.ts";
 import { VoiceCall } from "./call.ts";
 import { AudioCheck, discard } from "./audio.ts";
@@ -129,11 +129,12 @@ Page({
     if (this.active && this.data.result && (heard === "yes" || heard === "no"))
       this.setData({ heard });
   },
-  takeHomework(this: any) { this.captureHomework(false); },
-  retakeHomework(this: any) { this.captureHomework(true); },
-  captureHomework(this: any, revise: boolean) {
+  takeHomework(this: any) { this.captureHomework("new"); },
+  retakeHomework(this: any) { this.captureHomework("revise"); },
+  retryHomework(this: any) { this.captureHomework("retry"); },
+  captureHomework(this: any, mode: CaptureMode) {
     if (this.camera || this.data.testing) return;
-    const target = this.homework?.target(revise);
+    const target = this.homework?.target(mode);
     if (!target) return;
     this.endCall();
     this.capture(target);

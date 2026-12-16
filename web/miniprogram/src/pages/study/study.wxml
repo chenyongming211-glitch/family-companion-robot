@@ -30,7 +30,11 @@
     <button wx:if="{{takingHomework}}" bindtap="cancelCapture" class="study-secondary">取消</button>
     <block wx:elif="{{homeworkDraft}}">
       <button wx:if="{{homeworkCheck}}" bindtap="checkHomework" disabled="{{homeworkBusy}}">{{homeworkCheck}}</button>
-      <button class="study-secondary" bindtap="removeHomework" disabled="{{homeworkBusy}}">移除预览</button>
+      <view class="study-note" wx:if="{{homeworkRetry}}">重拍会移除这张预览{{calling ? '并结束对话' : ''}}。</view>
+      <view class="study-actions">
+        <button wx:if="{{homeworkRetry}}" class="study-secondary" bindtap="retryHomework" disabled="{{homeworkBusy}}">重拍</button>
+        <button class="study-secondary" bindtap="removeHomework" disabled="{{homeworkBusy}}">移除预览</button>
+      </view>
     </block>
     <block wx:elif="{{!calling || homeworkEnabled}}">
       <button wx:if="{{homeworkCurrent && homeworkStatus === 'pending'}}" bindtap="cancelHomework" disabled="{{homeworkBusy}}">停止检查</button>

@@ -523,6 +523,7 @@ test("real homework controls are distinct from the offline camera and require th
   assert.match(panel, /src="{{homeworkPhoto}}"/);
   for (const name of ["take", "retake", "check", "cancel", "clear", "refresh"])
     assert.ok(panel.includes('bindtap="' + name + 'Homework"'), name);
+  assert.match(panel, /wx:if="{{homeworkRetry}}"[^>]*bindtap="retryHomework"[^>]*>重拍<\/button>/);
   assert.match(local, /bindtap="takePhoto"/);
   assert.doesNotMatch(local, /checkHomework/);
 });
@@ -567,6 +568,98 @@ test("only a child and strict voice capability can check, never before successfu
   respond(empty, 503);
   assert.match(p.data.homeworkNote, /先刷新.*再问作业/);
   await p.checkHomework();
+  assert.equal(requests.length, 0);
+});
+
+test("retry the preview before calling, upload only the new upright image after checking", async (t) => {
+  const { p, capture, connect, shots, removed, state, exports, reads } = homeworkPage(t);
+  p.retryHomework();
+  assert.equal(shots.length, 0);
+  p.takeHomework();
+  await capture();
+  const first = p.data.homeworkPhoto;
+  assert.ok(p.data.homeworkRetry);
+  p.retryHomework();
+  p.retryHomework();
+  assert.equal(shots.length, 1);
+  assert.ok(removed.includes(first));
+  state.input = jpeg(4000, 3000, 6);
+  await capture();
+  const next = p.data.homeworkPhoto;
+  assert.equal(next, "wxfile://preview2.jpg");
+  assert.deepEqual(exports[1].canvas.drawing.matrix, [0, 1, -1, 0, 1920, 0]);
+  p.homeworkError({ currentTarget: { dataset: { path: first } } });
+  assert.equal(p.data.homeworkPhoto, next);
+  assert.equal(requests.length, 0);
+  connect();
+  p.retryHomework();
+  assert.equal(shots.length, 0);
+  respond(empty);
+  assert.equal(p.data.homeworkCheck, "检查");
+  assert.equal(requests.length, 0);
+  await p.checkHomework();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, "POST");
+  assert.equal(reads.at(-1), next);
+});
+
+test("retry a revision preview across calls without turning it into another task", async (t) => {
+  const { p, capture, connect, removed } = homeworkPage(t);
+  connect();
+  respond(result);
+  p.retakeHomework();
+  listeners.Stop({});
+  await capture();
+  connect();
+  respond(result);
+  const first = p.data.homeworkPhoto;
+  p.retryHomework();
+  assert.ok(socket.done);
+  listeners.Stop({});
+  assert.ok(removed.includes(first));
+  await capture();
+  assert.equal(requests.length, 0);
+  connect();
+  respond(result);
+  assert.equal(p.data.homeworkCheck, "再检查");
+  assert.equal(requests.length, 0);
+  await p.checkHomework();
+  assert.equal(requests[0].header["X-Homework-Base"], result.ref);
+  assert.equal(uploaded(requests[0]).task_id, result.task_id);
+});
+
+test("retry keeps the original revision pinned even before reconnecting", async (t) => {
+  const { p, capture, connect, shots } = homeworkPage(t);
+  connect();
+  respond(result);
+  p.retakeHomework();
+  listeners.Stop({});
+  await capture();
+  p.retryHomework();
+  await capture();
+  connect();
+  respond({ ...result, ref: "changed", version: 2 });
+  assert.equal(p.data.homeworkCheck, "");
+  assert.equal(p.data.homeworkRetry, false);
+  p.retryHomework();
+  assert.equal(shots.length, 0);
+  assert.equal(p.data.calling, true);
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
+});
+
+test("canceling a preview retry discards the old draft and any late camera result", async (t) => {
+  const { p, capture, shots, removed } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  const first = p.data.homeworkPhoto;
+  p.retryHomework();
+  p.cancelCapture();
+  const late = "wxfile://late.jpg";
+  await shots.shift().success({ type: "image", tempFiles: [{ tempFilePath: late }] });
+  assert.ok(removed.includes(first) && removed.includes(late));
+  assert.equal(p.data.homeworkPhoto, "");
+  assert.equal(p.data.homeworkDraft, false);
   assert.equal(requests.length, 0);
 });
 
