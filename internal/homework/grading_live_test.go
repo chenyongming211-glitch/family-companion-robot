@@ -4,6 +4,7 @@ package homework
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -12,21 +13,31 @@ import (
 
 // No live provider is contacted by a build tag or environment variables
 // alone. One explicit selection runs one synthetic worksheet, four calls.
-var liveWorksheet = flag.String("xiaoman-live-worksheet", "", "billable synthetic check: carry, borrow or double")
+var liveWorksheet string
+
+func init() {
+	flag.Func("xiaoman-live-worksheet", "billable synthetic check: carry, borrow or double", func(name string) error {
+		if name == "" || liveWorksheet != "" {
+			return errors.New("select one worksheet exactly once")
+		}
+		liveWorksheet = name
+		return nil
+	})
+}
 
 // The test runner can repeat the same test via -count or -cpu. Do not
 // interpret repetition within this process as a second paid selection.
 var worksheetStarted bool
 
 func TestGradingLive(t *testing.T) {
-	if *liveWorksheet == "" {
+	if liveWorksheet == "" {
 		t.Skip("no billable worksheet selected")
 	}
 	if worksheetStarted {
 		t.Skip("worksheet already attempted in this process")
 	}
 	for _, e := range exercises {
-		if *liveWorksheet != e.name {
+		if liveWorksheet != e.name {
 			continue
 		}
 		v, err := NewVision(os.Getenv("QWEN_REALTIME_URL"), os.Getenv("DASHSCOPE_API_KEY"))
