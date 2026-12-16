@@ -89,6 +89,14 @@ func TestHomeworkGuidancePhoto(t *testing.T) {
 						t.Fatal("Mac should choose a local file without hanging up")
 					}
 				}
+				if terminal == "tablet" && intent == "cancel" {
+					// A canceled upload can still be visible without a submit button.
+					guide := h.guidance("select_photo", "private-再检查一下", "")
+					if !strings.Contains(guide, "未提交的新照片") || !strings.Contains(guide, "允许检查") ||
+						!strings.Contains(guide, "拍清") || strings.Contains(guide, "有预览就") {
+						t.Fatal("canceled preview mistaken for a submittable draft")
+					}
+				}
 				h.waitStatus(status)
 				if len(h.calls) != 0 {
 					t.Fatal("guidance triggered another check")

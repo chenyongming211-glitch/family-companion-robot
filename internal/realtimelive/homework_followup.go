@@ -361,7 +361,7 @@ func (s *Session) streamHomeworkAnswer(rt *liveTurn, r homeworkReply) {
 		switch {
 		case r.intent == "select_photo":
 			if tablet {
-				prompt += "还缺题图，有预览就请孩子确认检查。需要拍照时，请孩子用平板拍清一道题。" + afterPhoto
+				prompt += "还缺可检查的题图。只有未提交的新照片且页面允许检查时，才请孩子直接确认检查。否则请用平板拍清一道题。" + afterPhoto
 			} else {
 				prompt += "只说一句“还缺题图，请在作业面板选好完整照片，再确认检查”。"
 			}
