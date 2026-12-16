@@ -136,6 +136,8 @@ struct HomeworkResult: Decodable {
     // Called only after the flow has matched the receipt. An oral revision
     // changes the task ref, whereas a new upload also changes the photo ID.
     func keepsPreview(from previous: Self?, action: HomeworkAction) -> Bool {
+        // Recovery for a missing or corrupt photo returns only a failed ref.
+        if status == .failed && photoID == nil { return false }
         if case .submit = action { return true }
         guard let previous, ref != nil, taskID == previous.taskID else { return false }
         // Cancel acknowledges only the ref. A later GET restores its marker.

@@ -130,6 +130,10 @@ import FoundationNetworking
         check(!cancelReceipt.keepsPreview(from: noMarker, action: .read), "cancellation cannot carry another version")
         let failedRead = try HomeworkResult.parse(response("failed"))
         check(!failedRead.keepsPreview(from: submitted, action: .read), "missing photo after failure clears preview")
+        check(!failedRead.keepsPreview(from: cancelReceipt, action: .read), "missing photo after cancel clears preview")
+        let providerFailure = try HomeworkResult.parse(withFields(response("failed"), ["photo_id": marker]))
+        check(providerFailure.keepsPreview(from: submitted, action: .read), "failed analysis can still have an image")
+        check(!pending.keepsPreview(from: submitted, action: .read), "missing marker outside cancellation")
         let conflicting = try HomeworkResult.parse(withFields(readyData, ["photo_id": String(repeating: "b", count: 32)]))
         check(!conflicting.keepsPreview(from: submitted, action: .read), "conflicting marker even on same version")
 
