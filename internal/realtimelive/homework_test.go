@@ -243,11 +243,7 @@ func (c *homeworkClient) do(r *http.Request, want int) map[string]any {
 	}
 	for k := range data {
 		switch k {
-		case "photo_id":
-			if !c.tablet {
-				t.Error("Mac received tablet photo marker")
-			}
-		case "status", "task_id", "request_id", "version", "ref", "hint", "verdict", "clarification", "answer_source", "oral_condition":
+		case "status", "task_id", "request_id", "version", "ref", "photo_id", "hint", "verdict", "clarification", "answer_source", "oral_condition":
 		default:
 			t.Errorf("unexpected response field %s", k)
 		}
@@ -379,6 +375,9 @@ func TestHomeworkUploadLifecycle(t *testing.T) {
 		t.Fatal("missing first task metadata")
 	}
 	a := nextHomeworkCall(t, calls, hwFirst)
+	if first["photo_id"] != a.ref.Token {
+		t.Error("missing uploaded photo identity")
+	}
 	if dup := c.do(c.request("POST", "/homework", ""), 200); dup["ref"] != ref || a.ctx.Err() != nil {
 		t.Fatal("duplicate replaced task")
 	}
@@ -396,6 +395,9 @@ func TestHomeworkUploadLifecycle(t *testing.T) {
 	}
 	a.result <- homework.Analysis{Verdict: homework.VerdictInsufficient, Reason: "private", Clarification: "old"}
 	b := nextHomeworkCall(t, calls, hwSecond)
+	if second["photo_id"] == first["photo_id"] || second["photo_id"] != b.ref.Token {
+		t.Error("replacement upload did not rotate photo identity")
+	}
 	for _, base := range []string{"", ref, "bogus"} {
 		c.do(c.request("DELETE", "/homework", base), 409)
 		c.do(c.request("POST", "/homework/cancel", base), 409)
@@ -410,7 +412,7 @@ func TestHomeworkUploadLifecycle(t *testing.T) {
 	b.result <- homework.Analysis{Problem: "private", Answer: "private", KeyFacts: "private", Reason: "private", Verdict: "correct", Hint: "nice"}
 	c.connect(true)
 	got := c.waitStatus("ready")
-	if got["verdict"] != "correct" || got["hint"] != "nice" || got["ref"] != ref2 {
+	if got["verdict"] != "correct" || got["hint"] != "nice" || got["ref"] != ref2 || got["photo_id"] != b.ref.Token {
 		t.Fatal("missing saved analysis")
 	}
 	if dup := c.do(update(ref), 200); dup["status"] != "ready" {
@@ -572,9 +574,9 @@ func TestHomeworkProviderFailure(t *testing.T) {
 				return homework.Analysis{}, failure
 			}
 			c.connect(true)
-			c.do(c.request("POST", "/homework", ""), 200)
-			if got := c.waitStatus(status); len(got) != 5 {
-				t.Error("unexpected provider details")
+			first := c.do(c.request("POST", "/homework", ""), 200)
+			if got := c.waitStatus(status); len(got) != 6 || got["photo_id"] != first["photo_id"] {
+				t.Error("provider failure lost photo identity or exposed unexpected details")
 			}
 		})
 	}
@@ -704,7 +706,7 @@ func TestHomeworkMissingPhoto(t *testing.T) {
 			c.connect(true)
 			c.do(stale, 403)
 			lost := c.do(c.request("GET", "/homework", ""), 200)
-			if lost["status"] != "failed" || lost["ref"] != ref || len(lost) != 5 {
+			if lost["status"] != "failed" || lost["ref"] != ref || len(lost) != 5 || lost["photo_id"] != nil {
 				t.Fatal("missing photo must expose only a failed status and its recovery reference")
 			}
 			ref = lost["ref"].(string)

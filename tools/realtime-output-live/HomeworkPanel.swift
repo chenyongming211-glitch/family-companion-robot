@@ -50,7 +50,6 @@ final class HomeworkPanel: NSView {
     private var request: URLSessionDataTask?
     private var picker: NSOpenPanel?
     private var confirmation: NSAlert?
-    private var previewRef: String?
     private let preview = NSImageView()
     private lazy var placeholder = NSTextField(wrappingLabelWithString: "选一张题图，我们一起看看。")
     private let text = NSTextView()
@@ -135,7 +134,7 @@ final class HomeworkPanel: NSView {
         let hasTask = flow.current?.ref != nil
         title.stringValue = draft ? "检查前确认题图" : "一起看题"
         placeholder.isHidden = preview.image != nil || flow.current == nil
-        placeholder.stringValue = hasTask ? "上次的题图仅在提交时预览" : "每次一道题，拍清题目和你的答案"
+        placeholder.stringValue = hasTask ? "本次没有保留题图预览" : "每次一道题，拍清题目和你的答案"
         text.string = notice ?? flow.message ?? "正在读取上一次的检查进度…"
         text.scrollToBeginningOfDocument(nil)
         choose.title = draft ? "重选" : (hasTask ? "改后再查" : "选题图")
@@ -178,7 +177,6 @@ final class HomeworkPanel: NSView {
                         let data = try prepared.get()
                         guard let image = NSImage(data: data) else { throw HomeworkError.invalid }
                         self.flow.prepareDraft(data, newQuestion: changing)
-                        self.previewRef = nil
                         self.preview.image = image
                         self.render("确认题目和作答清晰后再点检查。题图会发到云端分析，7 天后到期并定期清理。对话中可主动清除。")
                     } catch {
@@ -193,7 +191,6 @@ final class HomeworkPanel: NSView {
     @objc private func discardImage() {
         flow.discardDraft()
         preview.image = nil
-        previewRef = nil
         render()
         scheduleRead()
     }
@@ -260,11 +257,10 @@ final class HomeworkPanel: NSView {
                     self.request = nil
                     do {
                         let result = try outcome.get()
+                        let previous = self.flow.current
                         guard self.flow.receive(result, for: token, action: action) else { throw HomeworkError.uncertain }
-                        if case .submit = action { self.previewRef = result.ref }
-                        if self.flow.draft == nil && (self.previewRef != result.ref || result.ref == nil) {
+                        if self.flow.draft == nil && !result.keepsPreview(from: previous, action: action) {
                             self.preview.image = nil
-                            self.previewRef = nil
                         }
                         self.render()
                         self.scheduleRead()
@@ -290,7 +286,6 @@ final class HomeworkPanel: NSView {
         if flow.failed(reason, action: action) { send(.read); return }
         if flow.draft != nil { render(); return }
         preview.image = nil
-        previewRef = nil
         render(reason.message)
         scheduleRead()
     }

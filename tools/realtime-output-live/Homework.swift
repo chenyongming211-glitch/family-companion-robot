@@ -82,11 +82,12 @@ struct HomeworkResult: Decodable {
     let status: Status
     let ref, taskID, requestID, verdict, hint, clarification: String?
     let version: Int?
+    private let photoID: String?
     private let answerSource: AnswerSource?
     private let oralCondition: Bool
     private enum CodingKeys: String, CodingKey {
         case status, ref, verdict, hint, clarification, version
-        case taskID = "task_id", requestID = "request_id"
+        case taskID = "task_id", requestID = "request_id", photoID = "photo_id"
         case answerSource = "answer_source", oralCondition = "oral_condition"
     }
 
@@ -100,6 +101,8 @@ struct HomeworkResult: Decodable {
         verdict = try fields.decodeIfPresent(String.self, forKey: .verdict)
         hint = try fields.decodeIfPresent(String.self, forKey: .hint)
         clarification = try fields.decodeIfPresent(String.self, forKey: .clarification)
+        // This optional marker is only for matching a local preview across revisions.
+        photoID = try? fields.decode(String.self, forKey: .photoID)
         // Missing fields mean a photo-only check. Malformed fields must not silently change the source.
         answerSource = fields.contains(.answerSource) ? try fields.decode(AnswerSource.self, forKey: .answerSource) : nil
         oralCondition = fields.contains(.oralCondition) ? try fields.decode(Bool.self, forKey: .oralCondition) : false
@@ -128,6 +131,16 @@ struct HomeworkResult: Decodable {
         default: break
         }
         return value
+    }
+
+    // Called only after the flow has matched the receipt. An oral revision
+    // changes the task ref, whereas a new upload also changes the photo ID.
+    func keepsPreview(from previous: Self?, action: HomeworkAction) -> Bool {
+        if case .submit = action { return true }
+        guard let previous, ref != nil, taskID == previous.taskID else { return false }
+        if photoID == nil && previous.photoID == nil { return ref == previous.ref }
+        guard let photoID, photoID == previous.photoID else { return false }
+        return photoID.utf8.count == 32 && photoID.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
     var poll: Bool { status == .pending }

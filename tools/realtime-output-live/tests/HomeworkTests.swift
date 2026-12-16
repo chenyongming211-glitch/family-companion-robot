@@ -97,6 +97,35 @@ import FoundationNetworking
                     response("pending") + Data(repeating:32,count:16384), Data(#"{"status":"pending"}"#.utf8)] {
             check((try? HomeworkResult.parse(bad)) == nil, "invalid response")
         }
+        let marker = String(repeating: "a3", count: 16)
+        let submitted = try HomeworkResult.parse(withFields(readyData, ["photo_id": marker]))
+        let previewUpload = HomeworkAction.submit(bytes, task: task, request: request, base: nil)
+        check(submitted.keepsPreview(from: empty, action: previewUpload), "accepted upload binds the local preview")
+        check(pending.keepsPreview(from: pending, action: .read), "same version from legacy service")
+        check(!pending.keepsPreview(from: nil, action: .read), "reconnecting never obtains an image")
+        check(!empty.keepsPreview(from: submitted, action: .clear("v2")), "clear drops preview")
+        for fields: [String: Any] in [[:], ["answer_source": "oral"], ["oral_condition": true], both] {
+            let revision = try withFields(response("pending", ref: "v3"),
+                ["version": 3, "request_id": UUID().uuidString.lowercased(), "photo_id": marker])
+            let updated = try HomeworkResult.parse(withFields(revision, fields))
+            check(updated.keepsPreview(from: submitted, action: .read), "same image across revision \(fields)")
+        }
+        let other = try withFields(response("pending", ref: "v4"), ["version": 4])
+        for fields: [String: Any] in [[:], ["photo_id": String(repeating: "b", count: 32)],
+                ["photo_id": marker, "task_id": UUID().uuidString.lowercased()]] {
+            let replacement = try HomeworkResult.parse(withFields(other, fields))
+            check(!replacement.keepsPreview(from: submitted, action: .read), "new or unverified photo")
+        }
+        for invalid: Any in ["", "a3", String(repeating: "g", count: 32), NSNull(), 42] {
+            let old = try HomeworkResult.parse(withFields(readyData, ["photo_id": invalid]))
+            let next = try HomeworkResult.parse(withFields(other, ["photo_id": invalid]))
+            check(!next.keepsPreview(from: old, action: .read), "invalid markers cannot bind two revisions")
+        }
+        let noMarker = try HomeworkResult.parse(other)
+        check(!noMarker.keepsPreview(from: pending, action: .read), "two missing markers do not match")
+        let conflicting = try HomeworkResult.parse(withFields(readyData, ["photo_id": String(repeating: "b", count: 32)]))
+        check(!conflicting.keepsPreview(from: submitted, action: .read), "conflicting marker even on same version")
+
         var flow = HomeworkFlow()
         let initial = flow.begin()
         let latest = flow.begin()

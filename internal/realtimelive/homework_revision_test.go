@@ -40,6 +40,9 @@ func TestHomeworkRevisionSpokenCorrection(t *testing.T) {
 		t.Fatal(err)
 	}
 	panel := h.revision("answer", oralSix, "oral_answer")
+	if panel["photo_id"] != old.Token {
+		t.Error("spoken correction lost original photo identity")
+	}
 	if panel["answer_source"] != "oral" || panel["oral_condition"] != nil {
 		t.Fatal("panel did not distinguish a spoken answer")
 	}
@@ -300,6 +303,9 @@ func TestHomeworkRevisionPhotoOnly(t *testing.T) {
 	h.play(req.upstream)
 	h.playback(homework.Played)
 	panel := h.revision("again", "private-请按原图重新算一遍", "recalculate")
+	if panel["photo_id"] != ref.Token {
+		t.Error("recalculation lost original photo identity")
+	}
 	call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
 	if call.ref.Version != ref.Version+1 || panel["answer_source"] != nil || panel["oral_condition"] != nil {
 		t.Fatal("photo-only recheck invented oral material")
@@ -310,7 +316,7 @@ func TestHomeworkRevisionPhotoOnly(t *testing.T) {
 	h.session, h.scope = h.app.homeworkSession(h.request("GET", "/homework", ""))
 	h.waitStatus(homework.Pending)
 	call.result <- homeworkHint
-	if got := h.waitStatus(homework.Ready); got["ref"] != homeworkRef(call.ref) || len(h.calls) > 0 {
+	if got := h.waitStatus(homework.Ready); got["ref"] != homeworkRef(call.ref) || got["photo_id"] != ref.Token || len(h.calls) > 0 {
 		t.Fatal("reconnect changed a pending revision")
 	}
 	h.ask("explain", "private-为什么")

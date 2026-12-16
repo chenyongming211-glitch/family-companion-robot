@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/jpeg"
 	"os/exec"
@@ -17,6 +18,57 @@ import (
 
 	"familyrobot/internal/homework"
 )
+
+// Replay actual Mac HTTP receipts through the portable preview decision.
+// The mocked provider does not get to choose any of the task or photo IDs.
+func TestSwiftHomeworkPreview(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "homework-preview")
+	build := exec.CommandContext(t.Context(), "swiftc", "-swift-version", "5", "-parse-as-library",
+		"Homework.swift", "tests/HomeworkPreview.swift", "-o", bin)
+	build.Dir = "../../tools/realtime-output-live"
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building Swift preview check: %v %s", err, out)
+	}
+	h := newHomeworkSpeechClient(t, "C", true)
+	h.submit(homeworkHint)
+	h.play(h.speech())
+	h.playback(homework.Played)
+	var input bytes.Buffer
+	record := func(panel map[string]any) {
+		if err := json.NewEncoder(&input).Encode(panel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(h.waitStatus(homework.Ready))
+	for _, turn := range []struct{ item, text, intent string }{
+		{"answer", oralSix, "oral_answer"},
+		{"again", "请按当前材料重算", homework.Recalculate},
+	} {
+		panel := h.revision(turn.item, turn.text, turn.intent)
+		record(panel)
+		call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+		answer := homeworkHint
+		answer.Answer, answer.Verdict, answer.Hint = "6", "correct", "结果正确"
+		call.result <- answer
+		h.play(h.speech())
+		h.playback(homework.Played)
+		record(h.waitStatus(homework.Ready))
+	}
+	// Even an upload of identical bytes creates a fresh preview identity.
+	current := h.waitStatus(homework.Ready)
+	req := h.request("POST", "/homework", current["ref"].(string))
+	req.Header.Set("X-Homework-Request", hwSecond)
+	record(h.do(req, 200))
+	nextHomeworkCall(t, h.calls, hwSecond).result <- homeworkHint
+	h.play(h.speech())
+	h.playback(homework.Played)
+	h.disconnect()
+	cmd := exec.CommandContext(t.Context(), bin)
+	cmd.Stdin = &input
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Swift preview check: %v %.160s", err, out)
+	}
+}
 
 // Compile only the portable request/response code. Neither AppKit nor a Mac
 // microphone is needed for this opt-in Linux contract test.
