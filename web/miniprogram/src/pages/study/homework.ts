@@ -97,7 +97,7 @@ export class Homework {
   private session = "";
   private current?: Progress;
   private photo = "";
-  private draft?: Target & { conflict?: Progress; updated?: boolean };
+  private draft?: Target & { verified?: Progress; conflict?: boolean; updated?: boolean };
   private operation?: { request?: any };
   private changed = false;
   private timer?: number;
@@ -250,7 +250,7 @@ export class Homework {
         // A rejected revision can race a spoken correction. Only a GET
         // may follow, never a retry of the upload or an uncertain write.
         if (status === 409 && typeof action === "object" && this.draft?.revise && this.current?.photo_id) {
-          this.draft.conflict = this.current;
+          this.draft.conflict = true;
           this.current = undefined;
           return this.read();
         }
@@ -272,8 +272,8 @@ export class Homework {
           // The first read after a camera trip must still match exactly.
           // During this call, a higher version on the same stored photo
           // can only be a spoken change or a recalculation.
-          const previous = this.draft.conflict ?? this.current;
-          if (this.draft.revise && previous?.photo_id && previous.ref === this.draft.base &&
+          const previous = this.draft.verified;
+          if (previous?.photo_id &&
               previous.task_id === next.task_id && previous.photo_id === next.photo_id &&
               next.ref !== previous.ref && (next.version ?? 0) > (previous.version ?? 0) &&
               next.status !== "canceled") {
@@ -284,6 +284,9 @@ export class Homework {
             this.discardPhoto();
             notice = "未能确认原题，这张照片未被接受。请核对后重新拍题。";
           }
+          // Keep the last verified base through failed reads, not through
+          // a mismatched response, retake, or the end of this call.
+          if (this.draft?.revise) this.draft.verified = this.draft.base === next.ref ? next : undefined;
         } else if (this.photo && !keepsPreview(this.current, next, uploaded)) {
           this.discardPhoto();
         }

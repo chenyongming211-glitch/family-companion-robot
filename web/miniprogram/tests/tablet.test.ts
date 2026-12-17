@@ -874,6 +874,25 @@ for (const [reason, next] of Object.entries({
   });
 }
 
+for (const next of [result, spokenUpdate]) {
+  test("revision draft survives failed voice lookup then manual refresh " + next.version, async t => {
+    const { p } = await revisionDraft(t);
+    const photo = p.data.homeworkPhoto;
+    changed();
+    requests.shift().fail();
+    assert.equal(p.data.homeworkCheck, "");
+    await p.checkHomework();
+    assert.equal(requests.length, 0);
+    p.refreshHomework();
+    respond(next);
+    assert.equal(p.data.homeworkPhoto, photo);
+    assert.equal(p.data.homeworkCheck, "再检查");
+    assert.equal(requests.length, 0);
+    await p.checkHomework();
+    assert.equal(requests[0].header["X-Homework-Base"], next.ref);
+  });
+}
+
 test("revision draft cannot cross a different first read or later attach to that voice update", async t => {
   const { p, connect, capture } = homeworkPage(t);
   connect();
