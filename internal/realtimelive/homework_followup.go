@@ -234,6 +234,22 @@ func (s *Session) routeHomework(ctx context.Context, p *pendingInput, text strin
 	}
 }
 
+// Caller holds t.service.mu. The photo can disappear between the last
+// check and the write. accept or stopCurrent may already have retired it.
+// Preserve the write error even when a separate panel refresh is needed.
+func (s *Session) failedHomeworkMutationLocked(ctx context.Context, t *homeworkTopic, cause error) (*homeworkReply, error) {
+	current := s.homeworkTopic.Load()
+	if current == t {
+		_, checked, _ := s.currentHomeworkLocked(ctx, t)
+		if checked != nil && checked.silent {
+			return checked, cause
+		}
+	} else if current != nil && current.service == t.service && current.scope == t.scope && !current.hasPhoto() {
+		return &homeworkReply{topic: current, changed: true, silent: true}, cause
+	}
+	return nil, cause
+}
+
 // Serialize only the durable decision with panel mutations. A capture that
 // started on another version can neither cancel this one nor ask it a question.
 func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, text string) (*homeworkReply, error) {
@@ -257,7 +273,7 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 		return r, nil
 	case "cancel", "switch":
 		if _, err := h.stopCurrent(s, t.scope, t.ref, false); err != nil {
-			return nil, err
+			return s.failedHomeworkMutationLocked(ctx, t, err)
 		}
 		r.topic = s.homeworkTopic.Load()
 		r.changed = true
@@ -276,7 +292,7 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 			if ctx.Err() == nil {
 				t.silence() // A rejected correction still invalidates the old automatic hint.
 			}
-			return nil, err
+			return s.failedHomeworkMutationLocked(ctx, t, err)
 		}
 		r.topic = s.homeworkTopic.Load()
 		r.changed = next.Ref != t.ref

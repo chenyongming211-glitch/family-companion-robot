@@ -745,6 +745,73 @@ func TestHomeworkFollowUpEligibility(t *testing.T) {
 	}
 }
 
+func (h *homeworkSpeechClient) losePanelPhoto(ref homework.Ref, loss string) {
+	t := h.t
+	t.Helper()
+	if loss == "expired" {
+		if err := h.service().store.ClearCurrent(h.scope, ref); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		dir := ".homework"
+		if h.tablet {
+			dir = ".homework-tablet"
+		}
+		paths, err := filepath.Glob(filepath.Join(h.app.root, dir, "*-"+ref.Token+".jpg"))
+		if err != nil || len(paths) != 1 {
+			t.Fatal("expected one synthetic photo")
+		}
+		if err := os.Remove(paths[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestHomeworkPanelWithdrawalDuringWrite(t *testing.T) {
+	for _, intent := range []string{"cancel", homework.Recalculate, homework.OralAnswer} {
+		for _, loss := range []string{"expired", "missing"} {
+			t.Run(intent+"/"+loss, func(t *testing.T) {
+				h := newHomeworkSpeechClient(t, "C", true)
+				ref := h.submit(homeworkHint)
+				h.play(h.speech())
+				h.playback(homework.Played)
+				service := h.service()
+				base, err := service.store.Current(h.scope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Keep the authorization hook off the network session. Its second
+				// check runs after reading the snapshot, just before the write.
+				s := &Session{ctx: t.Context(), homeworkReady: make(chan homeworkJob, 1)}
+				s.homeworkPanel.Store(true)
+				service.mu.Lock()
+				s.bindHomework(service, h.scope, base)
+				service.mu.Unlock()
+				topic := s.homeworkTopic.Load()
+				checks := 0
+				s.homeworkActive = func() bool {
+					checks++
+					if checks == 2 {
+						h.losePanelPhoto(ref, loss)
+					}
+					return true
+				}
+				reply, err := s.resolveHomework(t.Context(), &pendingInput{homework: topic}, intent, "private-再查")
+				if err == nil {
+					t.Fatal("lost failed mutation error")
+				}
+				if reply == nil || !reply.changed || !reply.silent || reply.topic == nil ||
+					reply.topic != s.homeworkTopic.Load() || reply.topic.hasPhoto() ||
+					topic.ctx.Err() == nil || topic.announcement.Err() == nil || len(h.requests) != 0 || len(h.calls) != 0 {
+					t.Fatal("failed mutation left stale panel or speech")
+				}
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
+	}
+}
+
 func TestHomeworkPanelWithdrawal(t *testing.T) {
 	for _, terminal := range []string{"mac", "tablet"} {
 		for _, loss := range []string{"expired", "missing"} {
@@ -758,23 +825,7 @@ func TestHomeworkPanelWithdrawal(t *testing.T) {
 				}
 				h.ask("follow", "private-这一步")
 				ws := h.selector("private-这一步")
-				if loss == "expired" {
-					if err := h.service().store.ClearCurrent(h.scope, ref); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					dir := ".homework"
-					if h.tablet {
-						dir = ".homework-tablet"
-					}
-					paths, err := filepath.Glob(filepath.Join(h.app.root, dir, "*-"+ref.Token+".jpg"))
-					if err != nil || len(paths) != 1 {
-						t.Fatal("expected one synthetic photo")
-					}
-					if err := os.Remove(paths[0]); err != nil {
-						t.Fatal(err)
-					}
-				}
+				h.losePanelPhoto(ref, loss)
 				h.decide(ws, `{"intent":"explain"}`, "completed")
 				codes := strings.Join(h.statusFrames(), ",")
 				if strings.Count(codes, "homework_changed") != 1 {
