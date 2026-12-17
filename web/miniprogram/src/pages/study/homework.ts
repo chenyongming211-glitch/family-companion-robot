@@ -7,7 +7,7 @@ export type CaptureMode = "new" | "revise" | "retry";
 type Target = { revise: boolean; base: string | undefined | null }; // null until first GET, undefined for empty
 type Progress = {
   status: "empty" | "pending" | "ready" | "retake" | "unknown" | "failed" | "canceled";
-  ref?: string; task_id?: string; photo_id?: string;
+  ref?: string; task_id?: string; photo_id?: string; version?: number;
   message: string;
 };
 type Upload = { task: string; request: string; data: ArrayBuffer };
@@ -55,7 +55,7 @@ function progress(r: any, action: Action, base?: string): Progress | undefined {
     case "canceled": message = "已停止检查。"; break;
     default: return;
   }
-  return { status: r.status, ref: r.ref, task_id: r.task_id, photo_id, message };
+  return { status: r.status, ref: r.ref, version: r.version, task_id: r.task_id, photo_id, message };
 }
 
 // An oral correction changes the revision but keeps the same photo. A
@@ -97,7 +97,7 @@ export class Homework {
   private session = "";
   private current?: Progress;
   private photo = "";
-  private draft?: Target;
+  private draft?: Target & { conflict?: Progress; updated?: boolean };
   private operation?: { request?: any };
   private changed = false;
   private timer?: number;
@@ -122,7 +122,10 @@ export class Homework {
     if (this.operation || !this.valid()) return;
     // Retrying only replaces the pixels. Keep the original target even
     // when disconnected, until the next successful read checks its base.
-    if (mode === "retry") return this.staleDraft ? undefined : this.draft;
+    if (mode === "retry") {
+      if (!this.draft || this.staleDraft || this.draft.conflict) return;
+      return { revise: this.draft.revise, base: this.draft.base };
+    }
     if (this.draft || (mode === "revise" && !this.current?.ref)) return;
     return { revise: mode === "revise", base: this.current ? this.current.ref : null };
   }
@@ -155,10 +158,11 @@ export class Homework {
     const { current, draft } = this;
     const stale = this.staleDraft;
     if (!note && draft) note = stale ? "原题已变更，请移除预览后重新拍题。"
+      : current && draft.updated ? "原题已更新，新照片还没提交。请核对后点“再检查”。"
       : current ? (draft.revise ? "这张照片将更新原题。" : current.ref ? "检查后会替换上一题。" : "看清题目和答案了吗？")
       : "照片还没提交，请先刷新。";
     this.update({
-      homeworkPhoto: this.photo, homeworkDraft: !!draft, homeworkRetry: !!draft && !stale,
+      homeworkPhoto: this.photo, homeworkDraft: !!draft, homeworkRetry: !!draft && !stale && !draft.conflict,
       homeworkEnabled: !!this.session,
       homeworkBusy: !!this.operation, homeworkStatus: current?.status || "",
       homeworkNote: note || current?.message || "", homeworkCurrent: !draft && !!current?.ref,
@@ -243,11 +247,19 @@ export class Homework {
       const data = response?.data;
       const next = status === 200 && progress(data, action, base);
       if (!next) {
+        // A rejected revision can race a spoken correction. Only a GET
+        // may follow, never a retry of the upload or an uncertain write.
+        if (status === 409 && typeof action === "object" && this.draft?.revise && this.current?.photo_id) {
+          this.draft.conflict = this.current;
+          this.current = undefined;
+          return this.read();
+        }
         this.current = undefined;
         if (action !== "read" || !this.draft) this.discardPhoto();
         if (action === "read") this.render("没查到最新进度，请先刷新，再问作业。");
         else this.render(status === 409 ? "题目已更新，请刷新后再操作。" : status === 413 ? "照片太大，请刷新后重拍。" : uncertain);
       } else {
+        let notice = "";
         // The cancel receipt has no marker. Keep the verified identity so
         // that a later refresh still has to match the original photo.
         if (action === "cancel" && data.photo_id === undefined && next.ref === base &&
@@ -257,11 +269,26 @@ export class Homework {
         if (this.draft) {
           // Pin the first successful lookup for a photo taken before connecting.
           if (this.draft.base === null) this.draft.base = next.ref;
+          // The first read after a camera trip must still match exactly.
+          // During this call, a higher version on the same stored photo
+          // can only be a spoken change or a recalculation.
+          const previous = this.draft.conflict ?? this.current;
+          if (this.draft.revise && previous?.photo_id && previous.ref === this.draft.base &&
+              previous.task_id === next.task_id && previous.photo_id === next.photo_id &&
+              next.ref !== previous.ref && (next.version ?? 0) > (previous.version ?? 0) &&
+              next.status !== "canceled") {
+            this.draft.base = next.ref;
+            this.draft.updated = true;
+            this.draft.conflict = undefined;
+          } else if (this.draft.conflict) {
+            this.discardPhoto();
+            notice = "未能确认原题，这张照片未被接受。请核对后重新拍题。";
+          }
         } else if (this.photo && !keepsPreview(this.current, next, uploaded)) {
           this.discardPhoto();
         }
         this.current = next;
-        this.render();
+        this.render(notice);
       }
       // A voice change can race any request. Only a read may follow.
       if (this.changed) this.read();

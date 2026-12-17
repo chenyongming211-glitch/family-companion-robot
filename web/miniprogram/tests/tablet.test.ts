@@ -790,6 +790,162 @@ test("a changed base blocks stale revision, and voice changes during GET require
   assert.equal(requests.length, 0);
 });
 
+async function revisionDraft(t: any) {
+  const page = homeworkPage(t);
+  const { p, connect, capture } = page;
+  connect();
+  respond(result);
+  p.retakeHomework();
+  listeners.Stop({});
+  await capture();
+  connect();
+  respond(result);
+  assert.equal(p.data.homeworkCheck, "再检查");
+  return page;
+}
+
+const spokenUpdate = { ...result, version: 2, ref: "voice_version", answer_source: "oral" };
+for (const event of ["before click", "conflict", "conflict with notification", "failed refresh"]) {
+  test("revision draft after spoken update: " + event, async t => {
+    const { p, reads, removed } = await revisionDraft(t);
+    const photo = p.data.homeworkPhoto;
+    let request;
+    if (event === "before click") changed();
+    else {
+      await p.checkHomework();
+      request = uploaded(requests[0]).request_id;
+      if (event === "conflict with notification") changed();
+      respond({}, 409);
+    }
+    assert.deepEqual(requests.map(r => r.method), ["GET"]);
+    await p.checkHomework();
+    assert.equal(requests.length, 1);
+    if (event === "failed refresh") {
+      requests.shift().fail();
+      assert.equal(p.data.homeworkCheck, "");
+      assert.equal(p.data.homeworkRetry, false);
+      p.retryHomework();
+      assert.equal(p.data.calling, true);
+      await p.checkHomework();
+      assert.equal(requests.length, 0);
+      p.refreshHomework();
+    }
+    respond(spokenUpdate);
+    assert.equal(p.data.homeworkPhoto, photo);
+    assert.ok(!removed.includes(photo));
+    assert.equal(p.data.homeworkCheck, "再检查");
+    assert.match(p.data.homeworkNote, /更新.*新照片.*再检查/);
+    assert.equal(p.data.homeworkBusy, false);
+    assert.ok(!JSON.stringify(p.data).includes(spokenUpdate.ref));
+    assert.doesNotMatch(p.data.homeworkNote, /做对|验算/);
+    assert.equal(requests.length, 0);
+    changed();
+    respond({ ...spokenUpdate, version: 3, ref: "supplement", oral_condition: true });
+    assert.equal(requests.length, 0);
+    await p.checkHomework();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].header["X-Homework-Base"], "supplement");
+    assert.equal(uploaded(requests[0]).task_id, result.task_id);
+    assert.notEqual(uploaded(requests[0]).request_id, request);
+    assert.equal(reads.at(-1), photo);
+  });
+}
+
+for (const [reason, next] of Object.entries({
+  cleared: empty, canceled: { ...spokenUpdate, status: "canceled" },
+  "same ref": result, "reused ref": { ...spokenUpdate, ref: result.ref }, "same version": { ...spokenUpdate, version: 1 },
+  "different question": { ...spokenUpdate, task_id: task.request_id },
+  "different photo": { ...spokenUpdate, photo_id: "d".repeat(32) },
+  "missing photo": { ...spokenUpdate, photo_id: undefined },
+})) {
+  test("revision draft conflict stays blocked: " + reason, async t => {
+    const { p, shots } = await revisionDraft(t);
+    await p.checkHomework();
+    respond({}, 409);
+    assert.deepEqual(requests.map(r => r.method), ["GET"]);
+    respond(next);
+    assert.equal(p.data.homeworkCheck, "");
+    assert.equal(p.data.homeworkRetry, false);
+    p.retryHomework();
+    await p.checkHomework();
+    assert.equal(shots.length, 0);
+    assert.equal(requests.length, 0);
+  });
+}
+
+test("revision draft cannot cross a different first read or later attach to that voice update", async t => {
+  const { p, connect, capture } = homeworkPage(t);
+  connect();
+  respond(result);
+  p.retakeHomework();
+  listeners.Stop({});
+  await capture();
+  connect();
+  respond(spokenUpdate);
+  changed();
+  respond({ ...spokenUpdate, version: 3, ref: "again" });
+  await p.checkHomework();
+  assert.equal(p.data.homeworkCheck, "");
+  assert.equal(requests.length, 0);
+});
+
+test("a new question is not a revision draft even when a newer voice result uses the same image", async t => {
+  const { p, connect, capture } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  connect();
+  respond(result);
+  changed();
+  respond(spokenUpdate);
+  await p.checkHomework();
+  assert.equal(p.data.homeworkCheck, "");
+  assert.equal(requests.length, 0);
+});
+
+test("revision draft cannot follow an update without verified photo markers", async t => {
+  const { p, capture, connect } = homeworkPage(t);
+  const noMarker = { ...result, photo_id: undefined };
+  connect();
+  respond(noMarker);
+  p.retakeHomework();
+  listeners.Stop({});
+  await capture();
+  connect();
+  respond(noMarker);
+  changed();
+  respond({ ...spokenUpdate, photo_id: undefined });
+  await p.checkHomework();
+  assert.equal(p.data.homeworkCheck, "");
+  assert.equal(requests.length, 0);
+});
+
+test("revision draft never survives an uncertain write", async t => {
+  const { p, removed } = await revisionDraft(t);
+  const photo = p.data.homeworkPhoto;
+  await p.checkHomework();
+  requests.shift().fail();
+  assert.ok(removed.includes(photo));
+  assert.equal(p.data.homeworkCheck, "");
+  assert.equal(requests.length, 0);
+});
+
+test("revision draft conflict drops late results after disconnect", async t => {
+  const { p, removed } = await revisionDraft(t);
+  const photo = p.data.homeworkPhoto;
+  await p.checkHomework();
+  respond({}, 409);
+  assert.deepEqual(requests.map(r => r.method), ["GET"]);
+  p.endCall();
+  respond(spokenUpdate);
+  assert.equal(p.data.homeworkStatus, "");
+  assert.equal(p.data.homeworkNote, "");
+  assert.ok(removed.includes(photo));
+  assert.equal(p.data.homeworkPhoto, "");
+  assert.equal(p.data.homeworkCheck, "");
+  assert.equal(requests.length, 0);
+});
+
 test("a failed, conflicted or mismatched write never reports success or silently resubmits", async (t) => {
   const { p, connect, capture } = homeworkPage(t);
   for (const mode of ["conflict", "lost", "wrong request", "wrong task"]) {
