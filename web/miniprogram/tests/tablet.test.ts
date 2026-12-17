@@ -949,6 +949,28 @@ test("revision draft never survives an uncertain write", async t => {
   assert.equal(requests.length, 0);
 });
 
+test("a photo selected before seeing any status cannot acknowledge a later cancellation", async t => {
+  const { p, connect, capture } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  connect();
+  const stopped = { ...task, status: "canceled" };
+  respond(stopped);
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
+  assert.equal(p.data.homeworkCheck, "");
+  assert.equal(p.data.homeworkRetry, false);
+  p.removeHomework();
+  assert.equal(p.data.homeworkStatus, "canceled");
+  p.takeHomework();
+  listeners.Stop({});
+  await capture();
+  connect();
+  respond(stopped);
+  await p.checkHomework();
+  assert.equal(requests[0].header["X-Homework-Base"], "canceled_" + task.ref);
+});
+
 test("cancellation blocks a revision draft even with the same ref, a fresh retake still works", async t => {
   const { p, capture, connect } = await revisionDraft(t);
   changed();

@@ -273,8 +273,9 @@ export class Homework {
         const uploaded = typeof action === "object";
         if (uploaded) this.draft = undefined;
         if (this.draft) {
-          // Pin the first successful lookup for a photo taken before connecting.
-          if (this.draft.base === null) this.draft.base = uploadBase(next);
+          // A photo taken before connecting cannot acknowledge a cancellation
+          // first seen on this read. Only a fresh capture can do that.
+          if (this.draft.base === null) this.draft.base = next.ref;
           // The first read after a camera trip must still match exactly.
           // During this call, a higher version on the same stored photo
           // can only be a spoken change or a recalculation.
