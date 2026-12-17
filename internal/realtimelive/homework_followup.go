@@ -174,6 +174,14 @@ func (s *Session) waitHomeworkInputLocked(p *pendingInput) {
 	}
 }
 
+// Session.mu held, service.mu released. Never notify a retired binding.
+func (s *Session) notifyHomeworkLocked(reply *homeworkReply) error {
+	if reply != nil && reply.changed && reply.topic.ctx.Err() == nil && s.homeworkActive() {
+		return s.sendLocked(map[string]any{"type": "status", "code": "homework_changed"})
+	}
+	return nil
+}
+
 func (s *Session) routeHomework(ctx context.Context, p *pendingInput, text string, fields map[string]any) {
 	var intent string
 	h := p.homework.service
@@ -192,12 +200,10 @@ func (s *Session) routeHomework(ctx context.Context, p *pendingInput, text strin
 	}
 	cancel := intent == "cancel" || intent == "switch"
 	s.mu.Lock()
-	if reply != nil && reply.changed && reply.topic.ctx.Err() == nil && s.homeworkActive() {
-		if err := s.sendLocked(map[string]any{"type": "status", "code": "homework_changed"}); err != nil {
-			s.mu.Unlock()
-			s.fail()
-			return
-		}
+	if err := s.notifyHomeworkLocked(reply); err != nil {
+		s.mu.Unlock()
+		s.fail()
+		return
 	}
 	// A second capture can also arrive during the durable decision.
 	s.waitHomeworkInputLocked(p)

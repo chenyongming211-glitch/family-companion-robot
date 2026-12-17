@@ -1377,7 +1377,7 @@ func (s *Session) streamReply(rt *liveTurn, route musicRoute, musicAllowed func(
 			return
 		}
 		if !rt.turn.Begun {
-			if rt.homeworkBegan != nil && !s.startHomeworkLocked(rt) {
+			if (rt.homeworkBegan != nil || rt.homeworkReceipt != nil) && !s.startHomeworkLocked(rt) {
 				s.mu.Unlock()
 				return
 			}

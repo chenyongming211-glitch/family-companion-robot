@@ -83,6 +83,7 @@ func (s *Session) explainHomework(store *homework.Store, job homeworkJob) {
 			var err error
 			task, err = store.Claim(job.scope, job.ref)
 			if err != nil {
+				s.checkHomeworkSpeech(job.ctx, topic)
 				return
 			}
 			continue
@@ -119,24 +120,63 @@ func (s *Session) explainHomework(store *homework.Store, job homeworkJob) {
 	}
 }
 
+// Storage cleanup does not hold a session lease. Check the original once
+// before playback and after a failed claim, outside the voice lock.
+func (s *Session) checkHomeworkSpeech(ctx context.Context, topic *homeworkTopic) bool {
+	h := topic.service
+	h.mu.Lock()
+	_, reply, _ := s.currentHomeworkLocked(ctx, topic)
+	h.mu.Unlock()
+	if reply == nil {
+		return false
+	}
+	if !reply.silent {
+		return true
+	}
+	s.mu.Lock()
+	err := s.notifyHomeworkLocked(reply)
+	s.mu.Unlock()
+	if err != nil {
+		s.fail()
+	}
+	return false
+}
+
 // The model can take seconds to respond. Until its first packet the hint
 // owns neither a turn ID nor the player. Keep the same bounded audio queue
 // across any intervening input and reply. Caller holds Session.mu on return.
 func (s *Session) startHomeworkLocked(rt *liveTurn) bool {
 	for rt.ctx.Err() == nil && rt.homeworkAllowed() {
-		if s.homeworkIdleLocked() {
-			s.seq++
-			rt.turn.ID = s.seq
-			s.attachTurnLocked(rt)
-			close(rt.homeworkBegan)
-			return true
+		automatic := rt.homeworkBegan != nil
+		if automatic && !s.homeworkIdleLocked() {
+			s.mu.Unlock()
+			select {
+			case <-rt.ctx.Done():
+			case <-s.homeworkWake:
+			}
+			s.mu.Lock()
+			continue
 		}
-		s.mu.Unlock()
-		select {
-		case <-rt.ctx.Done():
-		case <-s.homeworkWake:
+		if rt.homeworkFor.hasPhoto() {
+			s.mu.Unlock()
+			valid := s.checkHomeworkSpeech(rt.ctx, rt.homeworkFor)
+			s.mu.Lock()
+			if !valid || rt.ctx.Err() != nil || rt.turn.Cut || !rt.homeworkAllowed() {
+				return false
+			}
 		}
-		s.mu.Lock()
+		// Direct replies already own their turn.
+		if !automatic {
+			return s.output == rt
+		}
+		if !s.homeworkIdleLocked() {
+			continue
+		}
+		s.seq++
+		rt.turn.ID = s.seq
+		s.attachTurnLocked(rt)
+		close(rt.homeworkBegan)
+		return true
 	}
 	return false
 }

@@ -604,6 +604,84 @@ func TestHomeworkSpeechDefersFirstPacket(t *testing.T) {
 	h.playback(homework.Played)
 }
 
+func TestHomeworkSpeechWithdrawBeforeAudio(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		for _, phase := range []string{"claim", "hint", "follow"} {
+			for _, loss := range []string{"expired", "missing"} {
+				t.Run(terminal+"/"+phase+"/"+loss, func(t *testing.T) {
+					h := guidanceClient(t, terminal)
+					var ref homework.Ref
+					var voice *websocket.Conn
+					if phase == "claim" {
+						// Install without a worker so a failed claim can be checked synchronously.
+						store := h.service().store
+						task, _, err := store.Accept(h.scope, homework.Submission{TaskID: hwTask, RequestID: hwFirst, Photo: h.photo})
+						if err != nil {
+							t.Fatal(err)
+						}
+						ref = task.Ref
+						if err := store.Complete(h.scope, ref, homeworkHint, nil); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						ref = h.submit(homeworkHint)
+						voice = h.speech()
+						if phase == "follow" {
+							h.play(voice)
+							h.playback(homework.Played)
+							h.ask("follow", "private-这一步")
+							h.classify("private-这一步", "explain")
+							voice, _ = h.privateReply()
+						}
+					}
+					h.waitStatus("ready")
+					old := h.session.homeworkTopic.Load()
+					h.losePanelPhoto(ref, loss)
+					if phase == "claim" {
+						h.session.explainHomework(h.service().store, homeworkJob{ctx: t.Context(), ref: ref, scope: h.scope, session: h.session})
+						if codes := strings.Join(h.statusFrames(), ","); codes != "homework_changed" {
+							t.Fatalf("lost claim did not refresh panel: %s", codes)
+						}
+					} else {
+						sendHomeworkAudio(t, voice, 1, true)
+						h.ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+						changed, idle := false, false
+						for !changed || (phase == "follow" && !idle) {
+							var event map[string]any
+							if err := h.ws.ReadJSON(&event); err != nil {
+								t.Fatal(err)
+							}
+							if event["type"] != "status" || event["session_id"] != h.sessionID {
+								t.Fatalf("withdrawn speech reached client: %v", event["type"])
+							}
+							switch event["code"] {
+							case "homework_changed":
+								if changed {
+									t.Fatal("duplicate refresh")
+								}
+								changed = true
+							case "homework_idle":
+								idle = true
+							case "listening", "thinking":
+							default:
+								t.Fatalf("unexpected status: %v", event["code"])
+							}
+						}
+						if codes := h.statusFrames(); len(codes) != 0 {
+							t.Fatalf("extra status after withdrawal: %v", codes)
+						}
+					}
+					if old.ctx.Err() == nil || h.session.homeworkTopic.Load().hasPhoto() || len(h.calls) != 0 || len(h.requests) != 0 {
+						t.Fatal("withdrawn task remained eligible or restarted")
+					}
+					h.disconnect()
+					h.noPrivateRecords()
+				})
+			}
+		}
+	}
+}
+
 func TestHomeworkSpeechFirstPacketRechecksFloor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := NewSession(nil, Config{}, t.TempDir(), nil)
@@ -612,13 +690,41 @@ func TestHomeworkSpeechFirstPacketRechecksFloor(t *testing.T) {
 		rt := s.newLiveTurn(0, time.Now())
 		rt.homeworkAllowed = func() bool { return true }
 		rt.homeworkBegan = make(chan struct{})
+		store, err := homework.Open(filepath.Join(t.TempDir(), "work"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		scope := homework.Scope{Owner: "owner", Device: "device"}
+		task, _, err := store.Accept(scope, homework.Submission{TaskID: hwTask, RequestID: hwFirst, Photo: homeworkTestPhoto(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.homeworkReady = make(chan homeworkJob, 1)
+		s.homeworkPanel.Store(true)
+		s.bindHomework(&homeworkService{store: store}, scope, task)
+		rt.homeworkFor = s.homeworkTopic.Load()
+		// Simulate a new input arriving during the unlocked storage check.
+		arrived := false
+		s.homeworkActive = func() bool {
+			if !s.mu.TryLock() {
+				t.Error("voice lock held during photo check")
+				return false
+			}
+			defer s.mu.Unlock()
+			if !arrived {
+				arrived = true
+				s.lastInput = &pendingInput{id: 2}
+			}
+			return true
+		}
 		s.lastInput = &pendingInput{id: 1}
 		go func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.startHomeworkLocked(rt)
 		}()
-		for _, phase := range []string{"speaking", "awaiting final", "answering"} {
+		for _, phase := range []string{"speaking", "awaiting final", "answering", "checking photo"} {
 			synctest.Wait()
 			if closed(rt.homeworkBegan) {
 				t.Fatalf("first packet stole the turn while %s", phase)
@@ -633,6 +739,11 @@ func TestHomeworkSpeechFirstPacketRechecksFloor(t *testing.T) {
 				s.activateTurnLocked(1, time.Now())
 			case "answering":
 				s.output.turn.PlaybackFinal = true
+			case "checking photo":
+				if !arrived || s.lastInput == nil {
+					t.Error("missed input during photo check")
+				}
+				s.discardInputLocked()
 			}
 			s.wakeHomework()
 			s.mu.Unlock()
