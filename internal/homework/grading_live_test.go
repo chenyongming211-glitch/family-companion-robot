@@ -16,7 +16,7 @@ import (
 var liveWorksheet string
 
 func init() {
-	flag.Func("xiaoman-live-worksheet", "billable synthetic check: carry, borrow or double", func(name string) error {
+	flag.Func("xiaoman-live-worksheet", "billable synthetic check: carry, borrow or double, optionally suffixed with -revise", func(name string) error {
 		if name == "" || liveWorksheet != "" {
 			return errors.New("select one worksheet exactly once")
 		}
@@ -37,20 +37,21 @@ func TestGradingLive(t *testing.T) {
 		t.Skip("worksheet already attempted in this process")
 	}
 	for _, e := range exercises {
-		if liveWorksheet != e.name {
+		revise, ok := e.series(liveWorksheet)
+		if !ok {
 			continue
 		}
 		v, err := NewVision(os.Getenv("QWEN_REALTIME_URL"), os.Getenv("DASHSCOPE_API_KEY"))
 		if err != nil {
 			t.Fatal("missing or invalid cloud vision configuration")
 		}
-		dir, err := os.MkdirTemp("", "xiaoman-"+e.name+"-")
+		dir, err := os.MkdirTemp("", "xiaoman-"+liveWorksheet+"-")
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("synthetic review directory: %s", dir)
 		worksheetStarted = true
-		e.run(t, v, func(name string, a Analysis) {
+		e.run(t, v, revise, func(name string, a Analysis) {
 			// Keep only the parsed synthetic response for manual review. Never
 			// print the model text, original request, authorization or image.
 			data, err := json.MarshalIndent(a, "", "  ")

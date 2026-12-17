@@ -11,12 +11,12 @@ import (
 
 // The structural validator cannot determine whether a well-formed answer
 // actually agrees with a particular worksheet. These checks are test-only.
-type exercise struct{ name, problem, correct, wrong string }
+type exercise struct{ name, problem, correct, wrong, revisedWrong string }
 
 var exercises = []exercise{
-	{"carry", "36+27", "63", "53"},
-	{"borrow", "82-47", "35", "45"},
-	{"double", "48+57", "105", "95"},
+	{"carry", "36+27", "63", "53", "64"},
+	{"borrow", "82-47", "35", "45", "34"},
+	{"double", "48+57", "105", "95", "104"},
 }
 
 func TestGradingReview(t *testing.T) {
@@ -76,26 +76,39 @@ func (e exercise) review(a Analysis, answer, verdict string) string {
 	return ""
 }
 
-// The same four submissions drive the offline adapter test and the
-// separately gated live check. The last one reuses the wrong-answer photo.
-func (e exercise) run(t *testing.T, v *Vision, record func(string, Analysis)) {
+// Both paths make at most four calls, including the separately gated live
+// check. A recheck must reuse the latest oral answer and the original JPEG.
+func (e exercise) run(t *testing.T, v *Vision, revise bool, record func(string, Analysis)) {
 	t.Helper()
 	s := openTasks(t, t.TempDir())
 	var prev Task
-	for _, step := range []struct{ name, answer, verdict string }{
-		{"clear", e.correct, VerdictCorrect},
-		{"obscured", e.correct, VerdictInsufficient},
-		{"wrong", e.wrong, VerdictIncorrect},
-		{"oral", e.correct, VerdictCorrect},
-	} {
+	type step struct{ name, answer, verdict, revision string }
+	wrong := step{"wrong", e.wrong, VerdictIncorrect, ""}
+	oral := step{"oral", e.correct, VerdictCorrect, OralAnswer}
+	steps := [4]step{
+		{"clear", e.correct, VerdictCorrect, ""},
+		{"obscured", e.correct, VerdictInsufficient, ""},
+		wrong, oral,
+	}
+	if revise {
+		steps = [4]step{
+			wrong, oral,
+			{"changed", e.revisedWrong, VerdictIncorrect, OralAnswer},
+			{"recheck", e.revisedWrong, VerdictIncorrect, Recalculate},
+		}
+	}
+	for _, step := range steps {
 		req := Submission{TaskID: e.name, RequestID: step.name, Base: prev.Ref}
-		if step.name == "oral" {
+		switch step.revision {
+		case Recalculate:
+			req = revision(prev.Ref, step.name, Recalculate, "")
+		case OralAnswer:
 			req = revision(prev.Ref, step.name, OralAnswer, "我改成"+step.answer+"了")
-		} else {
+		default:
 			req.Photo = e.photo(t, step.answer, step.name == "obscured")
 		}
 		task := acceptTask(t, s, family, req)
-		if task.PhotoID == "" || (task.PhotoID == prev.PhotoID) != (step.name == "oral") {
+		if task.PhotoID == "" || (task.PhotoID == prev.PhotoID) != (step.revision != "") {
 			t.Fatal("unexpected photo change")
 		}
 		a, err := v.AnalyzeStored(t.Context(), s, family, task.Ref)
@@ -123,68 +136,116 @@ func (e exercise) run(t *testing.T, v *Vision, record func(string, Analysis)) {
 	}
 }
 
+// Match one exact selection before the live test loads credentials.
+func (e exercise) series(name string) (revise, ok bool) {
+	switch name {
+	case e.name:
+		return false, true
+	case e.name + "-revise":
+		return true, true
+	default:
+		return false, false
+	}
+}
+
+func TestGradingSelection(t *testing.T) {
+	for _, name := range []string{"", "unknown", "-revise", "carry-revise-revise", "carry,borrow", "carry-revise "} {
+		for _, e := range exercises {
+			if _, ok := e.series(name); ok {
+				t.Fatalf("accepted %q", name)
+			}
+		}
+	}
+}
+
 func TestGradingSeries(t *testing.T) {
 	for _, e := range exercises {
-		t.Run(e.name, func(t *testing.T) {
-			v, err := NewVision("wss://"+testWorkspace, testVisionKey)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// Match by the actual JPEG and user material, never just by call order.
-			type key struct{ image, text string }
-			responses := map[key]string{}
-			add := func(written, answer, comparison, verdict string, obscured, oral bool) {
-				jpeg, err := NormalizePhoto(e.photo(t, written, obscured))
+		for _, name := range []string{e.name, e.name + "-revise"} {
+			t.Run(name, func(t *testing.T) {
+				revise, ok := e.series(name)
+				if !ok || revise != (name != e.name) {
+					t.Fatal("wrong series selected")
+				}
+				v, err := NewVision("wss://"+testWorkspace, testVisionKey)
 				if err != nil {
 					t.Fatal(err)
 				}
-				k := key{"data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg), "请检查这道题。"}
-				if oral {
-					k.text = `{"oral_answer":"我改成` + answer + `了","question":""}`
+				// Match by the actual JPEG and user material, never just by call order.
+				type key struct{ image, text string }
+				type expected struct {
+					name   string
+					input  key
+					output string
 				}
-				a := Analysis{Problem: e.problem, Answer: answer, KeyFacts: e.problem + "=" + e.correct, Reason: "比较计算结果", Hint: "检查个位", Verdict: verdict}
-				if obscured {
-					a = Analysis{Verdict: verdict, Reason: "有数字看不清", Clarification: "第二个数是多少？"}
+				var responses []expected
+				add := func(name, written, answer, comparison, verdict string, obscured, oral bool) {
+					jpeg, err := NormalizePhoto(e.photo(t, written, obscured))
+					if err != nil {
+						t.Fatal(err)
+					}
+					k := key{"data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg), "请检查这道题。"}
+					if oral {
+						k.text = `{"oral_answer":"我改成` + answer + `了","question":""}`
+					}
+					a := Analysis{Problem: e.problem, Answer: answer, KeyFacts: e.problem + "=" + e.correct, Reason: "比较计算结果", Hint: "检查个位", Verdict: verdict}
+					if name == "recheck" {
+						a.Hint = "再看一遍个位。"
+					}
+					if obscured {
+						a = Analysis{Verdict: verdict, Reason: "有数字看不清", Clarification: "第二个数是多少？"}
+					}
+					content, err := json.Marshal(struct {
+						Analysis
+						Comparison string `json:"comparison"`
+					}{a, comparison})
+					if err != nil {
+						t.Fatal(err)
+					}
+					responses = append(responses, expected{name, k, visionBody(string(content))})
 				}
-				content, err := json.Marshal(struct {
-					Analysis
-					Comparison string `json:"comparison"`
-				}{a, comparison})
-				if err != nil {
-					t.Fatal(err)
+				if !revise {
+					add("clear", e.correct, e.correct, "match", VerdictCorrect, false, false)
+					add("obscured", e.correct, e.correct, "unknown", VerdictInsufficient, true, false)
 				}
-				if _, dup := responses[k]; dup {
-					t.Fatal("indistinguishable cases")
+				add("wrong", e.wrong, e.wrong, "mismatch", VerdictIncorrect, false, false)
+				add("oral", e.wrong, e.correct, "match", VerdictCorrect, false, true)
+				if revise {
+					add("changed", e.wrong, e.revisedWrong, "mismatch", VerdictIncorrect, false, true)
+					add("recheck", e.wrong, e.revisedWrong, "mismatch", VerdictIncorrect, false, true)
 				}
-				responses[k] = visionBody(string(content))
-			}
-			add(e.correct, e.correct, "match", VerdictCorrect, false, false)
-			add(e.correct, e.correct, "unknown", VerdictInsufficient, true, false)
-			add(e.wrong, e.wrong, "mismatch", VerdictIncorrect, false, false)
-			add(e.wrong, e.correct, "match", VerdictCorrect, false, true)
-			v.client.Transport = visionTransport(func(req *http.Request) (*http.Response, error) {
-				var body struct {
-					Messages []struct{ Content json.RawMessage }
+				calls := 0
+				v.client.Transport = visionTransport(func(req *http.Request) (*http.Response, error) {
+					var body struct {
+						Messages []struct{ Content json.RawMessage }
+					}
+					var parts []struct {
+						Text  string
+						Image struct{ URL string } `json:"image_url"`
+					}
+					if json.NewDecoder(req.Body).Decode(&body) != nil || len(body.Messages) != 2 || json.Unmarshal(body.Messages[1].Content, &parts) != nil || len(parts) != 2 {
+						t.Fatal("invalid vision request")
+					}
+					k := key{parts[0].Image.URL, parts[1].Text}
+					calls++
+					if calls > len(responses) || responses[calls-1].input != k {
+						t.Fatalf("unexpected image/answer pair at request %d", calls)
+					}
+					return visionResponse(http.StatusOK, responses[calls-1].output), nil
+				})
+				recorded := 0
+				e.run(t, v, revise, func(name string, a Analysis) {
+					recorded++
+					if recorded != calls || name != responses[recorded-1].name {
+						t.Fatal("wrong analysis recorded")
+					}
+					if name == "recheck" && a.Hint != "再看一遍个位。" {
+						t.Fatal("stale hint on recheck")
+					}
+				})
+				if recorded != 4 || calls != 4 {
+					t.Fatal("missing cases")
 				}
-				var parts []struct {
-					Text  string
-					Image struct{ URL string } `json:"image_url"`
-				}
-				if json.NewDecoder(req.Body).Decode(&body) != nil || len(body.Messages) != 2 || json.Unmarshal(body.Messages[1].Content, &parts) != nil || len(parts) != 2 {
-					t.Fatal("invalid vision request")
-				}
-				k := key{parts[0].Image.URL, parts[1].Text}
-				response, ok := responses[k]
-				if !ok {
-					t.Fatal("unexpected or repeated image/answer pair")
-				}
-				delete(responses, k)
-				return visionResponse(http.StatusOK, response), nil
 			})
-			e.run(t, v, nil)
-			if len(responses) != 0 {
-				t.Fatal("missing cases")
-			}
-		})
+		}
 	}
 }
