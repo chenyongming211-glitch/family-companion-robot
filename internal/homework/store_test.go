@@ -82,6 +82,21 @@ func TestStoreMissingPhotoProgress(t *testing.T) {
 	}
 }
 
+func TestStoreMissingCanceledPhoto(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	task := acceptTask(t, s, family, submission(t))
+	if err := s.Cancel(family, task.Ref); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(files(t, dir, "*.jpg")[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Progress(family); err != nil || got.Ref != task.Ref || got.Status != Canceled || got.PhotoID != "" {
+		t.Fatal("missing photo hid cancellation from the next upload")
+	}
+}
+
 func TestStoreClearAndReuse(t *testing.T) {
 	dir := t.TempDir()
 	s := openTasks(t, dir)

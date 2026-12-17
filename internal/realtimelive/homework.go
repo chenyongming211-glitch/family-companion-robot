@@ -296,8 +296,14 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request, h *home
 		if len(bases) != 1 || len(bases[0]) > 2048 {
 			return empty, 409
 		}
-		raw, err := base64.RawURLEncoding.DecodeString(bases[0])
-		if err != nil || json.Unmarshal(raw, &req.Base) != nil || req.Base.Token == "" || homeworkRef(req.Base) != bases[0] {
+		// Cancellation keeps the stored ref for playback receipts. Uploads
+		// also bind the state observed when the child selected a photo.
+		base := bases[0]
+		if upload {
+			base, req.AfterCancel = strings.CutPrefix(base, "canceled_")
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(base)
+		if err != nil || json.Unmarshal(raw, &req.Base) != nil || req.Base.Token == "" || homeworkRef(req.Base) != base {
 			return empty, 409
 		}
 	}

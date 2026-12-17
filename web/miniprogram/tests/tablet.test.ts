@@ -755,7 +755,7 @@ test("confirm just the rotated draft once, poll pending, show oral provenance, c
   await p.checkHomework();
   const next = { ...uploaded(requests[0]), ref: "new", version: 4 };
   assert.notEqual(next.task_id, revised.task_id);
-  assert.equal(requests[0].header["X-Homework-Base"], revised.ref);
+  assert.equal(requests[0].header["X-Homework-Base"], "canceled_" + revised.ref);
   respond(next);
   p.clearHomework();
   assert.equal(requests[0].method, "DELETE");
@@ -947,6 +947,24 @@ test("revision draft never survives an uncertain write", async t => {
   assert.ok(removed.includes(photo));
   assert.equal(p.data.homeworkCheck, "");
   assert.equal(requests.length, 0);
+});
+
+test("cancellation blocks a revision draft even with the same ref, a fresh retake still works", async t => {
+  const { p, capture, connect } = await revisionDraft(t);
+  changed();
+  const stopped = { ...task, status: "canceled" };
+  respond(stopped);
+  assert.equal(p.data.homeworkCheck, "");
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
+  p.removeHomework();
+  p.retakeHomework();
+  listeners.Stop({});
+  await capture();
+  connect();
+  respond(stopped);
+  await p.checkHomework();
+  assert.equal(requests[0].header["X-Homework-Base"], "canceled_" + task.ref);
 });
 
 test("revision draft conflict drops late results after disconnect", async t => {
@@ -1265,6 +1283,20 @@ test("failed checks distinguish a retained photo from missing material without r
   assert.equal(requests.length, 0);
 });
 
+test("a missing uncanceled original can still be replaced", async t => {
+  const { p, connect, capture } = homeworkPage(t);
+  connect();
+  respond(result);
+  p.retakeHomework();
+  listeners.Stop({});
+  await capture();
+  connect();
+  respond({ ...task, status: "failed", photo_id: undefined });
+  assert.equal(p.data.homeworkCheck, "再检查");
+  await p.checkHomework();
+  assert.equal(requests[0].header["X-Homework-Base"], task.ref);
+});
+
 test("cancel refresh, a failed analysis and a fresh draft preserve the right local picture", async t => {
   const { p, capture, connect, removed } = homeworkPage(t);
   p.takeHomework();
@@ -1286,7 +1318,8 @@ test("cancel refresh, a failed analysis and a fresh draft preserve the right loc
   await capture();
   const draft = p.data.homeworkPhoto;
   connect();
-  respond({ ...sent, status: "failed", photo_id: undefined });
+  // Missing pixels do not undo the cancellation remembered by the server.
+  respond({ ...sent, status: "canceled", photo_id: undefined });
   assert.equal(p.data.homeworkPhoto, draft);
   assert.equal(p.data.homeworkCheck, "再检查");
   assert.equal(requests.length, 0);

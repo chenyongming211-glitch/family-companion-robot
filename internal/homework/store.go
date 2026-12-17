@@ -220,6 +220,9 @@ func (s *Store) current(scope Scope, allowRecovery bool) (Task, error) {
 	// or activate a voice topic. Stream the digest without retaining a JPEG.
 	if err = s.readPhoto(r, io.Discard); err != nil {
 		if allowRecovery {
+			if r.Status == Canceled {
+				return Task{Ref: r.Ref, Status: Canceled}, nil
+			}
 			return Task{Ref: r.Ref, Status: Failed}, nil
 		}
 		return Task{}, err

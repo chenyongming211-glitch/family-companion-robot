@@ -69,6 +69,12 @@ function keepsPreview(current: Progress | undefined, next: Progress, uploaded: b
   return current.ref === next.ref && current.photo_id === next.photo_id;
 }
 
+// Cancellation leaves the server ref unchanged. Pin what the child saw
+// before opening the camera, including across the reconnect afterwards.
+function uploadBase(task: Progress) {
+  return task.status === "canceled" ? "canceled_" + task.ref : task.ref;
+}
+
 function randomIDs() {
   return new Promise<ArrayBuffer>((resolve, reject) => wx.getRandomValues({
     length: 32, success: (r: any) => resolve(r.randomValues), fail: reject,
@@ -115,7 +121,7 @@ export class Homework {
   }
 
   private get staleDraft() {
-    return !!this.draft && !!this.current && this.draft.base !== this.current.ref;
+    return !!this.draft && !!this.current && this.draft.base !== uploadBase(this.current);
   }
 
   target(mode: CaptureMode): Target | undefined {
@@ -127,7 +133,7 @@ export class Homework {
       return { revise: this.draft.revise, base: this.draft.base };
     }
     if (this.draft || (mode === "revise" && !this.current?.ref)) return;
-    return { revise: mode === "revise", base: this.current ? this.current.ref : null };
+    return { revise: mode === "revise", base: this.current ? uploadBase(this.current) : null };
   }
 
   preview(path: string, target: Target, note: string) {
@@ -193,7 +199,7 @@ export class Homework {
 
   async check() {
     if (!this.available() || this.operation || !this.current || !this.draft ||
-        this.draft.base !== this.current.ref || !this.photo) return;
+        this.draft.base !== uploadBase(this.current) || !this.photo) return;
     const op = this.operation = {};
     clearTimeout(this.timer);
     this.render("正在准备照片…");
@@ -223,7 +229,7 @@ export class Homework {
     this.changed = false;
     const op: { request?: any } = {};
     this.operation = op;
-    const base = this.current?.ref;
+    const base = typeof action === "object" ? this.draft?.base ?? undefined : this.current?.ref;
     const header: Record<string, string> = {
       Authorization: "Bearer " + this.device.credential, "X-Session-ID": this.session,
     };
@@ -268,7 +274,7 @@ export class Homework {
         if (uploaded) this.draft = undefined;
         if (this.draft) {
           // Pin the first successful lookup for a photo taken before connecting.
-          if (this.draft.base === null) this.draft.base = next.ref;
+          if (this.draft.base === null) this.draft.base = uploadBase(next);
           // The first read after a camera trip must still match exactly.
           // During this call, a higher version on the same stored photo
           // can only be a spoken change or a recalculation.
@@ -277,7 +283,7 @@ export class Homework {
               previous.task_id === next.task_id && previous.photo_id === next.photo_id &&
               next.ref !== previous.ref && (next.version ?? 0) > (previous.version ?? 0) &&
               next.status !== "canceled") {
-            this.draft.base = next.ref;
+            this.draft.base = uploadBase(next);
             this.draft.updated = true;
             this.draft.conflict = undefined;
           } else if (this.draft.conflict) {
@@ -286,7 +292,7 @@ export class Homework {
           }
           // Keep the last verified base through failed reads, not through
           // a mismatched response, retake, or the end of this call.
-          if (this.draft?.revise) this.draft.verified = this.draft.base === next.ref ? next : undefined;
+          if (this.draft?.revise) this.draft.verified = this.draft.base === uploadBase(next) ? next : undefined;
         } else if (this.photo && !keepsPreview(this.current, next, uploaded)) {
           this.discardPhoto();
         }

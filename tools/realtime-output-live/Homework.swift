@@ -315,8 +315,9 @@ struct HomeworkFlow {
     func submit(_ photo: Data, newQuestion: Bool) throws -> HomeworkAction {
         guard let current else { throw HomeworkError.stale }
         let task = newQuestion ? nil : current.taskID
+        let base = current.ref.map { current.status == .canceled ? "canceled_" + $0 : $0 }
         return .submit(photo, task: task ?? UUID().uuidString.lowercased(),
-                       request: UUID().uuidString.lowercased(), base: current.ref)
+                       request: UUID().uuidString.lowercased(), base: base)
     }
 }
 

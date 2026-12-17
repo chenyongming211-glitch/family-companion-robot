@@ -387,6 +387,7 @@ func TestHomeworkUploadLifecycle(t *testing.T) {
 		return r
 	}
 	c.do(update(""), 409)
+	c.do(update("canceled_"+ref), 409)
 	c.do(c.request("POST", "/homework", ref), 409)
 	second := c.do(update(ref), 200)
 	ref2 := second["ref"].(string)
@@ -443,12 +444,32 @@ func TestHomeworkCanceledAndShutdown(t *testing.T) {
 		t.Fatal("provider context not canceled")
 	}
 	a.result <- homework.Analysis{Verdict: "insufficient", Reason: "private", Clarification: "old"}
-	// The next invocation must observe the previous result fully processed.
-	r := c.request("POST", "/homework", ref)
+	// The selection predates cancellation, but starts uploading only
+	// after the stop returned. The in-flight upload guard cannot see it.
+	for _, id := range []string{hwTask, hwSecond} {
+		stale := c.request("POST", "/homework", ref)
+		stale.Header.Set("X-Homework-Task", id)
+		stale.Header.Set("X-Homework-Request", hwSecond)
+		c.do(stale, 409)
+	}
+	// A selection made after observing cancellation can proceed.
+	r := c.request("POST", "/homework", "canceled_"+ref)
 	r.Header.Set("X-Homework-Task", hwSecond)
 	r.Header.Set("X-Homework-Request", hwSecond)
 	c.do(r, 200)
 	b := nextHomeworkCall(t, calls, hwSecond)
+	// The acknowledgment is part of replay identity, not a permission
+	// that can be added to or removed from an existing request.
+	for _, base := range []string{"canceled_" + ref, ref} {
+		replay := c.request("POST", "/homework", base)
+		replay.Header.Set("X-Homework-Task", hwSecond)
+		replay.Header.Set("X-Homework-Request", hwSecond)
+		if base == ref {
+			c.do(replay, 409)
+		} else {
+			c.do(replay, 200)
+		}
+	}
 	done := make(chan error, 1)
 	go func() { done <- c.app.CloseActive(t.Context()) }()
 	select {

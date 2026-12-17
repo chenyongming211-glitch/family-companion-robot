@@ -314,6 +314,9 @@ import FoundationNetworking
             var fresh = try selection(original)
             check(fresh.confirmDraft() != nil, "fresh selection can replace a canceled or missing photo")
         }
+        var afterCancel = try selection(canceledRead)
+        let retryPhoto = try afterCancel.confirmDraft().map(connection.request)
+        check(retryPhoto?.value(forHTTPHeaderField: "X-Homework-Base") == "canceled_v2", "new selection acknowledges cancellation")
         var conflict = try selection(submitted)
         let updateRead = conflict.begin()
         check(conflict.receive(samePhoto, for: updateRead), "read same photo change")

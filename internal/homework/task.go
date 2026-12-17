@@ -59,6 +59,7 @@ type Submission struct {
 	Base                        Ref // zero only when there is no current task
 	TaskID, RequestID, Question string
 	Photo                       []byte
+	AfterCancel                 bool // The photo was selected against a canceled base.
 	// Revision reuses the exact Base photo instead of accepting an upload.
 	// Question then carries only the new utterance, never a model rewrite.
 	Revision   string
@@ -115,6 +116,9 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 			return Task{}, nil, errInvalidPhoto
 		}
 		source = digest(req.Photo)
+		if req.AfterCancel {
+			source = "canceled_" + source
+		}
 	} else if req.TaskID != req.Base.TaskID || len(req.Photo) != 0 {
 		return Task{}, nil, ErrInvalidTask
 	}
@@ -136,7 +140,7 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 		}
 		return old.Task, nil, nil
 	}
-	if req.Base != old.Ref {
+	if req.Base != old.Ref || req.AfterCancel != (old.Status == Canceled) {
 		return Task{}, nil, ErrStale
 	}
 	task := Task{Question: req.Question, Status: Pending}
