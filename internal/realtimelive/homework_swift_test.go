@@ -58,7 +58,13 @@ func TestSwiftHomeworkPreview(t *testing.T) {
 	current := h.waitStatus(homework.Ready)
 	req := h.request("POST", "/homework", current["ref"].(string))
 	req.Header.Set("X-Homework-Request", hwSecond)
-	record(h.do(req, 200))
+	h.do(req, 200)
+	// A pending draft still carries the previous ref. The first response
+	// after its rejection must come from a fresh read, not the winning POST.
+	stale := h.request("POST", "/homework", current["ref"].(string))
+	stale.Header.Set("X-Homework-Request", "c3bd0b43-e6ff-4b11-9b88-000000000004")
+	h.do(stale, 409)
+	record(h.do(h.request("GET", "/homework", ""), 200))
 	nextHomeworkCall(t, h.calls, hwSecond).result <- homeworkHint
 	h.play(h.speech())
 	h.playback(homework.Played)

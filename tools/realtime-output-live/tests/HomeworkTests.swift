@@ -281,8 +281,55 @@ import FoundationNetworking
             check((replaced?.value(forHTTPHeaderField: "X-Homework-Task") == task) == !changing, "replacement targets the chosen question")
         }
 
+        // A draft may follow an oral edit, but not another photo uploaded
+        // under the same task ID. Only a new click can confirm an edit.
+        func selection(_ base: HomeworkResult, _ changing: Bool = false) throws -> HomeworkFlow {
+            var f = HomeworkFlow()
+            let token = f.begin()
+            guard f.receive(base, for: token) else { throw HomeworkError.invalid }
+            f.prepareDraft(bytes, newQuestion: changing)
+            return f
+        }
+        let updatedPhoto = try HomeworkResult.parse(withFields(other, ["photo_id": String(repeating: "f", count: 32)]))
+        let samePhoto = try HomeworkResult.parse(withFields(other, ["photo_id": marker]))
+        let otherTask = try HomeworkResult.parse(withFields(other, ["photo_id": marker, "task_id": UUID().uuidString.lowercased()]))
+        let canceledRevision = try HomeworkResult.parse(withFields(other, ["photo_id": marker, "status": "canceled"]))
+        let reusedRef = try HomeworkResult.parse(withFields(readyData, ["photo_id": marker, "version": 3]))
+        let sameVersion = try HomeworkResult.parse(withFields(readyData, ["photo_id": marker, "ref": "other"]))
+        for (label, update) in [("new photo", updatedPhoto), ("lost marker", noMarker), ("new task", otherTask),
+                ("canceled revision", canceledRevision), ("canceled original", canceledRead), ("conflicting marker", conflicting),
+                ("missing original", failedRead), ("reused ref", reusedRef), ("same version", sameVersion)] {
+            var selected = try selection(submitted)
+            let token = selected.begin()
+            check(selected.receive(update, for: token) && selected.draft?.photo == bytes, "read while keeping local selection")
+            check(selected.confirmDraft() == nil && selected.checkTitle == nil, "block draft after \(label)")
+        }
+        var legacy = try selection(pending)
+        let legacyRead = legacy.begin()
+        check(legacy.receive(noMarker, for: legacyRead) && legacy.confirmDraft() == nil, "no cross-version legacy match")
+        var switching = try selection(submitted, true)
+        let switched = switching.begin()
+        check(switching.receive(samePhoto, for: switched) && switching.confirmDraft() == nil, "do not retarget change-question drafts")
+        for original in [canceledRead, failedRead] {
+            var fresh = try selection(original)
+            check(fresh.confirmDraft() != nil, "fresh selection can replace a canceled or missing photo")
+        }
+        var conflict = try selection(submitted)
+        let updateRead = conflict.begin()
+        check(conflict.receive(samePhoto, for: updateRead), "read same photo change")
+        guard let write = conflict.confirmDraft() else { throw HomeworkError.invalid }
+        _ = conflict.begin()
+        check(conflict.failed(.stale, action: write), "read after conflict")
+        _ = conflict.begin()
+        check(!conflict.failed(.uncertain, action: .read), "wait for manual refresh")
+        let again = conflict.begin()
+        check(conflict.receive(samePhoto, for: again) && conflict.confirmDraft() == nil, "conflict cannot replay unchanged version")
+        var backwards = try selection(samePhoto)
+        let older = backwards.begin()
+        check(backwards.receive(submitted, for: older) && backwards.confirmDraft() == nil, "no draft rollback")
+
         let beforePicker = flow.begin()
-        check(flow.receive(pending, for: beforePicker), "start from photo")
+        check(flow.receive(submitted, for: beforePicker), "start from photo")
         flow.prepareDraft(bytes, newQuestion: false)
         check(flow.nextRead(changed: true) == .none, "keep selected image until confirmation")
         let confirmation = try flow.confirmDraft().map(connection.request)
@@ -290,7 +337,7 @@ import FoundationNetworking
         let verifying = flow.begin()
         check(flow.confirmDraft() == nil, "no second click during verification")
         let oral = try HomeworkResult.parse(withFields(response("pending", ref: "v3"),
-                    ["version": 3, "answer_source": "oral", "request_id": UUID().uuidString.lowercased()]))
+                    ["version": 3, "photo_id": marker, "answer_source": "oral", "request_id": UUID().uuidString.lowercased()]))
         check(flow.receive(oral, for: verifying) && flow.draft?.photo == bytes, "preserve preview while reading oral update")
         check(flow.nextRead() == .none, "wait for explicit confirmation after refresh")
         check(flow.message == "题目状态已更新。新照片还没提交，确认后请点“再检查”。", "do not label draft as oral")
@@ -304,7 +351,7 @@ import FoundationNetworking
         _ = flow.nextRead(changed: true)
         check(flow.failed(.stale, action: attempt!) && !flow.busy && flow.draft?.photo == bytes, "409 keeps draft and requests read")
         let reloading = flow.begin()
-        let newer = try HomeworkResult.parse(withFields(readyData, ["ref": "v4", "version": 4, "answer_source": "oral"]))
+        let newer = try HomeworkResult.parse(withFields(readyData, ["ref": "v4", "version": 4, "photo_id": marker, "answer_source": "oral"]))
         check(flow.receive(newer, for: reloading) && flow.draft?.photo == bytes && flow.nextRead() == .none, "409 does not retry upload")
         check(flow.message?.contains("还没提交") == true && flow.message?.contains("做对了") == false, "draft hides old verdict")
         let final = flow.confirmDraft()

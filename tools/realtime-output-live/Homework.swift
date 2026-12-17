@@ -101,7 +101,7 @@ struct HomeworkResult: Decodable {
         verdict = try fields.decodeIfPresent(String.self, forKey: .verdict)
         hint = try fields.decodeIfPresent(String.self, forKey: .hint)
         clarification = try fields.decodeIfPresent(String.self, forKey: .clarification)
-        // This optional marker is only for matching a local preview across revisions.
+        // Match the original photo across revisions for previews and pending drafts.
         photoID = fields.contains(.photoID) ? (try? fields.decode(String.self, forKey: .photoID)) ?? "" : nil
         // Missing fields mean a photo-only check. Malformed fields must not silently change the source.
         answerSource = fields.contains(.answerSource) ? try fields.decode(AnswerSource.self, forKey: .answerSource) : nil
@@ -181,7 +181,7 @@ struct HomeworkFlow {
     private(set) var generation = 0
     private(set) var current: HomeworkResult?
     private(set) var busy = false
-    private(set) var draft: (photo: Data, newQuestion: Bool, base: HomeworkResult)?
+    private(set) var draft: (photo: Data, newQuestion: Bool, base: HomeworkResult, rejected: Bool)?
     private var refreshPending = false
     enum Read { case none, now, poll }
 
@@ -196,7 +196,7 @@ struct HomeworkFlow {
 
     mutating func prepareDraft(_ photo: Data, newQuestion: Bool) {
         guard let current else { return }
-        draft = (photo, newQuestion, current)
+        draft = (photo, newQuestion, current, false)
     }
 
     mutating func discardDraft() {
@@ -204,22 +204,34 @@ struct HomeworkFlow {
         if current == nil { refreshPending = true }
     }
 
+    private var canConfirmDraft: Bool {
+        guard let draft, let current, draft.base.taskID == current.taskID else { return false }
+        if draft.base.ref == current.ref {
+            // Allow a fresh selection even when the original is missing.
+            return !draft.rejected && draft.base.version == current.version && draft.base.photoID == current.photoID &&
+                (current.status != .canceled || draft.base.status == .canceled)
+        }
+        // A new upload can reuse the task ID. Only a verified edit of
+        // the original photo can advance a pending revision draft.
+        return !draft.newQuestion && current.status != .canceled &&
+            (current.version ?? 0) > (draft.base.version ?? 0) &&
+            current.keepsPreview(from: draft.base, action: .read)
+    }
+
     var checkTitle: String? {
-        // A cleared task can be recreated with reused IDs and a new ref.
-        guard let draft, let current, draft.base.taskID == current.taskID,
-              draft.base.ref == current.ref || (current.version ?? 0) > (draft.base.version ?? 0) else { return nil }
+        guard canConfirmDraft, let draft, let current else { return nil }
         return draft.newQuestion || current.ref == nil ? "检查" : "再检查"
     }
 
     var message: String? {
         guard draft != nil else { return current?.message }
         guard current != nil else { return "还没核对到最新题目。新照片还没提交，请点“刷新”。" }
-        guard let checkTitle else { return "原题已换或已清除。新照片还没提交，请取消选图后重选。" }
+        guard let checkTitle else { return "题目状态有变化。新照片还没提交，请取消选图后重选。" }
         return "题目状态已更新。新照片还没提交，确认后请点“\(checkTitle)”。"
     }
 
     mutating func confirmDraft() -> HomeworkAction? {
-        guard !busy, let draft, checkTitle != nil else { return nil }
+        guard !busy, let draft, canConfirmDraft else { return nil }
         if refreshPending {
             refreshPending = false
             return .read
@@ -240,6 +252,7 @@ struct HomeworkFlow {
         default: return false
         }
         draft = selected
+        if readNow { draft?.rejected = true }
         refreshPending = false
         return readNow
     }
@@ -283,6 +296,10 @@ struct HomeworkFlow {
             accepted.photoID = current?.photoID
         }
         current = accepted
+        if canConfirmDraft {
+            draft?.base = accepted
+            draft?.rejected = false
+        }
         finish()
         return true
     }
