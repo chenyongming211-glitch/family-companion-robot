@@ -616,7 +616,7 @@ func TestHomeworkFollowUpFailedCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.decide(ws, `{"intent":"cancel"}`, "completed")
-	if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,turn_failed" {
+	if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,homework_changed,turn_failed" {
 		t.Fatalf("wrong notification for failed cancellation: %s", codes)
 	}
 	h.disconnect()
@@ -686,7 +686,7 @@ func TestHomeworkFollowUpMissingBeforeClassification(t *testing.T) {
 		runtime.Gosched()
 	}
 	codes := h.statusFrames()
-	if topic := h.session.homeworkTopic.Load(); topic == nil || topic.ref != (homework.Ref{}) || len(codes) == 0 || codes[len(codes)-1] != "homework_idle" {
+	if topic := h.session.homeworkTopic.Load(); topic == nil || topic.ref != (homework.Ref{}) || !strings.HasSuffix(strings.Join(codes, ","), "homework_changed,homework_idle") {
 		t.Fatal("expired topic kept capturing later turns")
 	}
 	h.ask("new", oralSix)
@@ -745,6 +745,59 @@ func TestHomeworkFollowUpEligibility(t *testing.T) {
 	}
 }
 
+func TestHomeworkPanelWithdrawal(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		for _, loss := range []string{"expired", "missing"} {
+			t.Run(terminal+"/"+loss, func(t *testing.T) {
+				h := guidanceClient(t, terminal)
+				ref := h.submit(homeworkHint)
+				h.play(h.speech())
+				h.playback(homework.Played)
+				if h.waitStatus("ready")["hint"] == nil {
+					t.Fatal("expected a visible hint before withdrawal")
+				}
+				h.ask("follow", "private-这一步")
+				ws := h.selector("private-这一步")
+				if loss == "expired" {
+					if err := h.service().store.ClearCurrent(h.scope, ref); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					dir := ".homework"
+					if h.tablet {
+						dir = ".homework-tablet"
+					}
+					paths, err := filepath.Glob(filepath.Join(h.app.root, dir, "*-"+ref.Token+".jpg"))
+					if err != nil || len(paths) != 1 {
+						t.Fatal("expected one synthetic photo")
+					}
+					if err := os.Remove(paths[0]); err != nil {
+						t.Fatal(err)
+					}
+				}
+				h.decide(ws, `{"intent":"explain"}`, "completed")
+				codes := strings.Join(h.statusFrames(), ",")
+				if strings.Count(codes, "homework_changed") != 1 {
+					t.Fatalf("stale panel did not receive exactly one refresh: %s", codes)
+				}
+				panel := h.do(h.request("GET", "/homework", ""), 200)
+				if loss == "expired" && (panel["status"] != "empty" || len(panel) != 1) {
+					t.Fatal("expired task not cleared from the panel")
+				}
+				if loss == "missing" && (panel["status"] != "failed" || panel["ref"] != homeworkRef(ref)) {
+					t.Fatal("missing image did not retain the recovery reference")
+				}
+				if panel["hint"] != nil || panel["photo_id"] != nil || panel["verdict"] != nil ||
+					h.session.homeworkTopic.Load().hasPhoto() || len(h.calls) != 0 || len(h.requests) != 0 {
+					t.Fatal("refresh leaked the old result or started new work")
+				}
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
+	}
+}
+
 func TestHomeworkFollowUpLostPhoto(t *testing.T) {
 	for _, action := range []string{"clear", "replace"} {
 		t.Run(action, func(t *testing.T) {
@@ -761,7 +814,7 @@ func TestHomeworkFollowUpLostPhoto(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.ask("lost", "private-这道题")
-			if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,turn_failed" || h.session.homeworkTopic.Load().hasPhoto() {
+			if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,homework_changed,turn_failed" || h.session.homeworkTopic.Load().hasPhoto() {
 				t.Fatalf("lost photo still owns speech: %s", codes)
 			}
 			for range 2 {
@@ -847,7 +900,7 @@ func TestHomeworkFollowUpUnconfirmedInput(t *testing.T) {
 }
 
 func TestHomeworkFollowUpLostDuringClassification(t *testing.T) {
-	for _, action := range []string{"missing", "expired", "ordinary"} {
+	for _, action := range []string{"missing", "expired", "ordinary", "expired-cancel"} {
 		t.Run(action, func(t *testing.T) {
 			h := newHomeworkSpeechClient(t, "C", true)
 			ordinary := h.observeOrdinary()
@@ -870,9 +923,15 @@ func TestHomeworkFollowUpLostDuringClassification(t *testing.T) {
 			intent := "explain"
 			if action == "ordinary" {
 				intent = "ordinary"
+			} else if action == "expired-cancel" {
+				intent = "cancel"
 			}
 			h.decide(ws, `{"intent":"`+intent+`"}`, "completed")
-			h.waitInputRetired()
+			codes := strings.Join(h.statusFrames(), ",")
+			if strings.Count(codes, "homework_changed") != 1 ||
+				(action == "expired-cancel" && !strings.HasSuffix(codes, "turn_failed")) {
+				t.Fatalf("lost panel update or falsely confirmed cancellation: %s", codes)
+			}
 			if topic := h.session.homeworkTopic.Load(); old.ctx.Err() == nil || old.announcement.Err() == nil || topic == nil || topic.ref != (homework.Ref{}) {
 				t.Fatal("disappeared materials still own the old hint or the next utterance")
 			}

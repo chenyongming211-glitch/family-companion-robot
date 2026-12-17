@@ -297,7 +297,7 @@ func TestHomeworkRevisionScope(t *testing.T) {
 					}
 					h.play(req.upstream)
 				case "corrupt":
-					if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,turn_failed" {
+					if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,homework_changed,turn_failed" {
 						t.Fatalf("corrupt photo did not produce an honest failure: %s", codes)
 					}
 					panel := h.do(h.request("GET", "/homework", ""), 200)

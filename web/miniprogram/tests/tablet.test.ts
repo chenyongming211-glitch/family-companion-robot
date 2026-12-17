@@ -1243,6 +1243,31 @@ test("spoken recalculation keeps the same photo through pending and ready, witho
   assert.equal(requests.length, 0);
 });
 
+for (const loss of ["expired", "missing"]) {
+  test("voice withdrawal refreshes a finished homework panel once: " + loss, async t => {
+    const { p, capture, connect, removed } = homeworkPage(t);
+    p.takeHomework();
+    await capture();
+    connect();
+    respond(empty);
+    const photo = p.data.homeworkPhoto;
+    await p.checkHomework();
+    const sent = uploaded(requests[0]);
+    respond({ ...result, ...sent, status: "ready" });
+    assert.match(p.data.homeworkNote, /验算/);
+    changed();
+    assert.deepEqual(requests.map(r => r.method), ["GET"]);
+    respond(loss === "expired" ? empty : { ...sent, status: "failed", photo_id: undefined });
+    assert.equal(p.data.homeworkPhoto, "");
+    assert.ok(removed.includes(photo));
+    assert.doesNotMatch(p.data.homeworkNote, /做对|验算/);
+    assert.equal(p.data.homeworkStatus, loss === "expired" ? "empty" : "failed");
+    t.mock.timers.tick(6000);
+    await p.checkHomework();
+    assert.equal(requests.length, 0);
+  });
+}
+
 test("the same version cannot keep a missing or conflicting photo, even after cancellation", async t => {
   const { p, capture, connect, removed } = homeworkPage(t);
   for (const mode of ["lost", "lost-after-cancel", "marker-after-cancel", "missing-after-cancel", "bad-cancel", "marker", "task", "upload", "invalid"]) {

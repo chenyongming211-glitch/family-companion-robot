@@ -121,13 +121,15 @@ type homeworkReply struct {
 // A retention sweep or a lost photo need not pass through the HTTP handler.
 // Caller holds t.service.mu, never Session.mu. A stale caller must not
 // withdraw the speech binding of a replacement.
-func (s *Session) currentHomeworkLocked(ctx context.Context, t *homeworkTopic) (homework.Task, bool, error) {
+// A nil reply retires the input. A silent reply only refreshes the panel
+// after the service lock is released. No model sees the withdrawn material.
+func (s *Session) currentHomeworkLocked(ctx context.Context, t *homeworkTopic) (homework.Task, *homeworkReply, error) {
 	h := t.service
 	if ctx.Err() != nil || !s.homeworkActive() || s.homeworkTopic.Load() != t {
-		return homework.Task{}, false, nil
+		return homework.Task{}, nil, nil
 	}
 	if !t.hasPhoto() {
-		return homework.Task{}, true, nil
+		return homework.Task{}, &homeworkReply{topic: t}, nil
 	}
 	task, err := h.store.Current(t.scope)
 	if err != nil || task.Ref != t.ref || task.Status == homework.Canceled {
@@ -135,12 +137,12 @@ func (s *Session) currentHomeworkLocked(ctx context.Context, t *homeworkTopic) (
 		if errors.Is(err, homework.ErrNotFound) {
 			err = nil
 		}
-		return homework.Task{}, false, err
+		return homework.Task{}, &homeworkReply{topic: s.homeworkTopic.Load(), changed: true, silent: true}, err
 	}
 	if ctx.Err() != nil || !s.homeworkActive() {
-		return homework.Task{}, false, nil
+		return homework.Task{}, nil, nil
 	}
-	return task, true, nil
+	return task, &homeworkReply{topic: t}, nil
 }
 
 // Wait only when a new capture has actually opened. Its rejection immediately
@@ -174,12 +176,11 @@ func (s *Session) waitHomeworkInputLocked(p *pendingInput) {
 
 func (s *Session) routeHomework(ctx context.Context, p *pendingInput, text string, fields map[string]any) {
 	var intent string
-	var reply *homeworkReply
 	h := p.homework.service
 	h.mu.Lock()
-	_, active, checkErr := s.currentHomeworkLocked(ctx, p.homework)
+	_, reply, checkErr := s.currentHomeworkLocked(ctx, p.homework)
 	h.mu.Unlock()
-	if active {
+	if reply != nil && !reply.silent {
 		s.mu.Lock()
 		pending := p.proposal != nil && time.Now().Before(p.proposal.until)
 		s.mu.Unlock()
@@ -207,7 +208,7 @@ func (s *Session) routeHomework(ctx context.Context, p *pendingInput, text strin
 	if reply == nil || reply.topic.ctx.Err() != nil || !s.homeworkActive() || reply.silent {
 		s.discardInputLocked()
 		code := "homework_idle"
-		if checkErr != nil || (cancel && reply == nil) {
+		if checkErr != nil || (cancel && (reply == nil || reply.silent)) {
 			code = "turn_failed"
 		}
 		var err error
@@ -240,14 +241,14 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 	h := t.service
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	current, active, err := s.currentHomeworkLocked(ctx, t)
-	if !active {
-		return nil, err
+	current, r, err := s.currentHomeworkLocked(ctx, t)
+	if r == nil || r.silent {
+		return r, err
 	}
 	if current.Status == homework.Retake && intent == homework.Recalculate {
 		intent = "repeat" // No new material to resolve a known ambiguity.
 	}
-	r := &homeworkReply{topic: t, intent: intent}
+	r.intent = intent
 	if !t.hasPhoto() {
 		return r, nil // No mutation, follow-up write or visual job without a photo.
 	}
@@ -285,9 +286,9 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 	writeErr := h.store.FollowUp(t.scope, t.ref, text)
 	// A failed write can mean that the snapshot disappeared. Retire any
 	// invalid hint even when there is no follow-up to speak.
-	task, active, err := s.currentHomeworkLocked(ctx, t)
-	if !active {
-		return nil, err
+	task, checked, err := s.currentHomeworkLocked(ctx, t)
+	if checked == nil || checked.silent {
+		return checked, err
 	}
 	if writeErr != nil {
 		return nil, writeErr

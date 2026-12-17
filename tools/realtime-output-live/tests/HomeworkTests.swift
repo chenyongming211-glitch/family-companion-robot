@@ -195,6 +195,23 @@ import FoundationNetworking
         check(HomeworkEvent(status: "homework_idle", active: true) == nil, "don't interrupt playback or drain")
         check(HomeworkEvent(status: "thinking", active: false) == nil, "leave unrelated status alone")
 
+        // A missing-photo GET includes the recovery identifiers, not the
+        // result fields filled with empty strings by response() above.
+        let missingRead = try HomeworkResult.parse(JSONSerialization.data(withJSONObject:
+            ["status": "failed", "ref": "v2", "task_id": task, "request_id": request, "version": 2]))
+        for withdrawn in [empty, missingRead] {
+            var panel = HomeworkFlow()
+            let start = panel.begin()
+            check(panel.receive(submitted, for: start) && panel.nextRead() == .none, "finished check does not poll")
+            guard case .changed? = HomeworkEvent(status: "homework_changed", active: false) else {
+                throw HomeworkError.invalid
+            }
+            check(panel.nextRead(changed: true) == .now, "withdrawn homework wakes a finished panel")
+            let refresh = panel.begin()
+            check(panel.receive(withdrawn, for: refresh) && panel.nextRead() == .none, "only one refresh after withdrawal")
+            check(!withdrawn.keepsPreview(from: submitted, action: .read) && panel.message == withdrawn.message &&
+                  panel.current?.verdict == nil && panel.current?.hint == nil, "withdrawn panel drops preview and old result")
+        }
         check(flow.nextRead() == .none, "no polling after clear")
         check(flow.nextRead(changed: true) == .now, "refresh even without polling")
         let read = flow.begin()
