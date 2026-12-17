@@ -24,9 +24,9 @@
     style="position:fixed;left:-100px;top:0;width:1px;height:1px;"/>
   <view class="family-card" wx:if="{{bound && !parent}}">
     <view class="family-title">{{homeworkDraft ? '检查前预览' : '作业拍题'}}</view>
-    <view class="study-note" wx:if="{{!homeworkCurrent}}">只拍一道题，避开姓名和人脸。点“检查”才会上传照片。</view>
+    <view class="study-note" wx:if="{{!homeworkCurrent}}">镜头正对纸面，拍清一道题和答案，避开姓名和人脸。点“检查”才会上传照片。</view>
     <view class="family-notice" wx:if="{{homeworkNote}}">{{homeworkNote}}</view>
-    <image wx:if="{{homeworkPhoto}}" src="{{homeworkPhoto}}" mode="widthFix" binderror="homeworkError" data-path="{{homeworkPhoto}}"/>
+    <image wx:if="{{homeworkPhoto}}" src="{{homeworkPhoto}}" mode="widthFix" bindload="homeworkLoaded" binderror="homeworkError" data-path="{{homeworkPhoto}}"/>
     <button wx:if="{{takingHomework}}" bindtap="cancelCapture" class="study-secondary">取消</button>
     <block wx:elif="{{homeworkDraft}}">
       <button wx:if="{{homeworkCheck}}" bindtap="checkHomework" disabled="{{homeworkBusy}}">{{homeworkCheck}}</button>

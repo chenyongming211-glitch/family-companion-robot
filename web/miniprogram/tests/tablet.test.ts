@@ -474,6 +474,9 @@ const respond = (data: any, statusCode = 200) => requests.shift().success({ data
 const uploaded = (req: any) => ({
   ...task, task_id: req.header["X-Homework-Task"], request_id: req.header["X-Homework-Request"],
 });
+function previewLoaded(p: any, path: string) {
+  p.homeworkLoaded({ currentTarget: { dataset: { path } } });
+}
 function homeworkPage(t: any) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const p = page(definition);
@@ -489,11 +492,12 @@ function homeworkPage(t: any) {
     requests.push(options);
     return { abort() { options.aborted = true; options.fail(); } };
   };
-  const capture = async () => {
+  const capture = async (loaded = true) => {
     const shot = shots.shift();
     p.onHide();  // the camera can take the page out of the foreground
     await shot.success({ type: "image", tempFiles: [{ tempFilePath: "wxfile://camera.jpg" }] });
     await p.onShow();
+    if (loaded && p.data.homeworkPhoto) previewLoaded(p, p.data.homeworkPhoto);
   };
   const connect = (homework: any = true, sid = session) => {
     p.startCall();
@@ -520,12 +524,122 @@ test("real homework controls are distinct from the offline camera and require th
   const ui = readFileSync(new URL("../src/pages/study/study.wxml", import.meta.url), "utf8");
   const [panel, local] = ui.split("平板自检");
   assert.match(panel, /bound && !parent/);
-  assert.match(panel, /src="{{homeworkPhoto}}"/);
+  assert.match(panel, /镜头正对纸面.*一道题.*避开姓名和人脸/);
+  assert.match(panel, /<image [^>]*src="{{homeworkPhoto}}"[^>]*bindload="homeworkLoaded"[^>]*data-path="{{homeworkPhoto}}"/);
   for (const name of ["take", "retake", "check", "cancel", "clear", "refresh"])
     assert.ok(panel.includes('bindtap="' + name + 'Homework"'), name);
   assert.match(panel, /wx:if="{{homeworkRetry}}"[^>]*bindtap="retryHomework"[^>]*>重拍<\/button>/);
   assert.match(local, /bindtap="takePhoto"/);
   assert.doesNotMatch(local, /checkHomework/);
+});
+
+test("homework preview must load before the child can submit the photo", async t => {
+  const { p, capture, connect, reads } = homeworkPage(t);
+  p.takeHomework();
+  await capture(false);
+  connect();
+  respond(empty);
+  const path = p.data.homeworkPhoto;
+  assert.ok(path);
+  await p.checkHomework();
+  assert.equal(requests.length, 0, "no upload before the preview loads");
+  assert.ok(!reads.includes(path), "do not even prepare the upload");
+  assert.equal(p.data.homeworkCheck, "");
+  assert.match(p.data.homeworkNote, /正在加载/);
+  assert.ok(p.data.homeworkRetry);
+  previewLoaded(p, path);
+  assert.equal(p.data.homeworkCheck, "检查");
+  assert.equal(requests.length, 0);
+  await p.checkHomework();
+  assert.equal(reads.at(-1), path);
+  assert.deepEqual(requests.map(r => r.method), ["POST"]);
+});
+
+test("homework preview retry ignores the previous image load and waits for the new one", async t => {
+  const { p, capture, connect } = await revisionDraft(t);
+  const old = p.data.homeworkPhoto;
+  p.retryHomework();
+  listeners.Stop({});
+  await capture(false);
+  connect();
+  respond(result);
+  assert.equal(p.data.homeworkCheck, "");
+  previewLoaded(p, old);
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
+  changed();
+  respond(spokenUpdate);
+  assert.equal(p.data.homeworkCheck, "");
+  previewLoaded(p, p.data.homeworkPhoto);
+  assert.equal(p.data.homeworkCheck, "再检查");
+  assert.match(p.data.homeworkNote, /原题已更新/);
+  assert.equal(requests.length, 0);
+  await p.checkHomework();
+  assert.equal(requests[0].header["X-Homework-Base"], spokenUpdate.ref);
+});
+
+test("homework preview load from a changed binding cannot unlock a photo", async t => {
+  const { p, capture, connect } = homeworkPage(t);
+  p.takeHomework();
+  await capture(false);
+  connect();
+  respond(empty);
+  storage = { device_id: id, credential: token };
+  previewLoaded(p, p.data.homeworkPhoto);
+  assert.equal(p.data.homeworkCheck, "");
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
+  assert.equal(p.data.homeworkPhoto, "");
+  assert.equal(p.data.calling, false);
+});
+
+test("homework preview loading twice cannot replace the upload status", async t => {
+  const { p, capture, connect } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  connect();
+  respond(empty);
+  await p.checkHomework();
+  const path = p.data.homeworkPhoto;
+  previewLoaded(p, path);
+  assert.match(p.data.homeworkNote, /正在提交/);
+  const receipt = uploaded(requests[0]);
+  respond({ ...result, ...receipt, status: "ready" });
+  previewLoaded(p, path);
+  assert.match(p.data.homeworkNote, /验算/);
+  assert.equal(p.data.homeworkCheck, "");
+  assert.equal(requests.length, 0);
+});
+
+test("homework preview failure cannot be undone by a late load", async t => {
+  const { p, capture, connect, removed } = homeworkPage(t);
+  p.takeHomework();
+  await capture(false);
+  connect();
+  respond(empty);
+  const path = p.data.homeworkPhoto;
+  p.homeworkError({ currentTarget: { dataset: { path } } });
+  previewLoaded(p, path);
+  assert.ok(removed.includes(path));
+  assert.match(p.data.homeworkNote, /无法预览/);
+  assert.equal(p.data.homeworkCheck, "");
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
+});
+
+test("homework preview loading during a refresh cannot enable a stale draft", async t => {
+  const { p, capture, connect } = homeworkPage(t);
+  p.takeHomework();
+  await capture(false);
+  connect();
+  respond(empty);
+  changed();
+  previewLoaded(p, p.data.homeworkPhoto);
+  assert.match(p.data.homeworkNote, /正在查询/);
+  respond(result);
+  assert.equal(p.data.homeworkCheck, "");
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
 });
 
 test("self-test pictures cannot be sent, even in an enabled call", async (t) => {

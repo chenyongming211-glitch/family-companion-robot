@@ -144,6 +144,9 @@ Page({
   clearHomework(this: any) { this.homework?.stop(true); },
   refreshHomework(this: any) { this.homework?.read(); },
   removeHomework(this: any) { this.homework?.remove(); },
+  homeworkLoaded(this: any, event: any) {
+    this.homework?.previewLoaded(event.currentTarget.dataset.path);
+  },
   homeworkError(this: any, event: any) {
     if (this.active && this.data.homeworkPhoto === event.currentTarget.dataset.path)
       this.homework?.remove("无法预览，请重拍。");

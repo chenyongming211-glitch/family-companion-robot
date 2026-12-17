@@ -103,7 +103,7 @@ export class Homework {
   private session = "";
   private current?: Progress;
   private photo = "";
-  private draft?: Target & { verified?: Progress; conflict?: boolean; updated?: boolean };
+  private draft?: Target & { loaded: boolean; verified?: Progress; conflict?: boolean; updated?: boolean };
   private operation?: { request?: any };
   private changed = false;
   private timer?: number;
@@ -139,8 +139,16 @@ export class Homework {
   preview(path: string, target: Target, note: string) {
     if (!this.valid()) return discard(path);
     this.photo = path;
-    this.draft = path ? target : undefined;
+    this.draft = path ? { ...target, loaded: false } : undefined;
     this.render(note || "先点“开始对话”，再点“检查”上传这张照片。");
+  }
+
+  // Exporting the JPEG does not mean the page has displayed the preview.
+  previewLoaded(path: string) {
+    if (!this.draft || this.draft.loaded || path !== this.photo || !this.valid()) return;
+    this.draft.loaded = true;
+    // Preserve any connection, progress or error message until the next read.
+    if (this.current && !this.operation && !this.staleDraft) this.render();
   }
 
   remove(note = "") {
@@ -164,15 +172,16 @@ export class Homework {
     const { current, draft } = this;
     const stale = this.staleDraft;
     if (!note && draft) note = stale ? "原题已变更，请移除预览后重新拍题。"
+      : current && !draft.loaded ? "正在加载预览，请看清题目和答案后再检查。"
       : current && draft.updated ? "原题已更新，新照片还没提交。请核对后点“再检查”。"
-      : current ? (draft.revise ? "这张照片将更新原题。" : current.ref ? "检查后会替换上一题。" : "看清题目和答案了吗？")
+      : current ? (draft.revise ? "这张照片将更新原题。" : current.ref ? "检查后会替换上一题。" : "请确认题目朝上，数字和符号都清楚。")
       : "照片还没提交，请先刷新。";
     this.update({
       homeworkPhoto: this.photo, homeworkDraft: !!draft, homeworkRetry: !!draft && !stale && !draft.conflict,
       homeworkEnabled: !!this.session,
       homeworkBusy: !!this.operation, homeworkStatus: current?.status || "",
       homeworkNote: note || current?.message || "", homeworkCurrent: !draft && !!current?.ref,
-      homeworkCheck: draft && current && !stale ? (draft.revise ? "再检查" : "检查") : "",
+      homeworkCheck: draft?.loaded && current && !stale ? (draft.revise ? "再检查" : "检查") : "",
     });
   }
 
@@ -198,7 +207,7 @@ export class Homework {
   }
 
   async check() {
-    if (!this.available() || this.operation || !this.current || !this.draft ||
+    if (!this.available() || this.operation || !this.current || !this.draft?.loaded ||
         this.draft.base !== uploadBase(this.current) || !this.photo) return;
     const op = this.operation = {};
     clearTimeout(this.timer);
