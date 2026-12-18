@@ -29,15 +29,19 @@ function progress(r: any, action: Action, base?: string): Progress | undefined {
       (r.oral_condition !== undefined && typeof r.oral_condition !== "boolean")) return;
 
   const photo_id = typeof r.photo_id === "string" && /^[0-9a-f]{32}$/.test(r.photo_id) ? r.photo_id : undefined;
-  const source = r.answer_source === "oral"
-    ? (r.oral_condition ? "你说的条件和答案" : "你说的答案")
-    : (r.oral_condition ? "你补充的条件和照片上的答案" : "照片上的答案");
+  let source = r.oral_condition ? "题图和你补充的条件" : "题图";
+  if (r.answer_source === "oral") {
+    if (r.status === "ready" && r.verdict === "unanswered") return;
+    source = r.oral_condition ? "你说的条件和答案" : "你说的答案";
+  } else if (r.status === "ready" && r.verdict !== "unanswered") {
+    source = r.oral_condition ? "你补充的条件和照片上的答案" : "照片上的答案";
+  }
   let message: string;
   switch (r.status) {
     case "pending": message = "正在检查" + source + "，可以继续聊天。"; break;
     case "ready": {
       const titles: Record<string, string> = {
-        correct: "做对了", incorrect: "再检查一下", partial: "部分做对了", unanswered: "一起想一想",
+        correct: "做对了", incorrect: "再检查一下", partial: "部分做对了", unanswered: "作答区是空白，先想一想",
       };
       if (typeof r.verdict !== "string" || !Object.prototype.hasOwnProperty.call(titles, r.verdict) ||
           typeof r.hint !== "string" || !r.hint.trim()) return;

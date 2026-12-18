@@ -1458,6 +1458,35 @@ test("forbidden and unavailable sessions release private state without forgettin
   }
 });
 
+for (const oral_condition of [false, true]) {
+  test("blank worksheet distinguishes a missing answer from an unclear photo, condition=" + oral_condition, t => {
+    const { p, connect } = homeworkPage(t);
+    connect();
+    const base = { ...task, oral_condition };
+    const source = oral_condition ? "题图和你补充的条件" : "题图";
+    respond(base);
+    assert.equal(p.data.homeworkNote, "正在检查" + source + "，可以继续聊天。");
+    changed();
+    respond({ ...base, status: "retake", verdict: "insufficient", clarification: "请拍清右侧。" });
+    assert.equal(p.data.homeworkNote, "需要补充信息（" + source + "）\n请拍清右侧。");
+    changed();
+    respond({ ...base, status: "ready", version: 2, ref: "v2", verdict: "unanswered", hint: "先画几个圈？" });
+    assert.equal(p.data.homeworkNote, "作答区是空白，先想一想（" + source + "）\n先画几个圈？");
+    changed();
+    respond({ ...result, oral_condition, answer_source: "oral", version: 3, ref: "v3" });
+    assert.equal(p.data.homeworkNote, "做对了（" + (oral_condition ? "你说的条件和答案" : "你说的答案") + "）\n验算一下");
+    assert.equal(requests.length, 0);
+  });
+}
+test("blank worksheet never overrides a reported oral answer", t => {
+  const { p, connect } = homeworkPage(t);
+  connect();
+  respond({ ...result, verdict: "unanswered", answer_source: "oral" });
+  assert.match(p.data.homeworkNote, /没查到最新进度/);
+  assert.equal(p.data.homeworkStatus, "");
+  assert.equal(requests.length, 0);
+});
+
 test("spoken recalculation keeps the same photo through pending and ready, without uploading again", async (t) => {
   const { p, capture, connect } = homeworkPage(t);
   p.takeHomework();

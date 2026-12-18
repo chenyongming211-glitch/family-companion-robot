@@ -179,6 +179,89 @@ func TestHomeworkRevisionInFlight(t *testing.T) {
 	h.noPrivateRecords()
 }
 
+func TestHomeworkInsufficientSource(t *testing.T) {
+	task := homework.Task{OralCondition: "private-补充条件", Analysis: homework.Analysis{Verdict: homework.VerdictInsufficient}}
+	text := homeworkSource(task)
+	if !strings.Contains(text, "口述条件") || strings.Contains(text, "照片上的答案") ||
+		strings.Contains(text, "作答区空白") || strings.Contains(text, "private-") {
+		t.Fatal("incomplete photo must not assume a visible answer or a blank")
+	}
+}
+
+func TestHomeworkBlankThenOralAnswer(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		t.Run(terminal, func(t *testing.T) {
+			var h *homeworkSpeechClient
+			if terminal == "tablet" {
+				_, c, a := tabletClients(t)
+				h = setupHomeworkSpeech(t, c, "C")
+				c.connectTablet(true)
+				h.session = c.app.activeHomeworkSession(c.id, c.sessionID)
+				h.scope, _ = a.resolve()
+				c.waitStatus("empty")
+			} else {
+				h = newHomeworkSpeechClient(t, "C", true)
+			}
+			blank := homework.Analysis{Problem: "private-24支平分给4组", KeyFacts: "24÷4=6", Verdict: homework.VerdictUnanswered,
+				Reason: "作答区空白", Hint: "private-可以先画几个圈？"}
+			old := h.submit(blank)
+			checkBlank := func(stage string, condition bool) {
+				t.Helper()
+				req, data := h.nextRequest()
+				text := req.settings["instructions"].(string)
+				if !strings.Contains(text, "作答区空白") || !strings.Contains(text, "不判对错") ||
+					strings.Contains(text, "照片上的答案") || strings.Contains(text, "private-") ||
+					strings.Contains(text, "口述条件") != condition {
+					t.Errorf("%s: expected blank paper guidance without an invented answer", stage)
+				}
+				if stage == "explain" {
+					if a := object(data["analysis"]); a["verdict"] != blank.Verdict || a["answer"] != "" {
+						t.Fatal("follow-up changed blank analysis")
+					}
+				} else if len(data) != 2 || data["verdict"] != blank.Verdict || data["hint"] != blank.Hint {
+					t.Fatal("first hint or repeat disclosed more than the hint and verdict")
+				}
+				h.play(req.upstream)
+			}
+			checkBlank("initial", false)
+			h.playback(homework.Played)
+			panel := h.revision("groups", "private-题目是分给四组，请再查一次", homework.OralCondition)
+			nextHomeworkCall(t, h.calls, panel["request_id"].(string)).result <- blank
+			checkBlank("condition", true)
+			h.playback(homework.Played)
+			panel = h.waitStatus(homework.Ready)
+			if panel["verdict"] != blank.Verdict || panel["oral_condition"] != true || panel["answer_source"] != nil {
+				t.Fatal("condition alone must not supply a student answer")
+			}
+			for _, intent := range []string{"repeat", "explain"} {
+				h.ask(intent, "private-"+intent)
+				h.classify("private-"+intent, intent)
+				checkBlank(intent, true)
+			}
+			if len(h.calls) != 0 {
+				t.Fatal("a blank worksheet hint was regraded")
+			}
+			panel = h.revision("answer", oralSix, homework.OralAnswer)
+			if panel["answer_source"] != "oral" || panel["oral_condition"] != true || panel["photo_id"] != old.Token {
+				t.Fatal("oral answer lost its original photo or condition")
+			}
+			correct := blank
+			correct.Answer, correct.Verdict, correct.Reason, correct.Hint = "6", homework.VerdictCorrect, "答案相同", "每组的数量说对了"
+			nextHomeworkCall(t, h.calls, panel["request_id"].(string)).result <- correct
+			req, data := h.nextRequest()
+			text := req.settings["instructions"].(string)
+			if strings.Contains(text, "作答区空白") || !strings.Contains(text, "口述的新答案") ||
+				data["verdict"] != correct.Verdict || data["hint"] != correct.Hint {
+				t.Fatal("oral answer did not replace the blank hint")
+			}
+			h.play(req.upstream)
+			h.playback(homework.Played)
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
 func TestHomeworkRevisionRetake(t *testing.T) {
 	h := newHomeworkSpeechClient(t, "C", true)
 	retake := homework.Analysis{Verdict: "insufficient", Reason: "private-blur", Clarification: "请确认有几组"}

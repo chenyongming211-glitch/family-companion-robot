@@ -71,9 +71,18 @@ import FoundationNetworking
             let checking = try HomeworkResult.parse(withFields(response("pending"), fields))
             let ready = try HomeworkResult.parse(withFields(readyData, fields))
             let incomplete = try HomeworkResult.parse(withFields(retakeData, fields))
-            check(checking.message == "正在检查\(source)。你可以继续聊天。", "checking \(source)")
+            let material = fields["answer_source"] == nil
+                ? (fields["oral_condition"] == nil ? "题图" : "题图和你补充的条件") : source
+            let blank = try withFields(response("ready", verdict: "unanswered", hint: "先画几个圈？"), fields)
+            if fields["answer_source"] == nil {
+                let result = try HomeworkResult.parse(blank)
+                check(result.message == "作答区是空白，先想一想（\(material)）\n先画几个圈？", "blank \(material)")
+            } else {
+                check((try? HomeworkResult.parse(blank)) == nil, "oral answer cannot be blank")
+            }
+            check(checking.message == "正在检查\(material)。你可以继续聊天。", "checking \(material)")
             check(ready.message == "做对了（\(source)）\n先想一想", "ready \(source)")
-            check(incomplete.message == "需要补充信息（\(source)）\n请拍清组数", "retake \(source)")
+            check(incomplete.message == "需要补充信息（\(material)）\n请拍清组数", "retake \(source)")
         }
         for (status, wording) in [("canceled", "已取消"), ("failed", "没能完成"), ("unknown", "未确认")] {
             let ended = try HomeworkResult.parse(withFields(response(status), both))

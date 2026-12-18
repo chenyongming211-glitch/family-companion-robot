@@ -230,7 +230,9 @@ func homeworkSource(task homework.Task) string {
 	}
 	if task.OralAnswer != "" {
 		source += "本次检查的是孩子口述的新答案，不能说看到孩子在纸上改写了答案或步骤。孩子只说答案且答对时只肯定结果，不能把标准解法说成孩子用过的方法，不能夸他选对了运算或列对了式子。"
-	} else if task.OralCondition != "" {
+	} else if task.Analysis.Verdict == homework.VerdictUnanswered {
+		source += "照片上作答区空白，不判对错，不假设孩子写了答案或做过哪些步骤。"
+	} else if task.OralCondition != "" && task.Analysis.Verdict != homework.VerdictInsufficient {
 		source += "孩子只补了条件，没有说作答。提到作答时必须称为‘照片上的答案’，不能把它说成孩子口述的答案。"
 	}
 	return source

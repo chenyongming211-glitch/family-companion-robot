@@ -125,6 +125,7 @@ struct HomeworkResult: Decodable {
         switch value.status {
         case .ready:
             guard ["correct", "incorrect", "partial", "unanswered"].contains(value.verdict ?? ""),
+                  !(value.verdict == "unanswered" && value.answerSource == .oral),
                   value.hint?.isEmpty == false else { throw HomeworkError.invalid }
         case .retake:
             guard value.verdict == "insufficient", value.clarification?.isEmpty == false else { throw HomeworkError.invalid }
@@ -156,6 +157,9 @@ struct HomeworkResult: Decodable {
     var poll: Bool { status == .pending }
     private var source: String {
         if answerSource == .oral { return oralCondition ? "你说的条件和答案" : "你说的答案" }
+        if status != .ready || verdict == "unanswered" {
+            return oralCondition ? "题图和你补充的条件" : "题图"
+        }
         return oralCondition ? "你补充的条件和照片上的答案" : "照片上的答案"
     }
 
@@ -164,7 +168,7 @@ struct HomeworkResult: Decodable {
         case .empty: return "选一张只含一道题的照片，确认后再发送。"
         case .pending: return "正在检查\(source)。你可以继续聊天。"
         case .ready:
-            let title = ["correct": "做对了", "incorrect": "再检查一下", "partial": "有一部分做对了", "unanswered": "一起想一想"]
+            let title = ["correct": "做对了", "incorrect": "再检查一下", "partial": "有一部分做对了", "unanswered": "作答区是空白，先想一想"]
             return (title[verdict ?? ""] ?? "提示") + "（\(source)）\n" + (hint ?? "")
         case .retake: return "需要补充信息（\(source)）\n" + (clarification ?? "")
         case .unknown: return "上次检查结果未确认，没有自动重试。"
