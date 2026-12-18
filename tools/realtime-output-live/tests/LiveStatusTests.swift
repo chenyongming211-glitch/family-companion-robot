@@ -11,7 +11,8 @@ enum LiveStatusTests {
 
 extension LiveClient {
     static func checkNotes() throws {
-        let client = LiveClient(url: URL(string: "ws://localhost")!, ownsIdentity: false)
+        let url = URL(string: "ws://localhost")!
+        var client = LiveClient(url: url, ownsIdentity: false)
         var notes: [String] = []
         client.status = { notes.append($0) }
         func event(_ type: String, _ id: Int = 0, code: String = "") throws {
@@ -72,13 +73,26 @@ extension LiveClient {
         check("正在听")
         try event("status", code: "input_too_long")
         check("分几句")
+        try packet(4)
+        try event("drain", 4)
+        check("分几句")
+        var result: [Bool] = []
+        client.ended = { result.append($0) }
+        let lateCompletion = client.audio?.onCompleted
         try event("status", code: "drain_failed")
+        let closedOnTimeout = client.closed
+        client.fail("连接已结束，可重新开始。")
+        lateCompletion?(2880)
         check("未收到播放完成确认")
-        try event("end", 4)
-        client.audio?.onCompleted?(1440)
-        check("未收到播放完成确认")
+        guard closedOnTimeout && result == [false] && client.completed == 0 else {
+            print("expected immediate close on missing playback receipt")
+            exit(1)
+        }
 
         // No socket is attached. Force a send failure on the terminal receipt.
+        client = LiveClient(url: url, ownsIdentity: false)
+        client.status = { notes.append($0) }
+        try event("ready")
         try event("begin", 5)
         client.outgoing = Array(repeating: .string(""), count: 64)
         try event("end", 5)

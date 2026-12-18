@@ -245,7 +245,7 @@ final class LiveClient: @unchecked Sendable {
                 case "turn_failed":
                     if speakerTest { speakerGuideEvent?(.responseWaiting(false), generation) }
                     turnNote("这次回复未完成，可以继续说话。")
-                case "drain_failed": turnNote("未收到播放完成确认，请结束后重新开始。")
+                case "drain_failed": fail("未收到播放完成确认，请重新开始。")
                 case "input_too_long":
                     if speakerTest { speakerGuideEvent?(.inputTooLong, generation) }
                     turnNote("这句话较长，请分几句说。")

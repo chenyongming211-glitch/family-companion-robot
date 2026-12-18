@@ -289,11 +289,24 @@ test("call note waits for recording and never hides permission or stop feedback"
   status("listening");
   frame(0);
   assert.match(p.data.callNote, /正在听/);
-  status("drain_failed");
-  assert.match(p.data.callNote, /未收到播放完成确认/);
   listeners.InterruptionBegin();
   status("thinking");
   assert.match(p.data.callNote, /结束录音/);
+});
+test("call note preserves drain timeout through disconnect and late completion", (t) => {
+  const p = noteCall(t);
+  msg({ type: "begin", id: 1 });
+  frame(0);
+  msg({ type: "drain", id: 1, sent: 1440 });
+  status("drain_failed");
+  const closedOnTimeout = !p.data.calling;
+  socket.closed();
+  socket.error();
+  sources[0].onended();
+  assert.match(p.data.callNote, /未收到播放完成确认/);
+  assert.ok(closedOnTimeout);
+  assert.equal(stops, 1);
+  assert.ok(!events().some((e: any) => e.completed > 0));
 });
 test("call note keeps send failure on the last playback receipt", (t) => {
   const p = noteCall(t);

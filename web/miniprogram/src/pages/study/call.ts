@@ -168,7 +168,7 @@ export class VoiceCall {
       if (e.code === "homework_changed") this.homework();
       if (e.code === "turn_failed") this.showNote("这次回复未完成，可以继续说话。");
       if (e.code === "input_too_long") this.showNote("这句话较长，请分几句说。");
-      if (e.code === "drain_failed") this.showNote("未收到播放完成确认，请结束后重新开始。");
+      if (e.code === "drain_failed") return this.end("未收到播放完成确认，请重新开始。");
       if (e.code === "homework_idle" && !this.pending.length && (!this.reply || this.reply.terminal))
         this.showNote(idleNote);
       return;
