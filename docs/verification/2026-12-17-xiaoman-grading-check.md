@@ -26,16 +26,29 @@ go test -race -count=1 -run '^TestGrading' ./internal/homework
 | borrow-revise | 45 | 我改成35了 | 我改成34了 | 34 |
 | double-revise | 95 | 我改成105了 | 我改成104了 | 104 |
 
+### 同题不同拍摄角度
+
+`carry-angle` 用同一道错题 `36+27=53` 生成四张 864 × 360 的合成图，每次提交一张新图。四张图均不含 EXIF。离线测试在发送前解码请求中的 JPEG，逐格检查算式、蓝色作答和遮挡位置。
+
+| 结果文件 | 合成条件 | 复核要点 |
+| --- | --- | --- |
+| `upright.json` | 水平正拍 | 题干 36+27，作答 53，核算 63，判错 |
+| `tilted.json` | 整行顺时针转 15° | 与正拍的四项结果一致 |
+| `perspective.json` | 右侧较远，字形逐渐变小 | 与正拍的四项结果一致 |
+| `masked.json` | 同样透视，遮住 27 | 信息不足，询问第二个数，不给提示或对错结论 |
+
+真实模型复验时，先核对正拍。正拍也读错时，无法把错误归因于角度。正拍读对而歪拍或斜拍读错时，记录具体读错的字符。题干、作答都读对时，单独核对计算和判定。最后一张须人工确认没有猜出被遮挡的数。单题对照不能估算识别率或证明自动扶正能提高准确率。
+
 ## 真实模型复验入口（会产生费用，本轮未执行）
 
-仅在获准使用相应调用额度后，在云端隔离目录使用已有受保护的 `QWEN_REALTIME_URL` 和 `DASHSCOPE_API_KEY` 环境变量。不要打印或复制凭据。一次只选一组。下方命令选择 `carry`。复核连续改答时将组名替换为表中的一项，例如 `carry-revise`。
+仅在获准使用相应调用额度后，在云端隔离目录使用已有受保护的 `QWEN_REALTIME_URL` 和 `DASHSCOPE_API_KEY` 环境变量。不要打印或复制凭据。一次只选一组。下方命令选择 `carry`。复核连续改答时将组名替换为表中的一项，例如 `carry-revise`。复核拍摄角度时只选 `carry-angle`。
 
 ```sh
 go test -count=1 -tags homeworkvisionlive -run '^TestGradingLive$' -v ./internal/homework -args -xiaoman-live-worksheet=carry
 ```
 
 - 仅指定构建标签会跳过。重复指定题组会在测试启动前报错。一个进程只接受一个已知组名，最多执行四次分析。另起进程会重新计费。响应解析或请求失败时停止，超时也可能已计费。先核对再决定是否重跑。
-- 查看日志所示的私有临时目录。基础组依次记录 `clear.json`、`obscured.json`、`wrong.json` 和 `oral.json`。连续改答组依次记录 `wrong.json`、`oral.json`、`changed.json` 和 `recheck.json`。文件只含解析后保留的七个字段，原始对照标记已由适配器校验。复核后移除临时结果，不提交到仓库。
+- 查看日志所示的私有临时目录。基础组依次记录 `clear.json`、`obscured.json`、`wrong.json` 和 `oral.json`。连续改答组依次记录 `wrong.json`、`oral.json`、`changed.json` 和 `recheck.json`。角度组见上表。文件只含解析后保留的七个字段，原始对照标记已由适配器校验。复核后移除临时结果，不提交到仓库。
 - 每例只标出首个需要复核的环节。按 `problem` 题干、`answer` 作答、`calculation` 核算式、`verdict` 对错逐项查看。遮挡用例检查 `clarification`，核对是否要求补足缺失的数字。核算式按完整等式比对，文字说明等合理差异也可能触发复核。人工逐项记录，勿将格式差异计作计算错误。
 - 即使测试通过，也要检查实际理由、提示是否准确，是否在信息不足时猜测，有无直接泄露答案。按组名、步骤、首个差异、人工结论及待修原因记录。旧提示的 4/4 结果不适用于当前提示。
 
