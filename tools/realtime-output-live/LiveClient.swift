@@ -46,6 +46,7 @@ final class LiveClient: @unchecked Sendable {
     private var session: URLSession?, socket: URLSessionWebSocketTask?, audio: AudioPipeline?, encoder: OpusEncoder?
     private var closed = false, ready = false, sending = false
     private var active = false, sealed = false, identity = 0, accepted = 0, completed = 0
+    private var playbackOwnsNote = false
     private var draining = false, drainStarted = 0.0
     private var outgoing: [URLSessionWebSocketTask.Message] = [], input: [Int16] = []
     private var fixture: RealtimeFixture?, outputIndex = -1, transcript = ""
@@ -131,6 +132,11 @@ final class LiveClient: @unchecked Sendable {
             } catch { self?.queue.async { [weak self] in self?.fail("连接已结束，可重新开始。") } }
         }
     }
+    // A new turn or error takes priority over callbacks from the previous reply.
+    private func turnNote(_ text: String) {
+        playbackOwnsNote = false
+        status?(text)
+    }
     private func message(_ message: URLSessionWebSocketTask.Message) throws {
         switch message {
         case .data(let data):
@@ -139,7 +145,9 @@ final class LiveClient: @unchecked Sendable {
             guard id == identity, active else { metadata("live.retired_packet", ["id": id]); return }
             guard !sealed, accepted - completed < 24000 else { throw ClientFailure("packet_window") }
             if accepted == 0 { audio?.traceFirstPacket(bytes: data.count - 4) }
-            try audio?.enqueue(Data(data.dropFirst(4))); accepted += 1440
+            guard let audio else { throw ClientFailure("missing_audio") }
+            try audio.enqueue(Data(data.dropFirst(4))); accepted += 1440
+            if accepted == 1440 && playbackOwnsNote { status?("正在播放小满的回复，可以插话。") }
         case .string(let text):
             guard let data = text.data(using: .utf8), data.count <= 16384,
                   let event = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ClientFailure("control") }
@@ -191,6 +199,7 @@ final class LiveClient: @unchecked Sendable {
                 guard ready, !active, let id = event["id"] as? Int, id > identity else { throw ClientFailure("begin_identity") }
                 if reminderGate.reserved { interruptReminder?() }
                 identity = id; accepted = 0; completed = 0; active = true; sealed = false; draining = false; transcript = ""
+                playbackOwnsNote = true
                 outputIndex = fixture?.index ?? -1
                 try audio?.begin(diagnosticID: id); let token = id
                 if speakerTest { speakerGuideEvent?(.playback(true), generation) }
@@ -215,7 +224,7 @@ final class LiveClient: @unchecked Sendable {
                 metadata("live.output_drain", ["id": id, "completed": completed, "accepted": accepted,
                     "remaining_ms": Double(accepted - completed) / 24])
                 if completed == accepted { played() }
-                else { status?("正在播完刚才的尾音 · 你可以继续说话") }
+                else if playbackOwnsNote { status?("正在播完刚才的尾音 · 你可以继续说话") }
             case "end":
                 guard active, event["id"] as? Int == identity else { throw ClientFailure("end_identity") }
                 sealed = true; transcript = event["generated_text"] as? String ?? ""
@@ -229,17 +238,17 @@ final class LiveClient: @unchecked Sendable {
                 case "reminder_ready" where awaitingReminders:
                     awaitingReminders = false
                     reminderAccepted?()
-                case "listening": status?("正在听…")
+                case "listening": turnNote("正在听…")
                 case "thinking":
                     if speakerTest { speakerGuideEvent?(.responseWaiting(true), generation) }
-                    status?("正在回应…")
+                    turnNote("小满正在想…")
                 case "turn_failed":
                     if speakerTest { speakerGuideEvent?(.responseWaiting(false), generation) }
-                    status?("这次回复未完成，可以继续说话。")
-                case "drain_failed": status?("未收到播放完成确认，请结束后重新开始。")
+                    turnNote("这次回复未完成，可以继续说话。")
+                case "drain_failed": turnNote("未收到播放完成确认，请结束后重新开始。")
                 case "input_too_long":
                     if speakerTest { speakerGuideEvent?(.inputTooLong, generation) }
-                    status?("这句话较长，请分几句说。")
+                    turnNote("这句话较长，请分几句说。")
                 default:
                     // active stays true until the final playback or drain receipt.
                     if let update = HomeworkEvent(status: event["code"] as? String, active: active) {
@@ -260,7 +269,7 @@ final class LiveClient: @unchecked Sendable {
         if speakerTest { speakerGuideEvent?(.playback(false), generation) }
         metadata(draining ? "live.output_drained" : "live.output_played", ["id": identity, "samples": completed,
             "drain_ms": draining ? Int((ProcessInfo.processInfo.systemUptime - drainStarted) * 1000) : 0])
-        status?(Self.idleStatus)
+        if !closed && playbackOwnsNote { status?(Self.idleStatus) }
         if draining { fixture?.interrupted() }
         else { fixture?.outputCompleted(index: outputIndex, generatedText: transcript) }
     }

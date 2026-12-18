@@ -3,6 +3,8 @@ import { binding, forget, secret } from "../../tablet.ts";
 import type { Reminders } from "./reminders.ts";
 import { AudioCheck } from "./audio.ts";
 
+const idleNote = "正在对话，随时可以说话。";
+
 type Pending = { source: AudioBufferSourceNode; ended: boolean };
 type Reply = { id: number; accepted: number; completed: number; terminal?: "played" | "drained" };
 
@@ -18,6 +20,8 @@ export class VoiceCall {
   private playbackTimeout?: number;
   private nextStart = 0;
   private reply?: Reply;
+  private note = idleNote;
+  private playbackOwnsNote = false;
   private pending: Pending[] = [];
   private remainder = new Uint8Array(0);
   private sequence = 0;
@@ -124,6 +128,14 @@ export class VoiceCall {
     }
   }
 
+  // A new turn or error takes priority over callbacks from the previous reply.
+  private showNote(note: string, playback = false) {
+    if (this.closed || (playback && !this.playbackOwnsNote)) return;
+    this.playbackOwnsNote = playback;
+    this.note = note;
+    if (this.microphone?.streaming) this.update(true, note);
+  }
+
   private event(e: any) {
     if (!this.session) {
       if (
@@ -146,6 +158,7 @@ export class VoiceCall {
       if (e.code === "listening" || e.code === "thinking") {
         this.quietAfter = Date.now() + 1000;
         this.interruptReminder();
+        this.showNote(e.code === "listening" ? "正在听…" : "小满正在想…");
       }
       if (e.code === "reminder_ready" && this.awaitingReminders) {
         this.awaitingReminders = false;
@@ -153,7 +166,11 @@ export class VoiceCall {
         this.enableReminders();
       }
       if (e.code === "homework_changed") this.homework();
-      if (e.code === "turn_failed") this.update(true, "这次没能回答，请再说一遍。");
+      if (e.code === "turn_failed") this.showNote("这次回复未完成，可以继续说话。");
+      if (e.code === "input_too_long") this.showNote("这句话较长，请分几句说。");
+      if (e.code === "drain_failed") this.showNote("未收到播放完成确认，请结束后重新开始。");
+      if (e.code === "homework_idle" && !this.pending.length && (!this.reply || this.reply.terminal))
+        this.showNote(idleNote);
       return;
     }
     if (e.type === "begin") {
@@ -166,6 +183,7 @@ export class VoiceCall {
         throw Error();
       this.interruptReminder();
       this.reply = { id: e.id, accepted: 0, completed: 0 };
+      this.playbackOwnsNote = true;
       this.nextStart = 0;
       return;
     }
@@ -176,6 +194,7 @@ export class VoiceCall {
     else if (e.type === "end" && !reply.terminal) reply.terminal = "played";
     else throw Error();
     if (!this.pending.length) this.receipt(reply);
+    else if (reply.terminal === "drained") this.showNote("正在播完刚才的尾音，可以继续说话。", true);
   }
 
   private async listen() {
@@ -188,7 +207,8 @@ export class VoiceCall {
         (s: any) => {
           if (this.closed) return;
           if (s.testing === false) return this.end(s.audioNote);
-          if (s.audioNote) this.update(true, s.audioNote);
+          if (s.streaming) this.update(true, this.note);
+          else if (s.audioNote) this.update(true, s.audioNote);
         },
         (pcm) => this.capture(pcm),
       );
@@ -287,6 +307,7 @@ export class VoiceCall {
     reply.accepted += 1440;
     this.nextStart = Math.max(audio.currentTime, this.nextStart);
     source.start(this.nextStart);
+    if (reply.accepted === 1440) this.showNote("正在播放小满的回复，可以插话。", true);
     this.nextStart += 0.06;
     this.receipt(reply);
   }
@@ -304,6 +325,7 @@ export class VoiceCall {
         terminal,
       }),
     );
+    if (terminal !== "progress") this.showNote(idleNote, true);
   }
 
   end(note = "对话已结束。") {

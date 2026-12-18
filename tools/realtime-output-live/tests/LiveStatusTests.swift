@@ -1,0 +1,122 @@
+// Linux only. Compile this extension in the same file as the private event handler.
+// From tools/realtime-output-live in an isolated copy:
+// sed 's/^import AVFoundation$/import FoundationNetworking/' LiveClient.swift >../../Session.swift
+// cat tests/LiveStatusTests.swift >>../../Session.swift
+// swiftc -parse-as-library -swift-version 5 ../../Session.swift SpeakerObservation.swift SpeakerGuide.swift Homework.swift Reminders.swift -o ../../status-check && ../../status-check
+#if os(Linux)
+@main
+enum LiveStatusTests {
+    static func main() throws { try LiveClient.checkNotes() }
+}
+
+extension LiveClient {
+    static func checkNotes() throws {
+        let client = LiveClient(url: URL(string: "ws://localhost")!, ownsIdentity: false)
+        var notes: [String] = []
+        client.status = { notes.append($0) }
+        func event(_ type: String, _ id: Int = 0, code: String = "") throws {
+            let payload: [String: Any] = ["type": type, "id": id, "sent": 2880, "code": code]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            try client.message(.string(String(decoding: data, as: UTF8.self)))
+        }
+        func packet(_ id: UInt8) throws {
+            try client.message(.data(Data([0, 0, 0, id, 1])))
+        }
+        var failures = 0
+        func check(_ expected: String, line: Int = #line) {
+            if notes.last?.contains(expected) != true {
+                print("line \(line) expected \(expected), got \(notes.last ?? "nil")")
+                failures += 1
+            }
+        }
+        try event("ready")
+        try event("status", code: "turn_failed")
+        check("未完成")
+        try event("status", code: "listening")
+        check("正在听")
+        try event("status", code: "thinking")
+        let beforeBegin = notes.count
+        try event("begin", 1)
+        precondition(notes.count == beforeBegin)
+        try packet(1)
+        check("正在播放")
+        try packet(1)
+        try event("end", 1)
+        client.audio?.onCompleted?(1440)
+        check("正在播放")
+        client.audio?.onCompleted?(2880)
+        check(idleStatus)
+
+        try event("begin", 2)
+        try packet(2)
+        try event("status", code: "thinking")
+        check("正在想")
+        try packet(2)
+        try event("drain", 2)
+        check("正在想")
+        client.audio?.onCompleted?(2880)
+        check("正在想")
+
+        try event("begin", 3)
+        try packet(3)
+        check("正在播放")
+        try packet(3)
+        try event("drain", 3)
+        check("尾音")
+        try event("status", code: "turn_failed")
+        client.audio?.onCompleted?(2880)
+        check("未完成")
+        try event("begin", 4)
+        try event("status", code: "listening")
+        try packet(4)
+        check("正在听")
+        try event("status", code: "input_too_long")
+        check("分几句")
+        try event("status", code: "drain_failed")
+        check("未收到播放完成确认")
+        try event("end", 4)
+        client.audio?.onCompleted?(1440)
+        check("未收到播放完成确认")
+
+        // No socket is attached. Force a send failure on the terminal receipt.
+        try event("begin", 5)
+        client.outgoing = Array(repeating: .string(""), count: 64)
+        try event("end", 5)
+        check("网络发送拥堵")
+        guard failures == 0 else { exit(1) }
+        print("LiveClient voice status passed")
+    }
+}
+
+// Never connect, record or play audio. Drive completion from each assertion sequence.
+final class AudioPipeline {
+    var onCompleted: ((Int) -> Void)?, onPCM: (([Int16]) -> Void)?, onFailure: ((String) -> Void)?
+    init(queue: DispatchQueue, diagnosticSessionID: String?) {}
+    func start(microphone: Bool) throws {}
+    func begin(diagnosticID: Int) throws {}
+    func traceFirstPacket(bytes: Int) {}
+    func enqueue(_ data: Data) throws {}
+    func end() {}
+    func stop() {}
+}
+struct ClientFailure: Error { let description: String; init(_ message: String) { description = message } }
+func metadata(_ event: String, _ fields: [String: Any]) {}
+struct OpusEncoder {
+    init(rate: Int) throws {}
+    func encode(_ pcm: [Int16]) throws -> Data { fatalError() }
+}
+struct DeviceIdentity {
+    let credential: String, deviceID: String, clientType: String
+    static func prepare(session: URLSession, endpoint: URL, profile: String, kind: String) async throws -> Self { fatalError() }
+}
+final class RealtimeFixture {
+    var sendPCM: (([Int16]) -> Void)?, done: ((Bool) -> Void)?
+    var index: Int { fatalError() }
+    init(path: String, queue: DispatchQueue) throws { fatalError() }
+    func start() {}
+    func stop() {}
+    func interrupted() {}
+    func progress(samples: Int, outputIndex: Int) {}
+    func outputCompleted(index: Int, generatedText: String) {}
+}
+#endif

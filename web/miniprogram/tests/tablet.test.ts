@@ -210,6 +210,101 @@ function frame(i: number) {
   socket.msg({ data: buf });
 }
 const events = () => socket.sent.filter((x: any) => typeof x === "string").map(JSON.parse);
+const status = (code: string) => msg({ type: "status", code });
+function noteCall(t: test.TestContext) {
+  const p = openCall();
+  t.after(() => {
+    p.endCall();
+    listeners.Stop({});
+  });
+  return p;
+}
+test("call note follows the next turn and waits for ordered completion", (t) => {
+  const p = noteCall(t);
+  const idle = p.data.callNote;
+  status("turn_failed");
+  assert.match(p.data.callNote, /未完成|再说一遍/);
+  status("listening");
+  assert.match(p.data.callNote, /正在听/);
+  status("thinking");
+  assert.match(p.data.callNote, /正在想/);
+  msg({ type: "begin", id: 1 });
+  assert.match(p.data.callNote, /正在想/);
+  frame(0);
+  assert.match(p.data.callNote, /正在播放/);
+  status("homework_idle");
+  assert.match(p.data.callNote, /正在播放/);
+  frame(1);
+  msg({ type: "end", id: 1 });
+  sources[1].onended();
+  assert.match(p.data.callNote, /正在播放/);
+  sources[0].onended();
+  assert.equal(p.data.callNote, idle);
+  status("input_too_long");
+  assert.match(p.data.callNote, /分几句/);
+  status("thinking");
+  status("homework_idle");
+  assert.equal(p.data.callNote, idle);
+});
+for (const [code, note] of [["thinking", "正在想"], ["turn_failed", "未完成"]] as const) {
+  test("call note preserves " + code + " across old playback callbacks", (t) => {
+    const p = noteCall(t);
+    msg({ type: "begin", id: 1 });
+    frame(0);
+    if (code === "thinking") status(code);
+    frame(1);
+    msg({ type: "drain", id: 1, sent: 2880 });
+    if (code === "turn_failed") {
+      assert.match(p.data.callNote, /尾音/);
+      status(code);
+    }
+    status("homework_idle");
+    assert.ok(p.data.callNote.includes(note));
+    sources[0].onended();
+    sources[1].onended();
+    assert.equal(events().at(-1).terminal, "drained");
+    assert.ok(p.data.callNote.includes(note));
+    msg({ type: "begin", id: 2 });
+    msg({ type: "end", id: 2 });
+    assert.match(p.data.callNote, /随时可以说话/);
+  });
+}
+test("call note waits for recording and never hides permission or stop feedback", (t) => {
+  const p = page(definition);
+  t.after(() => {
+    p.endCall();
+    listeners.Stop({});
+  });
+  p.startCall();
+  requests.shift().success({ statusCode: 200, data: { ticket: token } });
+  ready();
+  status("thinking");
+  assert.match(p.data.callNote, /申请麦克风/);
+  auth.success();
+  status("thinking");
+  assert.match(p.data.callNote, /打开麦克风/);
+  listeners.Start();
+  assert.match(p.data.callNote, /正在想/);
+  msg({ type: "begin", id: 1 });
+  status("listening");
+  frame(0);
+  assert.match(p.data.callNote, /正在听/);
+  status("drain_failed");
+  assert.match(p.data.callNote, /未收到播放完成确认/);
+  listeners.InterruptionBegin();
+  status("thinking");
+  assert.match(p.data.callNote, /结束录音/);
+});
+test("call note keeps send failure on the last playback receipt", (t) => {
+  const p = noteCall(t);
+  msg({ type: "begin", id: 1 });
+  frame(0);
+  msg({ type: "end", id: 1 });
+  socket.send = (o: any) => o.fail?.();
+  sources[0].onended();
+  assert.equal(p.data.calling, false);
+  assert.match(p.data.callNote, /发送失败/);
+});
 test("packetize fragmented microphone PCM, report only naturally ended ordered buffers", () => {
   const p = openCall();
   const b = new Uint8Array(1024);

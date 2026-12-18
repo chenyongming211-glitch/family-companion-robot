@@ -67,6 +67,10 @@ export class AudioCheck {
     this.update = update;
   }
 
+  get streaming() {
+    return !!this.stream && this.phase === "playing";
+  }
+
   start() {
     if (owner) return this.finish("上次录音还在结束，请稍后再试。");
     if (!wx.authorize || !wx.getRecorderManager || !wx.createWebAudioContext)
@@ -105,7 +109,7 @@ export class AudioCheck {
     if (this.stream) {
       clearTimeout(this.deadline);
       this.phase = "playing";
-      this.update({ audioNote: "正在对话，随时可以说话。" });
+      this.update({ streaming: true });
       return;
     }
     this.phase = "before";
