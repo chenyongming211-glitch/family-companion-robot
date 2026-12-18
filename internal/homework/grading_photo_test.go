@@ -2,10 +2,14 @@ package homework
 
 import (
 	"bytes"
+	"encoding/base64"
 	"image"
 	"image/color"
 	"image/draw"
+	"image/jpeg"
 	"image/png"
+	"math"
+	"strings"
 	"testing"
 )
 
@@ -21,7 +25,7 @@ var worksheetGlyphs = map[rune][7]byte{
 
 // Render a single printed expression and a blue answer. Obscure one
 // operand completely; this tests missing information, not camera blur.
-func (e exercise) photo(t *testing.T, answer string, obscure bool) []byte {
+func (e exercise) photo(t *testing.T, answer, view string) []byte {
 	t.Helper()
 	const unit = 12
 	line := e.problem + "=" + answer
@@ -46,13 +50,86 @@ func (e exercise) photo(t *testing.T, answer string, obscure bool) []byte {
 			ink = image.NewUniform(color.RGBA{20, 58, 170, 255})
 		}
 	}
-	if obscure {
+	if view == "obscured" || view == "masked" {
 		// Problem format is NN+NN or NN-NN.
 		draw.Draw(sheet, image.Rect(24*unit, 3*unit, 38*unit, 12*unit), image.NewUniform(color.Gray{145}), image.Point{}, draw.Src)
+	}
+	switch view {
+	case "upright", "tilted", "perspective", "masked":
+		sheet = angleFrame(sheet, view)
 	}
 	var out bytes.Buffer
 	if err := png.Encode(&out, sheet); err != nil {
 		t.Fatal(err)
 	}
 	return out.Bytes()
+}
+
+// Use a common canvas for all four views. Map destination pixels back
+// to the printed strip, without EXIF or any camera-specific metadata.
+func angleFrame(sheet *image.RGBA, view string) *image.RGBA {
+	frame := image.NewRGBA(image.Rect(0, 0, 864, 360))
+	draw.Draw(frame, frame.Bounds(), image.White, image.Point{}, draw.Src)
+	center := sheet.Bounds().Max.Div(2)
+	s, c := math.Sincos(math.Pi / 12)
+	for y := 0; y < 360; y++ {
+		for x := 0; x < 864; x++ {
+			u, v := float64(x-432), float64(y-180)
+			switch view {
+			case "tilted":
+				u, v = c*u+s*v, c*v-s*u
+			case "perspective", "masked":
+				// The right edge recedes from the camera.
+				scale := 1600 / (1600 - u)
+				u, v = u*scale, v*scale
+			}
+			p := center.Add(image.Pt(int(math.Floor(u)), int(math.Floor(v))))
+			if p.In(sheet.Bounds()) {
+				frame.SetRGBA(x, y, sheet.RGBAAt(p.X, p.Y))
+			}
+		}
+	}
+	return frame
+}
+
+// Check the outbound JPEG independently of the renderer. Project all cell
+// centers forward, including the white spaces and the hidden operand.
+func checkAnglePhoto(t *testing.T, view, url string) {
+	t.Helper()
+	img, err := jpeg.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(strings.TrimPrefix(url, "data:image/jpeg;base64,"))))
+	if err != nil || img.Bounds() != image.Rect(0, 0, 864, 360) {
+		t.Fatalf("%s: invalid worksheet frame", view)
+	}
+	for i, ch := range "36+27=53" {
+		for row, bits := range worksheetGlyphs[ch] {
+			for col := 0; col < 5; col++ {
+				x, y := float64(12*(7*i+col)-318), float64(12*row-36)
+				switch view {
+				case "tilted":
+					s, c := math.Sincos(math.Pi / 12)
+					x, y = c*x-s*y, s*x+c*y
+				case "perspective", "masked":
+					scale := 1600 / (1600 + x)
+					x, y = x*scale, y*scale
+				}
+				p := image.Pt(432+int(math.Round(x)), 180+int(math.Round(y)))
+				r, g, b, _ := img.At(p.X, p.Y).RGBA()
+				r, g, b = r>>8, g>>8, b>>8
+				var ok bool
+				switch {
+				case view == "masked" && (i == 3 || i == 4):
+					ok = r > 120 && r < 170 && g > 120 && g < 170 && b > 120 && b < 170
+				case bits&(16>>col) == 0:
+					ok = r > 220 && g > 220 && b > 220
+				case i >= 6:
+					ok = r < 70 && g < 110 && b > 120
+				default:
+					ok = r < 50 && g < 50 && b < 50
+				}
+				if !ok {
+					t.Fatalf("%s: wrong worksheet cell for %c at %v (RGB %d %d %d)", view, ch, p, r, g, b)
+				}
+			}
+		}
+	}
 }

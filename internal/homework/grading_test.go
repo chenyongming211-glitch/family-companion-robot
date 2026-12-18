@@ -76,27 +76,41 @@ func (e exercise) review(a Analysis, answer, verdict string) string {
 	return ""
 }
 
-// Both paths make at most four calls, including the separately gated live
-// check. A recheck must reuse the latest oral answer and the original JPEG.
-func (e exercise) run(t *testing.T, v *Vision, revise bool, record func(string, Analysis)) {
-	t.Helper()
-	s := openTasks(t, t.TempDir())
-	var prev Task
-	type step struct{ name, answer, verdict, revision string }
-	wrong := step{"wrong", e.wrong, VerdictIncorrect, ""}
-	oral := step{"oral", e.correct, VerdictCorrect, OralAnswer}
-	steps := [4]step{
-		{"clear", e.correct, VerdictCorrect, ""},
-		{"obscured", e.correct, VerdictInsufficient, ""},
-		wrong, oral,
-	}
-	if revise {
-		steps = [4]step{
+type gradingStep struct{ name, answer, verdict, revision string }
+
+// Match one exact selection before the live test loads credentials.
+// A fixed size bounds each series to four analyses.
+func (e exercise) series(name string) ([4]gradingStep, bool) {
+	wrong := gradingStep{"wrong", e.wrong, VerdictIncorrect, ""}
+	oral := gradingStep{"oral", e.correct, VerdictCorrect, OralAnswer}
+	switch name {
+	case e.name:
+		return [4]gradingStep{
+			{"clear", e.correct, VerdictCorrect, ""},
+			{"obscured", e.correct, VerdictInsufficient, ""},
+			wrong, oral,
+		}, true
+	case e.name + "-revise":
+		return [4]gradingStep{
 			wrong, oral,
 			{"changed", e.revisedWrong, VerdictIncorrect, OralAnswer},
 			{"recheck", e.revisedWrong, VerdictIncorrect, Recalculate},
-		}
+		}, true
+	case "carry-angle":
+		return [4]gradingStep{
+			{"upright", e.wrong, VerdictIncorrect, ""},
+			{"tilted", e.wrong, VerdictIncorrect, ""},
+			{"perspective", e.wrong, VerdictIncorrect, ""},
+			{"masked", e.wrong, VerdictInsufficient, ""},
+		}, e.name == "carry"
 	}
+	return [4]gradingStep{}, false
+}
+
+func (e exercise) run(t *testing.T, v *Vision, steps [4]gradingStep, record func(string, Analysis)) {
+	t.Helper()
+	s := openTasks(t, t.TempDir())
+	var prev Task
 	for _, step := range steps {
 		req := Submission{TaskID: e.name, RequestID: step.name, Base: prev.Ref}
 		switch step.revision {
@@ -105,7 +119,7 @@ func (e exercise) run(t *testing.T, v *Vision, revise bool, record func(string, 
 		case OralAnswer:
 			req = revision(prev.Ref, step.name, OralAnswer, "我改成"+step.answer+"了")
 		default:
-			req.Photo = e.photo(t, step.answer, step.name == "obscured")
+			req.Photo = e.photo(t, step.answer, step.name)
 		}
 		task := acceptTask(t, s, family, req)
 		if task.PhotoID == "" || (task.PhotoID == prev.PhotoID) != (step.revision != "") {
@@ -136,21 +150,15 @@ func (e exercise) run(t *testing.T, v *Vision, revise bool, record func(string, 
 	}
 }
 
-// Match one exact selection before the live test loads credentials.
-func (e exercise) series(name string) (revise, ok bool) {
-	switch name {
-	case e.name:
-		return false, true
-	case e.name + "-revise":
-		return true, true
-	default:
-		return false, false
-	}
-}
-
 func TestGradingSelection(t *testing.T) {
-	for _, name := range []string{"", "unknown", "-revise", "carry-revise-revise", "carry,borrow", "carry-revise "} {
-		for _, e := range exercises {
+	for _, e := range exercises {
+		if _, ok := e.series("carry-angle"); ok != (e.name == "carry") {
+			t.Fatalf("unexpected angle selection for %s", e.name)
+		}
+		for _, name := range []string{
+			"", "unknown", "-revise", "carry-revise-revise", "carry,borrow", "carry-revise ",
+			"borrow-angle", "double-angle", "carry-angle-revise", "carry-angle ",
+		} {
 			if _, ok := e.series(name); ok {
 				t.Fatalf("accepted %q", name)
 			}
@@ -160,10 +168,14 @@ func TestGradingSelection(t *testing.T) {
 
 func TestGradingSeries(t *testing.T) {
 	for _, e := range exercises {
-		for _, name := range []string{e.name, e.name + "-revise"} {
+		names := []string{e.name, e.name + "-revise"}
+		if e.name == "carry" {
+			names = append(names, "carry-angle")
+		}
+		for _, name := range names {
 			t.Run(name, func(t *testing.T) {
-				revise, ok := e.series(name)
-				if !ok || revise != (name != e.name) {
+				steps, ok := e.series(name)
+				if !ok {
 					t.Fatal("wrong series selected")
 				}
 				v, err := NewVision("wss://"+testWorkspace, testVisionKey)
@@ -179,7 +191,7 @@ func TestGradingSeries(t *testing.T) {
 				}
 				var responses []expected
 				add := func(name, written, answer, comparison, verdict string, obscured, oral bool) {
-					jpeg, err := NormalizePhoto(e.photo(t, written, obscured))
+					jpeg, err := NormalizePhoto(e.photo(t, written, name))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -203,15 +215,22 @@ func TestGradingSeries(t *testing.T) {
 					}
 					responses = append(responses, expected{name, k, visionBody(string(content))})
 				}
-				if !revise {
-					add("clear", e.correct, e.correct, "match", VerdictCorrect, false, false)
-					add("obscured", e.correct, e.correct, "unknown", VerdictInsufficient, true, false)
-				}
-				add("wrong", e.wrong, e.wrong, "mismatch", VerdictIncorrect, false, false)
-				add("oral", e.wrong, e.correct, "match", VerdictCorrect, false, true)
-				if revise {
-					add("changed", e.wrong, e.revisedWrong, "mismatch", VerdictIncorrect, false, true)
-					add("recheck", e.wrong, e.revisedWrong, "mismatch", VerdictIncorrect, false, true)
+				if name == "carry-angle" {
+					for _, view := range []string{"upright", "tilted", "perspective"} {
+						add(view, "53", "53", "mismatch", VerdictIncorrect, false, false)
+					}
+					add("masked", "53", "53", "unknown", VerdictInsufficient, true, false)
+				} else {
+					if name == e.name {
+						add("clear", e.correct, e.correct, "match", VerdictCorrect, false, false)
+						add("obscured", e.correct, e.correct, "unknown", VerdictInsufficient, true, false)
+					}
+					add("wrong", e.wrong, e.wrong, "mismatch", VerdictIncorrect, false, false)
+					add("oral", e.wrong, e.correct, "match", VerdictCorrect, false, true)
+					if name != e.name {
+						add("changed", e.wrong, e.revisedWrong, "mismatch", VerdictIncorrect, false, true)
+						add("recheck", e.wrong, e.revisedWrong, "mismatch", VerdictIncorrect, false, true)
+					}
 				}
 				calls := 0
 				v.client.Transport = visionTransport(func(req *http.Request) (*http.Response, error) {
@@ -230,10 +249,13 @@ func TestGradingSeries(t *testing.T) {
 					if calls > len(responses) || responses[calls-1].input != k {
 						t.Fatalf("unexpected image/answer pair at request %d", calls)
 					}
+					if name == "carry-angle" {
+						checkAnglePhoto(t, responses[calls-1].name, k.image)
+					}
 					return visionResponse(http.StatusOK, responses[calls-1].output), nil
 				})
 				recorded := 0
-				e.run(t, v, revise, func(name string, a Analysis) {
+				e.run(t, v, steps, func(name string, a Analysis) {
 					recorded++
 					if recorded != calls || name != responses[recorded-1].name {
 						t.Fatal("wrong analysis recorded")
