@@ -97,6 +97,21 @@ extension LiveClient {
         client.outgoing = Array(repeating: .string(""), count: 64)
         try event("end", 5)
         check("网络发送拥堵")
+        client = LiveClient(url: url, ownsIdentity: false)
+        client.status = { notes.append($0) }
+        try event("ready")
+        notes.removeAll()
+        try event("begin", 6)
+        client.audio?.rejectPacket = true
+        do {
+            try packet(6)
+            fatalError("expected enqueue failure")
+        } catch let error as ClientFailure where error.description == "rejected" {
+            guard notes.isEmpty && client.accepted == 0 else {
+                print("expected no playback note or credit for rejected packet")
+                exit(1)
+            }
+        }
         guard failures == 0 else { exit(1) }
         print("LiveClient voice status passed")
     }
@@ -109,7 +124,10 @@ final class AudioPipeline {
     func start(microphone: Bool) throws {}
     func begin(diagnosticID: Int) throws {}
     func traceFirstPacket(bytes: Int) {}
-    func enqueue(_ data: Data) throws {}
+    var rejectPacket = false
+    func enqueue(_ data: Data) throws {
+        if rejectPacket { throw ClientFailure("rejected") }
+    }
     func end() {}
     func stop() {}
 }

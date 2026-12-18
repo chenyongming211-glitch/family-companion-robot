@@ -308,6 +308,23 @@ test("call note preserves drain timeout through disconnect and late completion",
   assert.equal(stops, 1);
   assert.ok(!events().some((e: any) => e.completed > 0));
 });
+test("call note never reports playback when scheduling the first buffer fails", (t) => {
+  const create = platform.createWebAudioContext;
+  t.mock.method(platform, "createWebAudioContext", () => {
+    const audio = create();
+    const source = audio.createBufferSource;
+    audio.createBufferSource = () => ({ ...source(), start() { throw Error("schedule failed"); } });
+    return audio;
+  });
+  const p = noteCall(t);
+  const updates = t.mock.method(p, "setData");
+  msg({ type: "begin", id: 1 });
+  frame(0);
+  assert.equal(p.data.calling, false);
+  assert.match(p.data.callNote, /声音传输异常/);
+  assert.ok(!updates.mock.calls.some(({ arguments: [fields] }) => fields.callNote?.includes("正在播放")));
+  assert.ok(!events().some((e: any) => e.type === "receipt"));
+});
 test("call note keeps send failure on the last playback receipt", (t) => {
   const p = noteCall(t);
   msg({ type: "begin", id: 1 });
