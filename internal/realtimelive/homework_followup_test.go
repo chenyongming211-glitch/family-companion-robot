@@ -229,7 +229,7 @@ func TestHomeworkConsecutiveQuestions(t *testing.T) {
 }
 
 func TestHomeworkQuestionBoundary(t *testing.T) {
-	for _, boundary := range []string{"stop", "progress", "reconnect", "late", "late-between-clauses"} {
+	for _, boundary := range []string{"stop", "progress", "reconnect", "late", "late-between-clauses", "late-after-progress"} {
 		t.Run(boundary, func(t *testing.T) {
 			h := guidanceClient(t, "mac")
 			h.submit(homeworkHint)
@@ -243,6 +243,12 @@ func TestHomeworkQuestionBoundary(t *testing.T) {
 			if strings.HasPrefix(boundary, "late") {
 				sendHomeworkAudio(t, ws, 1, true)
 				id, n := h.readAudio("end")
+				if boundary == "late-after-progress" {
+					// A full sample count is not a terminal playback receipt.
+					if err := h.session.receiveReceipt(map[string]any{"id": id, "accepted": n, "completed": n, "terminal": "progress", "basis": "CoreAudio_dataPlayedBack"}); err != nil {
+						t.Fatal(err)
+					}
+				}
 				h.capture("two")
 				if err := h.session.receiveReceipt(map[string]any{"id": id, "accepted": n, "completed": n, "terminal": "played", "basis": "CoreAudio_dataPlayedBack"}); err != nil {
 					t.Fatal(err)
