@@ -35,6 +35,7 @@ type pendingInput struct {
 	homeworkEcho                          *[sha256.Size]byte // Matched private preview only, until this input retires.
 	homework                              *homeworkTopic     // Snapshot at VAD open, never rebound by a late final.
 	homeworkLast                          string
+	previousExplanation                   int64 // Candidate turn ID at capture, checked against the private task later.
 	homeworkPending                       bool
 	reminderReady                         bool
 	proposal                              *reminderProposal
@@ -258,6 +259,15 @@ func (s *Session) startInput(event map[string]any) error {
 	}
 	if topic != nil {
 		p.homeworkLast = s.lastPlaybackLocked(topic)
+		// Only the immediately preceding, fully played turn can supply a
+		// reference. A receipt during a split utterance cannot grant it later.
+		if n := len(s.history); n > 0 {
+			prev := s.history[n-1]
+			if prev.homeworkFor == topic && prev.homeworkPlayed &&
+				(carryFrom == nil || carryFrom.previousExplanation == prev.turn.ID) {
+				p.previousExplanation = prev.turn.ID
+			}
+		}
 		active := topic.service.pending.Load()
 		p.homeworkPending = active != nil && *active == topic.ref
 	}

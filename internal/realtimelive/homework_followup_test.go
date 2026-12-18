@@ -162,6 +162,126 @@ func (h *homeworkSpeechClient) expectOrdinary(wait <-chan string, text string) {
 		h.t.Fatal("ordinary speech did not reach the normal route")
 	}
 }
+
+// Exercise the private speech request, not an inferred model response.
+func (h *homeworkSpeechClient) explainQuestion(item, question, previous string) {
+	h.t.Helper()
+	h.ask(item, question)
+	h.classify(question, "explain")
+	h.checkExplanation(question, previous)
+}
+
+func (h *homeworkSpeechClient) checkExplanation(question, previous string) {
+	h.t.Helper()
+	req, data := h.nextRequest()
+	prompt := req.settings["instructions"].(string)
+	want := 3
+	if previous != "" {
+		want++
+		if data["previous_question"] != previous || !strings.Contains(prompt, "只用来理解指代") {
+			h.t.Fatal("missing or unscoped preceding question")
+		}
+	}
+	if len(data) != want || data["intent"] != "explain" || data["question"] != question || object(data["analysis"])["problem"] != homeworkHint.Problem ||
+		strings.Contains(prompt, "private-") || req.settings["tools"] != nil {
+		h.t.Fatal("unexpected question context, instructions or tools")
+	}
+	h.play(req.upstream)
+}
+
+func TestHomeworkConsecutiveQuestions(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		t.Run(terminal, func(t *testing.T) {
+			h := guidanceClient(t, terminal)
+			ordinary := h.observeOrdinary()
+			ref := h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+			const first = "private-为什么要除以四？"
+			const second = "private-那这一步怎么验算？"
+			const third = "private-能再解释一下吗？"
+			h.explainQuestion("one", first, "")
+			h.waitStatus(homework.Ready) // A panel refresh keeps the same binding.
+			h.explainQuestion("two", second, first)
+			h.explainQuestion("three", third, second)
+			task, err := h.service().store.Current(h.scope)
+			if err != nil || task.Ref != ref || len(task.FollowUps) != 3 || len(h.calls) != 0 {
+				t.Fatal("follow-ups must reuse the same analysis")
+			}
+			h.ask("repeat", "private-再说一次提示")
+			h.classify("private-再说一次提示", "repeat")
+			h.play(h.speechWithoutClaim())
+			h.explainQuestion("four", first, "")
+			panel := h.revision("answer", oralSix, homework.OralAnswer)
+			revised := homeworkHint
+			revised.Answer, revised.Verdict, revised.Hint = "6", "correct", "private-结果正确"
+			nextHomeworkCall(t, h.calls, panel["request_id"].(string)).result <- revised
+			h.play(h.speech())
+			h.playback(homework.Played)
+			h.explainQuestion("five", second, "")
+			h.ask("ordinary", "我想听故事")
+			h.classify("我想听故事", "ordinary")
+			h.expectOrdinary(ordinary, "我想听故事")
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
+func TestHomeworkQuestionBoundary(t *testing.T) {
+	for _, boundary := range []string{"stop", "progress", "reconnect", "late", "late-between-clauses"} {
+		t.Run(boundary, func(t *testing.T) {
+			h := guidanceClient(t, "mac")
+			h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+			const first = "private-为什么先平均分？"
+			const next = "private-那这一步呢？"
+			h.ask("one", first)
+			h.classify(first, "explain")
+			ws, _ := h.privateReply()
+			if strings.HasPrefix(boundary, "late") {
+				sendHomeworkAudio(t, ws, 1, true)
+				id, n := h.readAudio("end")
+				h.capture("two")
+				if err := h.session.receiveReceipt(map[string]any{"id": id, "accepted": n, "completed": n, "terminal": "played", "basis": "CoreAudio_dataPlayedBack"}); err != nil {
+					t.Fatal(err)
+				}
+				if boundary == "late-between-clauses" {
+					if err := h.session.previewInput(map[string]any{"item_id": "two", "text": next}); err != nil {
+						t.Fatal(err)
+					}
+					h.capture("tail")
+					h.final("two", next)
+					h.final("tail", "")
+				} else {
+					h.final("two", next)
+				}
+				h.classify(next, "explain")
+				h.checkExplanation(next, "")
+			} else {
+				h.play(ws)
+				switch boundary {
+				case "stop":
+					h.ask("stop", "private-先别讲了")
+					h.classify("private-先别讲了", "stop")
+					h.statusFrames()
+				case "progress":
+					h.guidance("progress", "private-检查完了吗", homework.Ready)
+				case "reconnect":
+					h.disconnect()
+					h.connect(true)
+					h.session, h.scope = h.app.homeworkSession(h.request("GET", "/homework", ""))
+					h.waitStatus(homework.Ready)
+				}
+				h.explainQuestion("two", next, "")
+			}
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
 func TestHomeworkFollowUpIsolated(t *testing.T) {
 	h := newHomeworkSpeechClient(t, "C", true)
 	ordinary := h.observeOrdinary()

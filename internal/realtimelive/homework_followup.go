@@ -24,6 +24,10 @@ type homeworkTopic struct {
 	withdraw     context.CancelFunc
 	announcement context.Context
 	silence      context.CancelFunc
+
+	// service.mu protects the turn ID for the last saved explanation question.
+	// The text stays in the scoped task, never in the ordinary turn history.
+	lastExplanation int64
 }
 
 func (t *homeworkTopic) hasPhoto() bool {
@@ -113,6 +117,7 @@ func (s *Session) homeworkIntent(parent context.Context, text, last string, hasP
 type homeworkReply struct {
 	topic                    *homeworkTopic
 	intent, status, question string
+	previousQuestion         string
 	analysis                 homework.Analysis
 	source                   string
 	changed, silent          bool
@@ -274,6 +279,9 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 	if !t.hasPhoto() {
 		return r, nil // No mutation, follow-up write or visual job without a photo.
 	}
+	// Consume the link on any intervening request, including a silent stop.
+	last := t.lastExplanation
+	t.lastExplanation = 0
 	switch intent {
 	case "ordinary", "clarify":
 		return r, nil
@@ -323,6 +331,12 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 		r.analysis = task.Analysis
 		r.source = homeworkSource(task)
 		r.question = text
+		if intent == "explain" && task.Status == homework.Ready {
+			if n := len(current.FollowUps); last != 0 && last == p.previousExplanation && n > 0 {
+				r.previousQuestion = current.FollowUps[n-1]
+			}
+			t.lastExplanation = p.id
+		}
 	}
 	return r, nil
 }
@@ -382,6 +396,10 @@ func (s *Session) streamHomeworkAnswer(rt *liveTurn, r homeworkReply) {
 			prompt += "只围绕 question，依据本题 analysis 中的题干、孩子作答、关键事实、判定和原因，用两三句解释当前这一步。保持数字和结论准确，不自行重算或引入其他题目。指代不明或依据不足就只问一个澄清问题。"
 			prompt += r.source
 			data["question"], data["analysis"] = r.question, r.analysis
+			if r.previousQuestion != "" {
+				prompt += "previous_question 是孩子的上一问，只用来理解指代。不能把它当作题干、作答或你上次讲过的内容。只回答当前的 question。"
+				data["previous_question"] = r.previousQuestion
+			}
 		case r.intent == "cancel":
 			prompt += "只说一句，当前检查已取消。"
 		case r.intent == "switch":
