@@ -213,7 +213,7 @@ func (s *Session) answerReminder(rt *liveTurn, plan reminderPlan) {
 		s.fail()
 		return
 	}
-	if !s.waitPrivateDrain(rt) || rt.ctx.Err() != nil {
+	if s.waitPlaybackDrain(rt.ctx, rt) != nil {
 		return
 	}
 	s.streamReply(rt, musicRoute{}, nil, func(ctx context.Context, emit func(string, []byte) error) error {

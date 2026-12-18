@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -87,6 +88,73 @@ func TestMemoryReconnectRestartAndDeviceIsolation(t *testing.T) {
 	got := memoryContext(t, next)
 	if !strings.Contains(got, "蓝色风筝") || !strings.Contains(got, "prior_session_memory") || strings.Contains(got, "未播秘密后半稿") {
 		t.Fatal("restore must include only evidenced text", got)
+	}
+}
+
+// Clearing memory hides the confirmation from subsequent prompts. Its
+// audio can still be in the player when the next utterance interrupts it.
+func TestMemoryClearWaitsForInterruptedConfirmation(t *testing.T) {
+	for _, client := range []string{"mac_native", tabletClient} {
+		t.Run(client, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := memoryServer(t, t.TempDir())
+				s := memorySession(t, server, memoryDeviceA)
+				s.rec.owner.ClientType = client
+				basis := "CoreAudio_dataPlayedBack"
+				if client == tabletClient {
+					s.wire = &tabletWire{}
+					basis = realtimestate.WeChatPlayback
+				}
+				rememberedTurn(s, "上一个故事", "旧故事内容", true)
+				if err := s.checkpointMemory(); err != nil {
+					t.Fatal(err)
+				}
+				clear := s.addTurn()
+				clear.turn.User = "清除聊天记忆"
+				if err := s.clearMemory(clear); err != nil {
+					t.Fatal(err)
+				}
+				clear.turn.Generated = "已清除"
+				clear.turn.Sent = 1440
+				clear.turn.Begun, clear.turn.Ended = true, true
+				clear.turn.SealForDrain()
+				next := s.addTurn()
+				defer next.cancel()
+				done := make(chan string, 1)
+				go func() {
+					text, err := s.settle(next.ctx, next)
+					if err != nil {
+						t.Error(err)
+					}
+					done <- text
+				}()
+				for _, state := range []string{"waiting", "progress", "played", "drained"} {
+					if state != "waiting" {
+						if err := s.receiveReceipt(map[string]any{"id": clear.turn.ID, "basis": basis, "completed": int64(1440), "accepted": int64(1440), "terminal": state}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					synctest.Wait()
+					if state != "drained" && len(done) != 0 {
+						t.Fatalf("new reply passed pending drain: %s", state)
+					}
+				}
+				select {
+				case text := <-done:
+					if text == "" || strings.Contains(text, "故事") || strings.Contains(text, "清除") {
+						t.Fatal("cleared conversation restored")
+					}
+				default:
+					t.Fatal("new reply stuck after drain")
+				}
+				if err := s.checkpointMemory(); err != nil {
+					t.Fatal(err)
+				}
+				if text := memoryContext(t, memorySession(t, server, memoryDeviceA)); strings.Contains(text, "故事") || strings.Contains(text, "清除") {
+					t.Fatal("late receipt restored cleared memory")
+				}
+			})
+		})
 	}
 }
 

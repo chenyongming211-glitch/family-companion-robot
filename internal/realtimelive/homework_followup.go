@@ -348,29 +348,12 @@ func (s *Session) answerHomework(rt *liveTurn, r homeworkReply) {
 			}
 		}
 	})
-	if !s.waitPrivateDrain(rt) {
+	if s.waitPlaybackDrain(rt.ctx, rt) != nil {
 		return
 	}
 	s.streamHomeworkAnswer(rt, r)
 }
-func (s *Session) waitPrivateDrain(rt *liveTurn) bool {
-	s.mu.Lock()
-	var drains []<-chan struct{}
-	for _, old := range s.history {
-		if old.turn.ID < rt.turn.ID && old.turn.DrainTarget != nil && !closed(old.turn.DrainDone) {
-			drains = append(drains, old.turn.DrainDone)
-		}
-	}
-	s.mu.Unlock()
-	for _, done := range drains {
-		select {
-		case <-rt.ctx.Done():
-			return false
-		case <-done:
-		}
-	}
-	return true
-}
+
 func (s *Session) streamHomeworkAnswer(rt *liveTurn, r homeworkReply) {
 	s.streamReply(rt, musicRoute{}, nil, func(ctx context.Context, emit func(string, []byte) error) error {
 		if r.analysis.Verdict != "" && (r.intent == "repeat" || r.status == homework.Retake) {

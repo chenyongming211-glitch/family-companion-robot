@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -66,6 +67,49 @@ func TestSealIncludesPacketAndRejectsLaterPacket(t *testing.T) {
 	}
 	s.cancel()
 }
+func TestPlaybackDrainCancellation(t *testing.T) {
+	for _, end := range []string{"turn", "session"} {
+		t.Run(end, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewSession(nil, Config{}, t.TempDir(), nil)
+				defer s.cancel()
+				old := s.addTurn()
+				old.turn.Begun = true
+				old.turn.Sent = 1440
+				old.turn.SealForDrain()
+				defer old.turn.MarkDrainDone()
+				next := s.addTurn()
+				ctx := next.ctx
+				cancel := next.cancel
+				if end == "session" {
+					// Keep the caller alive to isolate the session shutdown signal.
+					ctx = context.Background()
+					cancel = s.cancel
+				}
+				done := make(chan error, 1)
+				go func() { done <- s.waitPlaybackDrain(ctx, next) }()
+				synctest.Wait()
+				if len(done) != 0 {
+					t.Fatal("passed outstanding playback")
+				}
+				cancel()
+				synctest.Wait()
+				select {
+				case err := <-done:
+					if err != context.Canceled {
+						t.Fatal("cancellation claimed a completed drain")
+					}
+				default:
+					t.Fatal("cancellation left the reply waiting")
+				}
+				if closed(old.turn.DrainDone) {
+					t.Fatal("cancellation forged a receipt")
+				}
+			})
+		})
+	}
+}
+
 func TestSettleWaitsDrainBeforeRestoringContext(t *testing.T) {
 	server, _ := testSocket(t)
 	s := NewSession(server, Config{}, t.TempDir(), nil)

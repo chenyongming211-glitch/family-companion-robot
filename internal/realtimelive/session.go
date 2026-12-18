@@ -810,7 +810,39 @@ func (s *Session) listen() error {
 		}
 	}
 }
+
+// Clearing memory retires conversation content, not audio the terminal
+// still has to drain. Ordinary replies, homework and reminders must all
+// wait for the same playback receipts, independently of the memory floor.
+func (s *Session) waitPlaybackDrain(ctx context.Context, rt *liveTurn) error {
+	s.mu.Lock()
+	var drains []<-chan struct{}
+	for _, old := range s.history {
+		if old.turn.ID < rt.turn.ID && old.turn.DrainTarget != nil && !closed(old.turn.DrainDone) {
+			drains = append(drains, old.turn.DrainDone)
+		}
+	}
+	s.mu.Unlock()
+	for _, done := range drains {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.ctx.Done():
+			return s.ctx.Err()
+		case <-done:
+		}
+	}
+	return ctx.Err()
+}
+
 func (s *Session) settle(ctx context.Context, rt *liveTurn) (string, error) {
+	if err := s.waitPlaybackDrain(ctx, rt); err != nil {
+		return "", err
+	}
+	started := time.Now()
+	deadline := time.NewTimer(1200 * time.Millisecond)
+	defer deadline.Stop()
+	waiting := []<-chan struct{}{}
 	s.mu.Lock()
 	prior := []*liveTurn{}
 	for _, v := range s.history {
@@ -818,27 +850,6 @@ func (s *Session) settle(ctx context.Context, rt *liveTurn) (string, error) {
 			prior = append(prior, v)
 		}
 	}
-	drains := []<-chan struct{}{}
-	for _, v := range prior {
-		if v.turn.DrainTarget != nil && !closed(v.turn.DrainDone) {
-			drains = append(drains, v.turn.DrainDone)
-		}
-	}
-	s.mu.Unlock()
-	for _, ch := range drains {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-s.ctx.Done():
-			return "", s.ctx.Err()
-		case <-ch:
-		}
-	}
-	started := time.Now()
-	deadline := time.NewTimer(1200 * time.Millisecond)
-	defer deadline.Stop()
-	waiting := []<-chan struct{}{}
-	s.mu.Lock()
 	for _, v := range prior[max(0, len(prior)-realtimestate.RecentTurnLimit):] {
 		if v.asr != nil && !closed(v.asr.Done) {
 			waiting = append(waiting, v.asr.Done)
