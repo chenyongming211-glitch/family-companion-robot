@@ -207,7 +207,35 @@ export class Homework {
 
   stop(clear: boolean) {
     if (!this.available() || this.operation || this.draft || !this.current?.ref) return;
-    if (clear || this.current.status === "pending") this.send(clear ? "clear" : "cancel");
+    if (!clear) {
+      if (this.current.status === "pending") this.send("cancel");
+      return;
+    }
+
+    // Keep the displayed task fixed until the dialog closes. A spoken
+    // correction or cancellation invalidates this decision even at the same ref.
+    clearTimeout(this.timer);
+    const dialog = this.operation = {};
+    this.render();
+    const finish = (confirmed: boolean, failed = false) => {
+      if (this.operation !== dialog || !this.available()) return;
+      this.operation = undefined;
+      if (this.changed) return this.send("read", "题目有更新，未清除。正在查询…");
+      if (confirmed) return this.send("clear");
+      this.render(failed ? "未能打开确认窗口，未清除这道题。" : "");
+      this.scheduleRead();
+    };
+    try {
+      wx.showModal({
+        title: "清除这道题？",
+        content: "将删除云端保存的题图、口述补充、检查结果和相关追问。清除后无法恢复。",
+        cancelText: "保留", confirmText: "清除", confirmColor: "#a13d59",
+        success: (result: any) => finish(result?.confirm === true),
+        fail: () => finish(false, true),
+      });
+    } catch {
+      finish(false, true);
+    }
   }
 
   async check() {
@@ -237,7 +265,12 @@ export class Homework {
     this.render("未能准备照片，请更新微信或重拍。");
   }
 
-  private send(action: Action) {
+  private scheduleRead() {
+    if (this.changed) this.read();
+    else if (this.current?.status === "pending") this.timer = setTimeout(() => this.read(), 3000);
+  }
+
+  private send(action: Action, notice?: string) {
     clearTimeout(this.timer);
     this.changed = false;
     const op: { request?: any } = {};
@@ -252,7 +285,7 @@ export class Homework {
       header["X-Homework-Task"] = action.task;
       header["X-Homework-Request"] = action.request;
     }
-    this.render(action === "read" ? "正在查询…" : typeof action === "object" ? "正在提交…" : "正在处理…");
+    this.render(notice ?? (action === "read" ? "正在查询…" : typeof action === "object" ? "正在提交…" : "正在处理…"));
     const finish = (response?: any) => {
       if (this.operation !== op || !this.available()) return;
       this.operation = undefined;
@@ -314,8 +347,7 @@ export class Homework {
         this.render(notice);
       }
       // A voice change can race any request. Only a read may follow.
-      if (this.changed) this.read();
-      else if (this.current?.status === "pending") this.timer = setTimeout(() => this.read(), 3000);
+      this.scheduleRead();
     };
     try {
       op.request = wx.request({

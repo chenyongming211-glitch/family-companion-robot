@@ -218,15 +218,18 @@ final class HomeworkPanel: NSView {
         let alert = NSAlert()
         confirmation = alert
         alert.messageText = "清除这道题？"
-        alert.informativeText = "将删除这道题的云端题图、检查结果和关联追问。"
+        alert.informativeText = "将删除这道题的云端题图、口述补充、检查结果和关联追问。清除后无法恢复。"
         alert.addButton(withTitle: "保留")
         alert.addButton(withTitle: "清除")
         alert.beginSheetModal(for: window) { [weak self] answer in
             guard let self, self.flow.generation == token else { return }
             self.confirmation = nil
-            self.flow.finish()
-            if answer == .alertSecondButtonReturn { self.send(.clear(ref)) }
-            else { self.scheduleRead() }
+            if let action = self.flow.finishClear(ref, confirmed: answer == .alertSecondButtonReturn) {
+                if case .read = action { self.send(action, notice: "题目有更新，未清除。正在同步…") }
+                else { self.send(action) }
+            } else {
+                self.scheduleRead()
+            }
         }
     }
 

@@ -234,6 +234,13 @@ struct HomeworkFlow {
         return "题目状态已更新。新照片还没提交，确认后请点“\(checkTitle)”。"
     }
 
+    mutating func finishClear(_ ref: String, confirmed: Bool) -> HomeworkAction? {
+        finish()
+        guard confirmed else { return nil }
+        // A voice cancellation can change the task without changing its ref.
+        return nextRead() == .now ? .read : .clear(ref)
+    }
+
     mutating func confirmDraft() -> HomeworkAction? {
         guard !busy, let draft, canConfirmDraft else { return nil }
         if refreshPending {

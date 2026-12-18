@@ -658,6 +658,113 @@ test("real homework controls are distinct from the offline camera and require th
   assert.doesNotMatch(local, /checkHomework/);
 });
 
+test("clear confirmation keeps the preview on cancel and resumes pending checks", async t => {
+  const { p, connect, capture, removed } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  connect();
+  respond(empty);
+  await p.checkHomework();
+  const pending = uploaded(requests[0]);
+  respond(pending);
+  const photo = p.data.homeworkPhoto;
+  p.clearHomework();
+  assert.equal(requests.length, 0);
+  assert.match(modal.content, /云端.*题图.*检查结果.*追问/);
+  assert.equal(modal.cancelText, "保留");
+  assert.equal(modal.confirmText, "清除");
+  assert.ok(p.data.homeworkBusy);
+  const first = modal;
+  p.clearHomework();
+  assert.ok(modal === first, "a second tap must not replace the open dialog");
+  t.mock.timers.tick(4000);
+  assert.equal(requests.length, 0);
+  first.success({ cancel: true });
+  assert.equal(p.data.homeworkBusy, false);
+  assert.equal(p.data.homeworkPhoto, photo);
+  assert.ok(!removed.includes(photo));
+  t.mock.timers.tick(4000);
+  assert.deepEqual(requests.map(r => r.method), ["GET"]);
+  respond({ ...result, ...pending, status: "ready" });
+  p.clearHomework();
+  first.success({ confirm: true });
+  assert.equal(requests.length, 0);
+  modal.success({ confirm: true });
+  modal.success({ confirm: true });
+  assert.deepEqual(requests.map(r => r.method), ["DELETE"]);
+  assert.equal(requests[0].header["X-Homework-Base"], pending.ref);
+  respond(empty);
+  assert.ok(removed.includes(photo));
+});
+
+test("clear confirmation never applies to a spoken revision or cancellation", t => {
+  const { p, connect } = homeworkPage(t);
+  connect();
+  respond(result);
+  for (const next of [
+    { ...result, ref: "updated", version: 2, answer_source: "oral" },
+    { ...task, ref: "updated", version: 2, status: "canceled" },
+  ]) {
+    p.clearHomework();
+    assert.equal(requests.length, 0);
+    changed();
+    changed();
+    modal.success({ confirm: true });
+    assert.deepEqual(requests.map(r => r.method), ["GET"]);
+    assert.match(p.data.homeworkNote, /未清除/);
+    respond(next);
+    assert.equal(requests.length, 0);
+    assert.equal(p.data.homeworkStatus, next.status);
+  }
+  p.clearHomework();
+  modal.success({ confirm: true });
+  assert.equal(requests[0].method, "DELETE");
+  assert.equal(requests[0].header["X-Homework-Base"], "updated");
+  respond(empty);
+});
+
+test("clear confirmation expires on reconnect even with the same worksheet", t => {
+  const { p, connect } = homeworkPage(t);
+  connect();
+  respond(result);
+  p.clearHomework();
+  assert.equal(requests.length, 0);
+  const old = modal;
+  p.endCall();
+  listeners.Stop({});
+  connect(true, "e".repeat(32));
+  respond(result);
+  old.success({ confirm: true });
+  assert.equal(requests.length, 0);
+  assert.equal(p.data.homeworkStatus, "ready");
+  p.clearHomework();
+  storage = { ...storage, credential: "1".repeat(64) };
+  modal.success({ confirm: true });
+  assert.equal(requests.length, 0);
+  assert.equal(p.data.calling, false);
+});
+
+test("clear confirmation needs an explicit yes and can recover from dialog errors", t => {
+  const { p, connect } = homeworkPage(t);
+  connect();
+  respond(result);
+  for (const reply of [{}, { confirm: "true" }, { confirm: false }]) {
+    p.clearHomework();
+    assert.equal(requests.length, 0);
+    modal.success(reply);
+    assert.equal(p.data.homeworkBusy, false);
+  }
+  p.clearHomework();
+  modal.fail();
+  assert.match(p.data.homeworkNote, /未清除/);
+  t.mock.method(platform, "showModal", () => { throw Error("dialog unavailable"); });
+  p.clearHomework();
+  assert.match(p.data.homeworkNote, /未清除/);
+  assert.equal(p.data.homeworkBusy, false);
+  assert.equal(p.data.homeworkStatus, "ready");
+  assert.equal(requests.length, 0);
+});
+
 test("homework preview must load before the child can submit the photo", async t => {
   const { p, capture, connect, reads } = homeworkPage(t);
   p.takeHomework();
@@ -997,6 +1104,7 @@ test("confirm just the rotated draft once, poll pending, show oral provenance, c
   assert.equal(requests[0].header["X-Homework-Base"], "canceled_" + revised.ref);
   respond(next);
   p.clearHomework();
+  modal.success({ confirm: true });
   assert.equal(requests[0].method, "DELETE");
   assert.equal(requests[0].data, undefined);
   assert.equal(requests[0].header["X-Homework-Base"], next.ref);
@@ -1287,6 +1395,7 @@ test("malformed provenance, invalid results and wrong cancellation or clear repl
   p.refreshHomework();
   respond(result);
   p.clearHomework();
+  modal.success({ confirm: true });
   respond(result);
   assert.equal(p.data.homeworkStatus, "");
 });
@@ -1569,6 +1678,7 @@ test("the same version cannot keep a missing or conflicting photo, even after ca
     assert.equal(p.data.homeworkCurrent, true, mode);
     assert.equal(requests.length, 0);
     p.clearHomework();
+    modal.success({ confirm: true });
     assert.equal(requests[0].method, "DELETE");
     assert.equal(requests[0].header["X-Homework-Base"], sent.ref);
     respond(empty);
