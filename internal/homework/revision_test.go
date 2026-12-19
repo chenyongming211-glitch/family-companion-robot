@@ -103,6 +103,10 @@ func TestRevisionGatewayTimeout(t *testing.T) {
 	if err := s.Complete(family, next.Ref, a, failure); err != nil {
 		t.Fatal(err)
 	}
+	// Reopening also maps interrupted pending work to unknown.
+	if live, err := s.Current(family); err != nil || live.Ref != next.Ref || live.Status != Unknown {
+		t.Fatal("oral revision did not become unknown before reopening")
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
