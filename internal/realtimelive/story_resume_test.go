@@ -2,8 +2,12 @@ package realtimelive
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"familyrobot/internal/realtimestate"
@@ -146,4 +150,102 @@ func TestStoryInterruptionResume(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Private speech is excluded from conversation history, but not from the
+// device's playback queue. Keep this check independent of the ASR wait.
+func TestStoryWaitsForPrivateDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewSession(nil, Config{}, t.TempDir(), nil)
+		defer s.cancel()
+		old := s.addTurn()
+		old.homeworkAllowed = func() bool { return true }
+		old.turn.Begun, old.turn.Sent = true, 1440
+		old.turn.SealForDrain()
+		next := s.addTurn()
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.settle(next.ctx, next)
+			done <- err
+		}()
+		synctest.Wait()
+		if len(done) != 0 {
+			t.Error("ignored outstanding private playback drain")
+		}
+		s.mu.Lock()
+		old.turn.MarkDrainDone()
+		s.mu.Unlock()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A long homework exchange must not displace the preceding story's delayed
+// playback transcript.
+func TestStoryAfterPrivateTurns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const heard, unplayed = "小熊推开了门。", "窗台上藏着银哨子。"
+		s := NewSession(nil, Config{}, t.TempDir(), nil)
+		defer s.cancel()
+		topic := &homeworkTopic{}
+		story := rememberedTurn(s, "讲个小熊故事", heard+unplayed, false)
+		story.homeworkFor = topic // Ordinary chat with the homework panel open.
+		story.turn.Completed = 8 * 1440
+		story.turn.SealForDrain()
+		story.turn.MarkDrainDone()
+		story.asr = &OutputASR{Done: make(chan struct{})}
+
+		for i := range realtimestate.RecentTurnLimit {
+			last := rememberedTurn(s, "", "", true)
+			last.homeworkAllowed = func() bool { return true }
+			if i%2 == 0 {
+				last.homeworkFor = topic // Homework and reminder replies share the privacy guard.
+			}
+		}
+		next := s.addTurn()
+		done := make(chan string, 1)
+		go func() {
+			text, err := s.settle(next.ctx, next)
+			if err != nil {
+				t.Error(err)
+			}
+			done <- text
+		}()
+		synctest.Wait()
+		if len(done) != 0 {
+			t.Error("private replies displaced the story transcript wait")
+		}
+		s.mu.Lock()
+		story.turn.Tracker.Add(map[string]any{"sentence_id": 1, "sentence_end": true, "words": []any{
+			map[string]any{"text": heard, "begin_time": 0, "end_time": 200},
+		}}, 300)
+		s.mu.Unlock()
+		close(story.asr.Done)
+		text := <-done
+		if !strings.Contains(text, heard) || strings.Contains(text, unplayed) {
+			t.Error("resume context did not preserve only the confirmed story opening")
+		}
+
+		events, err := os.ReadFile(filepath.Join(s.directory, "events.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []int64
+		for _, line := range strings.Split(strings.TrimSpace(string(events)), "\n") {
+			var event struct {
+				Event string
+				ID    int64
+			}
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Event == "settled_playback" {
+				ids = append(ids, event.ID)
+			}
+		}
+		if len(ids) != 1 || ids[0] != story.turn.ID {
+			t.Errorf("expected only the ordinary story in playback history, got IDs %v", ids)
+		}
+	})
 }

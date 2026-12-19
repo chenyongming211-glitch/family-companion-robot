@@ -850,9 +850,11 @@ func (s *Session) settle(ctx context.Context, rt *liveTurn) (string, error) {
 	defer deadline.Stop()
 	waiting := []<-chan struct{}{}
 	s.mu.Lock()
+	// Private replies share the player but never the conversation history.
+	// Filter before limiting the ASR wait and recording settled playback.
 	prior := []*liveTurn{}
 	for _, v := range s.history {
-		if v != rt && v.turn.ID >= s.memoryFloor {
+		if v != rt && v.turn.ID >= s.memoryFloor && v.homeworkAllowed == nil {
 			prior = append(prior, v)
 		}
 	}
@@ -882,7 +884,7 @@ waitLoop:
 	turns := []*realtimestate.Turn{}
 	records := []map[string]any{}
 	for _, v := range prior {
-		if !v.media && v.homeworkAllowed == nil {
+		if !v.media {
 			turns = append(turns, v.turn)
 		}
 	}
