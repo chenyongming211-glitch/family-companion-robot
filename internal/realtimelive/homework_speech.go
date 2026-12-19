@@ -104,7 +104,9 @@ func (s *Session) explainHomework(store *homework.Store, job homeworkJob) {
 				s.mu.Unlock()
 				break
 			}
-			_ = s.interruptInputLocked(pending, "homework_ready", nil)
+			// End the panel's thinking state now. The replacement has no
+			// turn until its first packet and might never start.
+			_ = s.interruptInputLocked(pending, "homework_withdrawn", nil)
 			continue
 		}
 		rt = s.newLiveTurn(0, time.Now())

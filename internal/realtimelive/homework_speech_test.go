@@ -646,6 +646,35 @@ func TestHomeworkSpeechSupersedesPending(t *testing.T) {
 	}
 }
 
+func TestHomeworkSpeechInterruptedHandoff(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		for _, action := range []string{"clear", "model_error"} {
+			t.Run(terminal+"/"+action, func(t *testing.T) {
+				h := guidanceClient(t, terminal)
+				h.do(h.request("POST", "/homework", ""), 200)
+				call := nextHomeworkCall(t, h.calls, hwFirst)
+				h.ask("explain", "private-讲讲这一步")
+				h.classify("private-讲讲这一步", "explain")
+				h.privateReply()
+				call.result <- homeworkHint
+				voice := h.speech() // First hint claimed but not yet audible.
+				if action == "clear" {
+					h.do(h.request("DELETE", "/homework", homeworkRef(call.ref)), 200)
+					h.waitStatus("empty")
+				} else {
+					voice.Close()
+					h.playback(homework.Unknown)
+				}
+				if got := strings.Join(h.statusFrames(), ","); got != "listening,thinking,homework_idle" {
+					t.Fatalf("interrupted handoff left the client thinking: %s", got)
+				}
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
+	}
+}
+
 func TestHomeworkProgressRequiresClaim(t *testing.T) {
 	h := guidanceClient(t, "mac")
 	h.do(h.request("POST", "/homework", ""), 200)
