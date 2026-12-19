@@ -24,6 +24,7 @@ type liveTurn struct {
 	homeworkAllowed         func() bool    // Shared privacy guard for homework and reminder speech.
 	homeworkBegan           chan struct{}
 	homeworkReceipt         chan struct{} // A direct reply can be withdrawn until played.
+	homeworkPendingProgress bool          // The first hint may replace this reply before begin.
 	homeworkOpening         []rune        // Session.mu; short echo reference, never a transcript.
 	homeworkPlayed          bool          // Session.mu; lease valid at the terminal receipt.
 	media                   bool          // Session.mu; media never supplies spoken text.
@@ -302,6 +303,11 @@ func (s *Session) interruptFrom(expected *liveTurn, source string) error {
 
 func (s *Session) interruptInput(expected *liveTurn, source string, input *pendingInput) error {
 	s.mu.Lock()
+	return s.interruptInputLocked(expected, source, input)
+}
+
+// Takes ownership of Session.mu and releases it on every return path.
+func (s *Session) interruptInputLocked(expected *liveTurn, source string, input *pendingInput) error {
 	if source == "device_abort" {
 		s.discardInputLocked()
 	}

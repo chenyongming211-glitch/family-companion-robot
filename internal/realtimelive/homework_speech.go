@@ -48,6 +48,14 @@ func (s *Session) homeworkPlayerIdleLocked() bool {
 	return true
 }
 
+func (s *Session) pendingHomeworkProgressLocked(topic *homeworkTopic) *liveTurn {
+	rt := s.output
+	if s.lastInput != nil || rt == nil || rt.homeworkFor != topic || !rt.homeworkPendingProgress || rt.turn.Begun {
+		return nil
+	}
+	return rt
+}
+
 func (s *Session) explainHomework(store *homework.Store, job homeworkJob) {
 	topic := s.homeworkTopic.Load()
 	if topic == nil || topic.ref != job.ref || topic.scope != job.scope || topic.canceled {
@@ -67,7 +75,8 @@ func (s *Session) explainHomework(store *homework.Store, job homeworkJob) {
 	var rt *liveTurn
 	for allowed() {
 		s.mu.Lock()
-		if !s.homeworkIdleLocked() {
+		pending := s.pendingHomeworkProgressLocked(topic)
+		if pending == nil && !s.homeworkIdleLocked() {
 			s.mu.Unlock()
 			select {
 			case <-s.ctx.Done():
@@ -86,6 +95,16 @@ func (s *Session) explainHomework(store *homework.Store, job homeworkJob) {
 				s.checkHomeworkSpeech(job.ctx, topic)
 				return
 			}
+			continue
+		}
+		if pending != nil {
+			// Only a claimed hint may replace progress. Keep the final
+			// check and cut atomic with the first packet.
+			if !allowed() {
+				s.mu.Unlock()
+				break
+			}
+			_ = s.interruptInputLocked(pending, "homework_ready", nil)
 			continue
 		}
 		rt = s.newLiveTurn(0, time.Now())

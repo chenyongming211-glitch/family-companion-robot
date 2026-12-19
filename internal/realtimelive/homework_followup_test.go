@@ -106,6 +106,11 @@ func (h *homeworkSpeechClient) play(ws *websocket.Conn) *liveTurn {
 	h.t.Helper()
 	sendHomeworkAudio(h.t, ws, 1, true)
 	id, n := h.readAudio("end")
+	return h.confirmPlayed(id, n)
+}
+
+func (h *homeworkSpeechClient) confirmPlayed(id, n int64) *liveTurn {
+	h.t.Helper()
 	s := h.session
 	s.mu.Lock()
 	rt := s.output

@@ -7,6 +7,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"familyrobot/internal/homework"
 )
 
 const inputPCMLimit = 16000 * 2 * 25
@@ -718,6 +720,7 @@ func (s *Session) promoteInputLocked(p *pendingInput, text string, fields map[st
 	} else {
 		rt.homeworkFor = private.topic
 		rt.homeworkReceipt = make(chan struct{})
+		rt.homeworkPendingProgress = private.status == homework.Pending && private.intent != "resubmit"
 		rt.homeworkAllowed = func() bool { return rt.homeworkFor.ctx.Err() == nil && s.homeworkActive() }
 	}
 	anchorLocked := ""

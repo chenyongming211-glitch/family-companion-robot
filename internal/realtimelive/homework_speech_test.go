@@ -572,6 +572,131 @@ func TestHomeworkSpeechMemoryIsolation(t *testing.T) {
 	}
 }
 
+func TestHomeworkProgressEligibility(t *testing.T) {
+	s := NewSession(nil, Config{}, t.TempDir(), nil)
+	defer s.cancel()
+	old := s.addTurn()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	topic := &homeworkTopic{}
+	old.homeworkFor = topic
+	if s.pendingHomeworkProgressLocked(topic) != nil {
+		t.Fatal("ordinary reply eligible for replacement")
+	}
+	old.homeworkPendingProgress = true
+	if s.pendingHomeworkProgressLocked(topic) != old {
+		t.Fatal("unspoken progress not eligible")
+	}
+	if s.pendingHomeworkProgressLocked(&homeworkTopic{}) != nil {
+		t.Fatal("different worksheet eligible for replacement")
+	}
+	s.lastInput = &pendingInput{}
+	if s.pendingHomeworkProgressLocked(topic) != nil {
+		t.Fatal("progress replaced during new input")
+	}
+	s.lastInput = nil
+	old.turn.Begun = true
+	if s.pendingHomeworkProgressLocked(topic) != nil {
+		t.Fatal("started reply eligible for replacement")
+	}
+}
+
+func TestHomeworkSpeechSupersedesPending(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		t.Run(terminal, func(t *testing.T) {
+			h := guidanceClient(t, terminal)
+			first := h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+			panel := h.revision("correction", oralSix, homework.OralAnswer)
+			call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+			h.ask("progress", "private-检查好了吗")
+			h.classify("private-检查好了吗", "progress")
+			// Hold the model's first audio packet until the analysis finishes.
+			_, data := h.privateReply()
+			s := h.session
+			s.mu.Lock()
+			old := s.output
+			s.mu.Unlock()
+			if old == nil || data["status"] != homework.Pending {
+				t.Fatal("missing in-flight progress reply")
+			}
+			answer := homeworkHint
+			answer.Answer, answer.Verdict, answer.Hint = "6", homework.VerdictCorrect, "private-答对了"
+			call.result <- answer
+			h.waitStatus(homework.Ready)
+			select {
+			case <-old.done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("saved correction blocked behind unspoken progress")
+			}
+			hint := h.play(h.speech())
+			task := h.playback(homework.Played)
+			s.mu.Lock()
+			if !old.turn.Cut || old.turn.Begun || old.turn.Sent != 0 || old.homeworkPlayed || hint.turn.ID <= old.turn.ID {
+				t.Error("obsolete progress played or its turn was reused")
+			}
+			s.mu.Unlock()
+			if task.Ref != call.ref || task.PhotoID != first.Token || task.Analysis != answer || len(h.calls) != 0 {
+				t.Fatal("handoff changed or rechecked the corrected worksheet")
+			}
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
+func TestHomeworkProgressRequiresClaim(t *testing.T) {
+	h := guidanceClient(t, "mac")
+	h.do(h.request("POST", "/homework", ""), 200)
+	call := nextHomeworkCall(t, h.calls, hwFirst)
+	h.ask("explain", "private-讲一下")
+	h.classify("private-讲一下", "explain")
+	voice, _ := h.privateReply()
+	// A notification alone is not proof that a playable result exists.
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	h.session.explainHomework(h.service().store, homeworkJob{ctx: ctx, ref: call.ref, scope: h.scope, session: h.session})
+	h.session.mu.Lock()
+	active := h.session.output != nil && h.session.output.ctx.Err() == nil
+	h.session.mu.Unlock()
+	if !active || ctx.Err() != nil {
+		t.Fatal("unclaimable result displaced the pending reply")
+	}
+	h.play(voice)
+	call.result <- homeworkHint
+	h.play(h.speech())
+	h.playback(homework.Played)
+	h.disconnect()
+	h.noPrivateRecords()
+}
+
+func TestHomeworkSpeechKeepsStartedProgress(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		t.Run(terminal, func(t *testing.T) {
+			h := guidanceClient(t, terminal)
+			h.do(h.request("POST", "/homework", ""), 200)
+			call := nextHomeworkCall(t, h.calls, hwFirst)
+			h.ask("repeat", "private-再说一遍")
+			h.classify("private-再说一遍", "repeat")
+			voice, data := h.privateReply()
+			if data["status"] != homework.Pending {
+				t.Fatal("expected progress while waiting for analysis")
+			}
+			sendHomeworkAudio(t, voice, 1, true)
+			id, n := h.readAudio("end")
+			const question = "请拍清题目的第二个数。"
+			call.result <- homework.Analysis{Verdict: homework.VerdictInsufficient, Reason: "private-看不清", Clarification: question}
+			h.waitStatus(homework.Retake)
+			h.confirmPlayed(id, n)
+			h.play(h.expectSpeech(question))
+			h.playback(homework.Played)
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
 func TestHomeworkSpeechDefersFirstPacket(t *testing.T) {
 	h := newHomeworkSpeechClient(t, "C", true)
 	h.submit(homeworkHint)
