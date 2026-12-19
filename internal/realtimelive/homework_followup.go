@@ -337,8 +337,23 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 			}
 			t.lastExplanation = p.id
 		}
+	} else {
+		r.source = homeworkProgressSource(task)
 	}
 	return r, nil
+}
+
+func homeworkProgressSource(task homework.Task) string {
+	switch {
+	case task.OralCondition != "" && task.OralAnswer != "":
+		return "你说的条件和答案"
+	case task.OralCondition != "":
+		return "题图和你补充的条件"
+	case task.OralAnswer != "":
+		return "你说的答案"
+	default:
+		return "题图"
+	}
 }
 
 func homeworkRequestID() string {
@@ -419,12 +434,12 @@ func (s *Session) streamHomeworkAnswer(rt *liveTurn, r homeworkReply) {
 			prompt += "只请孩子说清楚要问哪一步、要检查的具体新答案或补充条件，还是想聊别的。"
 		default:
 			data["status"] = r.status
-			prompt += "只说明本次检查状态，不猜题或给结论。"
+			prompt += "这次检查的是「" + r.source + "」。自然点明材料来源和当前进度，不复述内容、猜题或给结论。"
 			switch r.status {
 			case homework.Unknown:
-				prompt += "只说这次结果还无法确认，没有自动重试。不要催孩子重复提交。"
+				prompt += "这次结果还无法确认，没有自动重试。不要催孩子重复提交。"
 			case homework.Failed:
-				prompt += "告诉孩子这次检查没成功，想重试可以明确说“请用原图再检查一次”。不能说已经重试。"
+				prompt += "告诉孩子这次检查没成功，想重试可以明确说“请按刚才的材料再检查一次”。重试会沿用原图，如有口述补充也会保留。不能说已经重试。"
 			default:
 				prompt += "按 status 说一句话。pending 正在检查，ready 已有结果，retake 还需要补充信息或补拍。"
 			}

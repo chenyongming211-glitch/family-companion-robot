@@ -153,3 +153,73 @@ func TestHomeworkGuidanceRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestHomeworkGuidanceMaterial(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		for _, tc := range []struct{ revision, text, source, status string }{
+			{"", "", "题图", homework.Ready},
+			{homework.OralAnswer, oralSix, "你说的答案", homework.Unknown},
+			{homework.OralCondition, "private-补充分成四组，请再查", "题图和你补充的条件", homework.Retake},
+			{homework.OralCondition, "private-分成四组，请重查", "你说的条件和答案", homework.Failed},
+		} {
+			t.Run(terminal+"/"+tc.status, func(t *testing.T) {
+				h := guidanceClient(t, terminal)
+				analyze := h.service().analyze
+				h.service().analyze = func(ctx context.Context, s *homework.Store, scope homework.Scope, ref homework.Ref) (homework.Analysis, error) {
+					a, err := analyze(ctx, s, scope, ref)
+					if ref.Version == 2 && tc.status == homework.Unknown {
+						return homework.Analysis{}, homework.ErrVisionUnknown
+					}
+					return a, err
+				}
+				var panel map[string]any
+				if tc.revision == "" {
+					panel = h.do(h.request("POST", "/homework", ""), 200)
+				} else {
+					h.submit(homeworkHint)
+					h.play(h.speech())
+					h.playback(homework.Played)
+					if tc.status == homework.Failed {
+						// An earlier spoken answer survives a later condition-only edit.
+						oral := h.revision("answer", oralSix, homework.OralAnswer)
+						nextHomeworkCall(t, h.calls, oral["request_id"].(string)).result <- homeworkHint
+						h.play(h.speech())
+						h.playback(homework.Played)
+					}
+					panel = h.revision("revision", tc.text, tc.revision)
+				}
+				call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+				check := func(intent, status string) {
+					t.Helper()
+					prompt := h.guidance(intent, "private-查好了吗", status)
+					if !strings.Contains(prompt, "检查的是「"+tc.source+"」") {
+						t.Fatalf("%s: wrong material for %s", status, tc.source)
+					}
+					if status == homework.Failed && !strings.Contains(prompt, "口述补充也会保留") {
+						t.Fatal("retry guidance lost the earlier oral answer")
+					}
+					if h.waitStatus(status)["ref"] != panel["ref"] || len(h.calls) != 0 {
+						t.Fatal("status inquiry changed or resubmitted the worksheet")
+					}
+				}
+				check("explain", homework.Pending)
+				switch tc.status {
+				case homework.Ready:
+					call.result <- homeworkHint
+					h.play(h.speech())
+					h.playback(homework.Played)
+				case homework.Retake:
+					call.result <- homework.Analysis{Verdict: homework.VerdictInsufficient, Reason: "private-模糊", Clarification: "请拍清题目。"}
+					h.play(h.expectSpeech("请拍清题目。"))
+					h.playback(homework.Played)
+				default:
+					call.result <- homework.Analysis{}
+					h.waitStatus(tc.status)
+				}
+				check("progress", tc.status)
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
+	}
+}
