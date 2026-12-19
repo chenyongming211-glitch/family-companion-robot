@@ -189,9 +189,9 @@ func TestHomeworkGuidanceMaterial(t *testing.T) {
 					panel = h.revision("revision", tc.text, tc.revision)
 				}
 				call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
-				check := func(intent, status string) {
+				check := func(intent, text, status string) {
 					t.Helper()
-					prompt := h.guidance(intent, "private-查好了吗", status)
+					prompt := h.guidance(intent, text, status)
 					if !strings.Contains(prompt, "检查的是「"+tc.source+"」") {
 						t.Fatalf("%s: wrong material for %s", status, tc.source)
 					}
@@ -202,7 +202,8 @@ func TestHomeworkGuidanceMaterial(t *testing.T) {
 						t.Fatal("status inquiry changed or resubmitted the worksheet")
 					}
 				}
-				check("explain", homework.Pending)
+				check("explain", "private-可以讲了吗", homework.Pending)
+				check("repeat", "private-再说一次", homework.Pending)
 				switch tc.status {
 				case homework.Ready:
 					call.result <- homeworkHint
@@ -216,7 +217,7 @@ func TestHomeworkGuidanceMaterial(t *testing.T) {
 					call.result <- homework.Analysis{}
 					h.waitStatus(tc.status)
 				}
-				check("progress", tc.status)
+				check("progress", "private-查好了吗", tc.status)
 				h.disconnect()
 				h.noPrivateRecords()
 			})
