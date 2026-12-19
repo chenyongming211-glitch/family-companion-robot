@@ -81,6 +81,49 @@ func TestRevisionPhotoAndEvidence(t *testing.T) {
 	}
 }
 
+func TestRevisionGatewayTimeout(t *testing.T) {
+	dir := t.TempDir()
+	s := openTasks(t, dir)
+	first := acceptTask(t, s, family, submission(t))
+	if err := s.Complete(family, first.Ref, result("6"), nil); err != nil {
+		t.Fatal(err)
+	}
+	req := revision(first.Ref, "changed", OralAnswer, "我改成五支")
+	next := acceptTask(t, s, family, req)
+	v, err := NewVision("wss://"+testWorkspace, testVisionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	v.client.Transport = visionTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		return visionResponse(http.StatusGatewayTimeout, visionBody(correctPaper)), nil
+	})
+	a, failure := v.AnalyzeStored(t.Context(), s, family, next.Ref)
+	if err := s.Complete(family, next.Ref, a, failure); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openTasks(t, dir)
+	got, err := s.Current(family)
+	if err != nil || got.Ref != next.Ref || got.Status != Unknown || got.OralAnswer != req.Question ||
+		got.PhotoID != first.PhotoID || got.Analysis != (Analysis{}) || got.Playback != "" {
+		t.Fatalf("expected unresolved oral revision after reopening, got %q", got.Status)
+	}
+	if dup, jpeg, err := s.Accept(family, req); err != nil || dup.Ref != next.Ref || dup.Status != Unknown || jpeg != nil {
+		t.Fatal("duplicate request issued a new analysis after gateway timeout")
+	}
+	if _, err := v.AnalyzeStored(t.Context(), s, family, next.Ref); !errors.Is(err, ErrStale) || calls != 1 {
+		t.Fatal("unresolved revision resubmitted without an explicit retry")
+	}
+	retry := acceptTask(t, s, family, revision(next.Ref, "retry", Recalculate, ""))
+	if retry.OralAnswer != req.Question || retry.PhotoID != first.PhotoID {
+		t.Fatal("explicit recheck lost the oral answer or the original photo")
+	}
+}
+
 func TestRevisionPending(t *testing.T) {
 	s := openTasks(t, t.TempDir())
 	base := acceptTask(t, s, family, submission(t))

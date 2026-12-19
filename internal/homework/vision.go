@@ -176,7 +176,13 @@ func (v *Vision) analyzeJPEG(ctx context.Context, jpeg []byte, question, source 
 		return Analysis{}, visionError(ctx, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+		// Only a completed response can supply a judgment.
+	case http.StatusAccepted, http.StatusBadGateway, http.StatusGatewayTimeout:
+		// Work may have started even though the final result never arrived.
+		return Analysis{}, ErrVisionUnknown
+	default:
 		return Analysis{}, ErrVisionFailed
 	}
 	const maxResponse = 64 << 10

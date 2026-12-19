@@ -52,9 +52,9 @@ function progress(r: any, action: Action, base?: string): Progress | undefined {
       if (r.verdict !== "insufficient" || typeof r.clarification !== "string" || !r.clarification.trim()) return;
       message = "需要补充信息（" + source + "）\n" + r.clarification;
       break;
-    case "unknown": message = "上次检查结果未知，没有自动重试。"; break;
+    case "unknown": message = "检查结果未知（" + source + "）。没有自动重试。"; break;
     case "failed":
-      message = photo_id ? "这次没能完成检查。题图还在，没有自动重试。" : "这次没能完成检查。无法确认题图，请重新拍题。";
+      message = photo_id ? "没能完成检查（" + source + "）。题图还在，没有自动重试。" : "这次没能完成检查。无法确认题图，请重新拍题。";
       break;
     case "canceled": message = "已停止检查。"; break;
     default: return;

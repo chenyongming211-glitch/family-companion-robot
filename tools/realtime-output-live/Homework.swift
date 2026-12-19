@@ -171,9 +171,9 @@ struct HomeworkResult: Decodable {
             let title = ["correct": "做对了", "incorrect": "再检查一下", "partial": "有一部分做对了", "unanswered": "作答区是空白，先想一想"]
             return (title[verdict ?? ""] ?? "提示") + "（\(source)）\n" + (hint ?? "")
         case .retake: return "需要补充信息（\(source)）\n" + (clarification ?? "")
-        case .unknown: return "上次检查结果未确认，没有自动重试。"
+        case .unknown: return "检查结果未确认（\(source)）。没有自动重试。"
         case .failed:
-            return hasPhotoMarker ? "这次没能完成检查。题图还在，没有自动重试。" : "这次没能完成检查。无法确认题图，请重新选图。"
+            return hasPhotoMarker ? "没能完成检查（\(source)）。题图还在，没有自动重试。" : "这次没能完成检查。无法确认题图，请重新选图。"
         case .canceled: return "检查已取消。可以换题或清除这道题。"
         }
     }

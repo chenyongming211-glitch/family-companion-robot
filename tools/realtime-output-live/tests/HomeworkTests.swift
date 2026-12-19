@@ -73,6 +73,11 @@ import FoundationNetworking
             let incomplete = try HomeworkResult.parse(withFields(retakeData, fields))
             let material = fields["answer_source"] == nil
                 ? (fields["oral_condition"] == nil ? "题图" : "题图和你补充的条件") : source
+            let unknown = try HomeworkResult.parse(withFields(response("unknown"), fields))
+            check(!unknown.poll && unknown.message == "检查结果未确认（\(material)）。没有自动重试。", "unresolved \(material)")
+            let retained = try withFields(response("failed"), ["photo_id": String(repeating: "a", count: 32)])
+            let failed = try HomeworkResult.parse(withFields(retained, fields))
+            check(!failed.poll && failed.message == "没能完成检查（\(material)）。题图还在，没有自动重试。", "failed \(material)")
             let blank = try withFields(response("ready", verdict: "unanswered", hint: "先画几个圈？"), fields)
             if fields["answer_source"] == nil {
                 let result = try HomeworkResult.parse(blank)

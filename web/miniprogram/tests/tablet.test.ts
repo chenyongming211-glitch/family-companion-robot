@@ -1708,6 +1708,31 @@ test("failed checks distinguish a retained photo from missing material without r
   assert.equal(requests.length, 0);
 });
 
+test("unresolved checks identify the current material and only refresh on request", t => {
+  const { p, connect } = homeworkPage(t);
+  connect();
+  for (const [fields, source] of [
+    [{}, "题图"],
+    [{ oral_condition: true }, "题图和你补充的条件"],
+    [{ answer_source: "oral" }, "你说的答案"],
+    [{ answer_source: "oral", oral_condition: true }, "你说的条件和答案"],
+  ] as const) {
+    respond({ ...task, ...fields, status: "unknown" });
+    assert.equal(p.data.homeworkNote, "检查结果未知（" + source + "）。没有自动重试。");
+    t.mock.timers.tick(5000);
+    assert.equal(requests.length, 0);
+    p.refreshHomework();
+    assert.equal(requests[0].method, "GET");
+    respond({ ...task, ...fields, status: "failed" });
+    assert.equal(p.data.homeworkNote, "没能完成检查（" + source + "）。题图还在，没有自动重试。");
+    t.mock.timers.tick(5000);
+    assert.equal(requests.length, 0);
+    p.refreshHomework();
+    assert.equal(requests[0].method, "GET");
+  }
+  respond(empty);
+});
+
 test("a missing uncanceled original can still be replaced", async t => {
   const { p, connect, capture } = homeworkPage(t);
   connect();
