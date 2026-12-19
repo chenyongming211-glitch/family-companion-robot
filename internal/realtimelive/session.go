@@ -929,9 +929,9 @@ func currentTurnInput(text string) string {
 
 // The reply prompt carries a compact projection of the played turns, not the
 // ledger's playback evidence. The schema note sits next to that projection so
-// the model reads position and said_openings correctly instead of treating a
+// the model reads position and the excerpts correctly instead of treating a
 // fully played clip as a finished task or restarting a line it already used.
-const compactStateNote = "以上对话记录是精简投影：recent_turns 按时间排列，user 是用户原话，assistant_spoken_prefix 是该轮实际播出的开头文字（可能有识别误差或不完整）；position=complete 表示整段播完，candidate 表示只说了一部分，unknown 表示无法判断；interrupted=true 表示被打断。说过的内容不要用相同开头重新起头，也不要复述已经讲过的段落；用户要求继续时，从停下的地方往下讲；如果用户询问的是上述对话记录里已经聊过的内容，直接根据对话记录回答，不要为此发起联网搜索。\n"
+const compactStateNote = "以上对话记录是精简投影：recent_turns 按时间排列，user 是用户原话，assistant_spoken_prefix 是已播记录的开头，有 assistant_spoken_tail 时它是已播记录的末段，中间有省略。记录可能有识别误差或不完整。position=complete 表示整段播完，candidate 表示只说了一部分，unknown 表示无法判断；interrupted=true 表示被打断。说过的内容不要用相同开头重新起头，也不要复述已经讲过的段落；用户要求继续时，参考已播记录的末段自然衔接，位置不明就简短确认，不编造断点；如果用户询问的是上述对话记录里已经聊过的内容，直接根据对话记录回答，不要为此发起联网搜索。\n"
 
 // The trailing turn input must stay last: it is the only line that names what
 // this turn has to answer, and every earlier line is background.

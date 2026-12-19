@@ -35,7 +35,7 @@ func TestComposeReplyPromptOmitsEmptyTurnInput(t *testing.T) {
 // the fields it does carry and the one rule the old dump could not state: do not
 // restart with an opening or a passage that was already used.
 func TestComposeReplyPromptExplainsCompactState(t *testing.T) {
-	for _, required := range []string{"精简投影", "assistant_spoken_prefix", "position=complete", "candidate", "interrupted", "不要复述"} {
+	for _, required := range []string{"精简投影", "assistant_spoken_prefix", "assistant_spoken_tail", "中间有省略", "position=complete", "candidate", "interrupted", "不要复述"} {
 		if !strings.Contains(compactStateNote, required) {
 			t.Fatalf("state note must explain %q: %s", required, compactStateNote)
 		}

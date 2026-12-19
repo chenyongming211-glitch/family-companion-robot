@@ -14,6 +14,23 @@ import (
 	"familyrobot/internal/speakerlive"
 )
 
+func TestStoryLongPlaybackCleared(t *testing.T) {
+	s := memorySession(t, memoryServer(t, t.TempDir()), memoryDeviceA)
+	rememberedTurn(s, "讲故事", "旧开头"+strings.Repeat("雨", 600)+"旧末段", true)
+	clear := s.addTurn()
+	raw, err := s.settle(clear.ctx, clear)
+	if err != nil || !strings.Contains(raw, "旧末段") {
+		t.Fatalf("missing story ending before clear, err=%v", err)
+	}
+	if err := s.clearMemory(clear); err != nil {
+		t.Fatal(err)
+	}
+	clean := s.currentMemoryContext(raw)
+	if strings.Contains(clean, "旧末段") || strings.Contains(clean, "旧开头") {
+		t.Error("story excerpt survived memory clear")
+	}
+}
+
 // Exercise the real listener, interruption, playback and reply prompt paths.
 // The ASR words, audio, device receipts and provider responses are synthetic.
 func TestStoryInterruptionResume(t *testing.T) {
@@ -22,7 +39,7 @@ func TestStoryInterruptionResume(t *testing.T) {
 	const question = "等一下，为什么天会黑"
 	const answer = "因为地球在自转。"
 	for _, client := range []string{"mac_native", tabletClient} {
-		for _, scene := range []string{"partial", "unknown", "background", "echo"} {
+		for _, scene := range []string{"partial", "unknown", "background", "echo", "long"} {
 			t.Run(client+"/"+scene, func(t *testing.T) {
 				server := memoryServer(t, t.TempDir())
 				basis := "CoreAudio_dataPlayedBack"
@@ -68,9 +85,14 @@ func TestStoryInterruptionResume(t *testing.T) {
 					r.final(t, item, text)
 					r.sync(t)
 				}
-				// Only the opening is aligned to confirmed samples. Without words
-				// even that opening must stay unknown, despite the draft.
-				story := echoOutput(t, r, opening+unplayed, 4)
+				// Only the spoken part is aligned to confirmed samples.
+				// Without words the position must stay unknown despite the draft.
+				spoken := opening
+				const last = "小熊走到了河对岸。"
+				if scene == "long" {
+					spoken += strings.Repeat("森林里飘起了雪花。", 70) + last
+				}
+				story := echoOutput(t, r, spoken+unplayed, 4)
 				receipt(story.turn.ID, 4*1440, "progress")
 				for range 4 {
 					if ok, err := r.s.binary(story, make([]byte, 2880)); err != nil || !ok {
@@ -80,7 +102,7 @@ func TestStoryInterruptionResume(t *testing.T) {
 				r.s.mu.Lock()
 				story.turn.User = "讲个小熊故事"
 				if scene != "unknown" {
-					story.turn.Tracker.Add(map[string]any{"sentence_id": 1, "sentence_end": true, "words": []any{map[string]any{"text": opening, "begin_time": 0, "end_time": 200}}}, 300)
+					story.turn.Tracker.Add(map[string]any{"sentence_id": 1, "sentence_end": true, "words": []any{map[string]any{"text": spoken, "begin_time": 0, "end_time": 200}}}, 300)
 				}
 				r.s.mu.Unlock()
 				receipt(story.turn.ID, 6*1440, "progress")
@@ -126,6 +148,9 @@ func TestStoryInterruptionResume(t *testing.T) {
 					case prompt := <-prompts:
 						if strings.Contains(prompt, unplayed) || strings.Contains(prompt, "电视里说打折了") || strings.Contains(prompt, opening) != (scene != "unknown") {
 							t.Errorf("wrong played story at %s", step)
+						}
+						if scene == "long" && !strings.Contains(prompt, last) {
+							t.Errorf("lost the end of the played story at %s", step)
 						}
 						if step == "resume" && (!strings.Contains(prompt, question) || !strings.Contains(prompt, answer)) {
 							t.Error("lost played side question")

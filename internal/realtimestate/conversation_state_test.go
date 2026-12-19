@@ -91,6 +91,49 @@ func TestConversationStateCopiesNoTextOutsideTurns(t *testing.T) {
 	}
 }
 
+func TestConversationStateLongPlayback(t *testing.T) {
+	// Use multibyte characters and distinct markers to expose byte slicing
+	// and accidental use of the unplayed end of the generated script.
+	const start, middle, end = "小熊醒了。", "山脚有一棵老树。", "小熊捡到一枚银币。"
+	heard := start + strings.Repeat("甲", 300) + middle + strings.Repeat("乙", 300) + end
+	partial := partialTurn(2, "后来呢", heard)
+	partial.Generated = heard + "后面还有未播出的结局。"
+	partial.Cut = true
+	unknown := NewTurn(3)
+	unknown.Generated = heard
+	unknown.User = "再讲一遍"
+	exact := strings.Repeat("海", conversationStateTextRunes-1) + "🌊"
+	raw := ConversationStateFor([]*Turn{
+		completeTurn(1, "讲个故事", heard), partial, unknown,
+		completeTurn(4, "接着讲", exact),
+	})
+	_, turns := decodeState(t, raw)
+	for i, position := range []string{"complete", "candidate"} {
+		turn := turns[i].(map[string]any)
+		first, _ := turn["assistant_spoken_prefix"].(string)
+		last, _ := turn["assistant_spoken_tail"].(string)
+		if !strings.HasPrefix(first, start) || !strings.HasSuffix(last, end) ||
+			!strings.HasPrefix(heard, first) || !strings.HasSuffix(heard, last) {
+			t.Errorf("%s lost the actual opening or last evidenced words", position)
+		}
+		if len([]rune(first+last)) > conversationStateTextRunes || strings.Contains(first+last, middle) {
+			t.Errorf("%s exceeded the spoken excerpt budget", position)
+		}
+		if turn["position"] != position {
+			t.Errorf("excerpt changed the playback status of %s", position)
+		}
+	}
+	if turns[1].(map[string]any)["interrupted"] != true || strings.Contains(raw, "后面还有") {
+		t.Error("cut was lost or unplayed draft escaped")
+	}
+	if turn := turns[2].(map[string]any); turn["assistant_spoken_prefix"] != nil || turn["assistant_spoken_tail"] != nil || turn["position"] != "unknown" {
+		t.Error("unknown playback acquired spoken words")
+	}
+	if turn := turns[3].(map[string]any); turn["assistant_spoken_prefix"] != exact || turn["assistant_spoken_tail"] != nil {
+		t.Error("split a reply that fits the limit")
+	}
+}
+
 func TestConversationStateKeepsCutMark(t *testing.T) {
 	cut := completeTurn(1, "讲个故事", "小兔走进森林。")
 	cut.Cut = true

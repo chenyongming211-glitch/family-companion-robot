@@ -21,6 +21,7 @@ type StateTurn struct {
 	ID                    int64   `json:"id"`
 	User                  string  `json:"user"`
 	AssistantSpokenPrefix *string `json:"assistant_spoken_prefix"`
+	AssistantSpokenTail   string  `json:"assistant_spoken_tail,omitempty"`
 	Position              string  `json:"position"`
 	Interrupted           bool    `json:"interrupted,omitempty"`
 }
@@ -50,12 +51,23 @@ func ConversationStateFor(turns []*Turn) string {
 			user = "[原始语音已交给模型，文字转写尚未就绪]"
 		}
 		var spoken *string
+		var tail string
 		if evidence.SpokenText != nil {
-			if text := strings.TrimSpace(clipRunes(*evidence.SpokenText, conversationStateTextRunes)); text != "" {
+			if text := strings.TrimSpace(*evidence.SpokenText); text != "" {
+				// Share the original budget between the opening and the last
+				// evidenced words. Never take a suffix from an unplayed draft.
+				if runes := []rune(text); len(runes) > conversationStateTextRunes {
+					const half = conversationStateTextRunes / 2
+					text = string(runes[:half])
+					tail = string(runes[len(runes)-half:])
+				}
 				spoken = &text
 			}
 		}
-		state.RecentTurns = append(state.RecentTurns, StateTurn{ID: turn.ID, User: user, AssistantSpokenPrefix: spoken, Position: position, Interrupted: turn.Cut})
+		state.RecentTurns = append(state.RecentTurns, StateTurn{
+			ID: turn.ID, User: user, AssistantSpokenPrefix: spoken, AssistantSpokenTail: tail,
+			Position: position, Interrupted: turn.Cut,
+		})
 	}
 	return marshalPython(state, false)
 }
