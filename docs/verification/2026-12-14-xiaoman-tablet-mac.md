@@ -596,6 +596,12 @@ Mac 走回环 `/reminders`，携带该终端的原生凭据和设备号。平板
 - 当前 `main` 在云端 Node.js 22.18.0 下执行小程序 `npm ci --ignore-scripts`、`npm test`、`npm run typecheck` 和 `npm run build`。自动化测试 304 项全部通过，类型检查、构建和原生产物校验通过，依赖审计无漏洞报告。
 - 本轮只验证构建产物和隔离测试，不代表微信真机显示、拍照清晰度、前台提醒或实际播报。Mac AppKit 窗口构建需要 macOS 图形工具链，云端不把 Linux 环境结果冒充 Mac 编译或真人听感。
 
+### 12 月 20 日 Swift 客户端桥接回归
+
+- 云端 Swift 6.1.2 以 Swift 5 模式分别编译 `Homework.swift` 与 `tests/HomeworkTests.swift`，作业请求、版本、来源和结果状态通过 266 项检查。
+- 同样编译 `Reminders.swift` 与 `tests/ReminderTests.swift`，提醒的授权、领取、播放回执、确认、补听和恢复通过 67 项检查。
+- 这些是 Linux 可移植业务桥接检查，不包含 AppKit 窗口、macOS 系统语音、真人收音或外放。现场和 macOS 图形工具链仍按计划待验。
+
 ### 下一步接入顺序
 
 - T7 已补齐隔离验收流程。下一步按[验收步骤](2026-12-16-xiaoman-reminder-check.md)分别核对正式模型的语义、实际说出的内容和双端听感。具备交付条件前不向孩子承诺到点提醒。T6 真实模型续讲、本人打断和旁音对照仍待验。T5 新判题提示仍需按[判题复核步骤](2026-12-17-xiaoman-grading-check.md)验证真实模型，分别记录读错题、读错手写答案、计算或判断错误。
