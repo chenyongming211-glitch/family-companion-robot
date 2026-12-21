@@ -21,11 +21,11 @@ func beginNativeClear(t *testing.T, h *toolHarness, old *toolPeer) {
 	toolCall(t, old, "clear-parent", "clear-call", "conversation_clear_records", "{}")
 }
 
-func prepareNativeClear(t *testing.T, h *toolHarness, old *toolPeer, frames int) {
+func startNativeClearAutoListen(t *testing.T, h *toolHarness, old *toolPeer) {
 	t.Helper()
 	// A write on the device socket does not order injected provider events on
 	// the other socket. Force mode updates to acknowledge both starts before
-	// supplying transcripts, ending in the same auto mode as the scenario.
+	// supplying input, ending in the same auto mode as the scenario.
 	for _, mode := range []string{"manual", "auto"} {
 		h.device.send(t, map[string]any{"type": "listen", "state": "start", "mode": mode})
 		update := old.want(t, "session.update")["session"].(map[string]any)
@@ -33,6 +33,11 @@ func prepareNativeClear(t *testing.T, h *toolHarness, old *toolPeer, frames int)
 			t.Fatal("start barrier did not acknowledge requested mode", update)
 		}
 	}
+}
+
+func prepareNativeClear(t *testing.T, h *toolHarness, old *toolPeer, frames int) {
+	t.Helper()
+	startNativeClearAutoListen(t, h, old)
 	old.send(t, map[string]any{"type": "conversation.item.input_audio_transcription.completed", "item_id": "secret", "transcript": "private-before-clear"})
 	h.device.want(t, "stt")
 	old.send(t, map[string]any{"type": "conversation.item.input_audio_transcription.completed", "item_id": "clear", "transcript": "请清空本设备对话记录"})
@@ -349,7 +354,7 @@ func TestClearOldSnapshotACKCannotReleaseNewInput(t *testing.T) {
 func TestClearNewNativeGenerationDoesNotInheritRetiredResponseIDs(t *testing.T) {
 	h := newToolHarness(t, false)
 	old, _ := h.model(t)
-	h.device.send(t, map[string]any{"type": "listen", "state": "start", "mode": "auto"})
+	startNativeClearAutoListen(t, h, old)
 	old.send(t, map[string]any{"type": "input_audio_buffer.committed", "item_id": "secret"})
 	old.send(t, map[string]any{"type": "conversation.item.input_audio_transcription.completed", "item_id": "secret", "transcript": "private-before-clear"})
 	h.device.want(t, "stt")
