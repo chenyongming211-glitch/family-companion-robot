@@ -739,7 +739,7 @@ func TestHomeworkSplitPlaybackAtCapture(t *testing.T) {
 	const prior = "private-为什么要除以四？"
 	for _, terminal := range []string{"mac", "tablet"} {
 		for _, source := range []string{"revision", "explanation"} {
-			for _, split := range []string{"joined", "breath", "three", "restart", "middle-restart", "preview-only"} {
+			for _, split := range []string{"already-played", "joined", "breath", "three", "restart", "middle-restart", "preview-only"} {
 				t.Run(terminal+"/"+source+"/"+split, func(t *testing.T) {
 					h := guidanceClient(t, terminal)
 					ref := h.submit(homeworkHint)
@@ -761,8 +761,13 @@ func TestHomeworkSplitPlaybackAtCapture(t *testing.T) {
 					}
 					sendHomeworkAudio(t, ws, 1, true)
 					id, n := h.readAudio("end")
-					h.capture("first")
-					h.confirmPlayed(id, n)
+					if split == "already-played" {
+						h.confirmPlayed(id, n)
+						h.capture("first")
+					} else {
+						h.capture("first")
+						h.confirmPlayed(id, n)
+					}
 					if err := h.session.previewInput(map[string]any{"item_id": "first", "text": first}); err != nil {
 						t.Fatal(err)
 					}
@@ -791,11 +796,11 @@ func TestHomeworkSplitPlaybackAtCapture(t *testing.T) {
 						h.final("end", "")
 					}
 					last, previous := "homework", ""
-					keptFirst := split == "joined" || split == "breath" || split == "three"
-					if source == "revision" && keptFirst {
+					startedBeforeReceipt := split == "joined" || split == "breath" || split == "three"
+					if source == "revision" && startedBeforeReceipt {
 						last = "none" // The older hint belongs to another version.
 					}
-					if source == "explanation" && !keptFirst {
+					if source == "explanation" && !startedBeforeReceipt {
 						previous = prior
 					}
 					req, data := h.nextRequest()
