@@ -108,16 +108,13 @@ func TestConversationStateLongPlayback(t *testing.T) {
 		completeTurn(4, "接着讲", exact),
 	})
 	_, turns := decodeState(t, raw)
+	words := []rune(heard)
 	for i, position := range []string{"complete", "candidate"} {
 		turn := turns[i].(map[string]any)
 		first, _ := turn["assistant_spoken_prefix"].(string)
 		last, _ := turn["assistant_spoken_tail"].(string)
-		if !strings.HasPrefix(first, start) || !strings.HasSuffix(last, end) ||
-			!strings.HasPrefix(heard, first) || !strings.HasSuffix(heard, last) {
-			t.Errorf("%s lost the actual opening or last evidenced words", position)
-		}
-		if len([]rune(first+last)) > conversationStateTextRunes || strings.Contains(first+last, middle) {
-			t.Errorf("%s exceeded the spoken excerpt budget", position)
+		if first != string(words[:256]) || last != string(words[len(words)-256:]) {
+			t.Errorf("%s must retain the first and last 256 evidenced characters", position)
 		}
 		if turn["position"] != position {
 			t.Errorf("excerpt changed the playback status of %s", position)
