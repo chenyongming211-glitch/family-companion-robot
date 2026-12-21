@@ -16,11 +16,25 @@ const inputPCMLimit = 16000 * 2 * 25
 const inputItemLimit = 64
 const inputTextLimit = 4096
 
+type homeworkCapture struct {
+	homeworkLast        string
+	previousExplanation int64 // Candidate turn ID at capture, checked against the private task later.
+	homeworkPending     bool
+}
+
+// Playback belongs to the first retained clause. A check in progress during
+// either clause still counts when deciding whether to submit the same work.
+func (first homeworkCapture) withTail(tail homeworkCapture) homeworkCapture {
+	first.homeworkPending = first.homeworkPending || tail.homeworkPending
+	return first
+}
+
 // Only the current capture and one confirmed input awaiting classification
 // may retain PCM. Retired entries are bounded item-ID
 // tombstones so late provider events cannot be reassigned to the next capture.
 // Session.mu owns all fields. Observer PCM is a different owned allocation.
 type pendingInput struct {
+	homeworkCapture
 	id                                    int64
 	item                                  string
 	start                                 int64
@@ -37,9 +51,6 @@ type pendingInput struct {
 	matchedEchoPreview                    bool               // An earlier preview matched this capture's playing output.
 	homeworkEcho                          *[sha256.Size]byte // Matched private preview only, until this input retires.
 	homework                              *homeworkTopic     // Snapshot at VAD open, never rebound by a late final.
-	homeworkLast                          string
-	previousExplanation                   int64 // Candidate turn ID at capture, checked against the private task later.
-	homeworkPending                       bool
 	reminderReady                         bool
 	proposal                              *reminderProposal
 	cancelIntent                          context.CancelFunc
@@ -55,7 +66,7 @@ type pendingInput struct {
 	carryFrom                             *pendingInput
 	carryText                             string
 	carryPCM                              []byte
-	carryHomeworkPending                  bool // Follows validated carryText, never an unconfirmed preview.
+	carryHomework                         homeworkCapture // Follows validated carryText, never an unconfirmed preview.
 }
 
 func (p *pendingInput) playbackOverlap() bool {
@@ -105,7 +116,7 @@ func (p *pendingInput) clearCarryLocked() {
 	clear(p.carryPCM)
 	p.carryPCM = nil
 	p.carryText = ""
-	p.carryHomeworkPending = false
+	p.carryHomework = homeworkCapture{}
 }
 
 func retireInputLocked(p *pendingInput) {
@@ -251,7 +262,7 @@ func (s *Session) startInput(event map[string]any) error {
 	if carryFrom != nil {
 		p.carryText, carryFrom.carryText = carryFrom.carryText, ""
 		p.carryPCM, carryFrom.carryPCM = carryFrom.carryPCM, nil
-		p.carryHomeworkPending, carryFrom.carryHomeworkPending = carryFrom.carryHomeworkPending, false
+		p.carryHomework, carryFrom.carryHomework = carryFrom.carryHomework, homeworkCapture{}
 	}
 	p.reminderReady = s.reminderReady
 	if n := len(s.history); p.reminderReady && s.proposal != nil && n > 0 {
@@ -267,12 +278,11 @@ func (s *Session) startInput(event map[string]any) error {
 	}
 	if topic != nil {
 		p.homeworkLast = s.lastPlaybackLocked(topic)
-		// Only the immediately preceding, fully played turn can supply a
-		// reference. A receipt during a split utterance cannot grant it later.
+		// Capture independently until the final decides whether this clause
+		// continues the previous one or replaces it.
 		if n := len(s.history); n > 0 {
 			prev := s.history[n-1]
-			if prev.homeworkFor == topic && prev.homeworkPlayed &&
-				(carryFrom == nil || carryFrom.previousExplanation == prev.turn.ID) {
+			if prev.homeworkFor == topic && prev.homeworkPlayed {
 				p.previousExplanation = prev.turn.ID
 			}
 		}
@@ -479,7 +489,7 @@ func (s *Session) finishInput(event map[string]any) error {
 		// empty second transcript. Promote the already-validated first clause
 		// instead of dropping the user's whole sentence.
 		text = p.carryText
-		p.homeworkPending = p.carryHomeworkPending
+		p.homeworkCapture = p.carryHomework
 		meaningful = true
 		p.hadPreview = true
 		if len(p.carryPCM) > 0 {
@@ -611,8 +621,12 @@ func (s *Session) finishInput(event map[string]any) error {
 			if restarted {
 				cur.clearCarryLocked()
 			}
+			if cur.carryText == "" {
+				cur.carryHomework = p.homeworkCapture
+			} else {
+				cur.carryHomework = cur.carryHomework.withTail(p.homeworkCapture)
+			}
 			cur.carryText = joined
-			cur.carryHomeworkPending = cur.carryHomeworkPending || p.homeworkPending
 			if len(cur.carryPCM)+len(p.pcm)+len(cur.pcm) <= inputPCMLimit {
 				cur.carryPCM = append(cur.carryPCM, p.pcm...)
 			}
@@ -648,7 +662,7 @@ func (s *Session) finishInput(event map[string]any) error {
 		var restarted bool
 		text, restarted = joinCarriedText(p.carryText, text)
 		if !restarted {
-			p.homeworkPending = p.homeworkPending || p.carryHomeworkPending
+			p.homeworkCapture = p.carryHomework.withTail(p.homeworkCapture)
 			if len(p.carryPCM) > 0 && len(p.carryPCM)+len(p.pcm) <= inputPCMLimit {
 				// clearCarryLocked wipes the prefix buffer after the join.
 				p.pcm = slices.Concat(p.carryPCM, p.pcm)

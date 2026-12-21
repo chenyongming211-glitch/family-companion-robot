@@ -176,7 +176,7 @@ func (h *homeworkSpeechClient) explainQuestion(item, question, previous string) 
 	h.checkExplanation(question, previous)
 }
 
-func (h *homeworkSpeechClient) checkExplanation(question, previous string) {
+func (h *homeworkSpeechClient) checkExplanation(question, previous string) map[string]any {
 	h.t.Helper()
 	req, data := h.nextRequest()
 	prompt := req.settings["instructions"].(string)
@@ -192,6 +192,7 @@ func (h *homeworkSpeechClient) checkExplanation(question, previous string) {
 		h.t.Fatal("unexpected question context, instructions or tools")
 	}
 	h.play(req.upstream)
+	return object(data["analysis"])
 }
 
 func TestHomeworkConsecutiveQuestions(t *testing.T) {
@@ -729,6 +730,93 @@ func TestHomeworkFollowUpPlaybackAtCapture(t *testing.T) {
 	h.decide(req.upstream, `{"intent":"progress"}`, "completed")
 	ws, _ := h.privateReply()
 	h.play(ws)
+}
+
+// A receipt can arrive between the opening words and a pause. Classification
+// and the preceding question must both follow the words that actually survive.
+func TestHomeworkSplitPlaybackAtCapture(t *testing.T) {
+	const first = "private-那这一步"
+	const prior = "private-为什么要除以四？"
+	for _, terminal := range []string{"mac", "tablet"} {
+		for _, source := range []string{"revision", "explanation"} {
+			for _, split := range []string{"joined", "breath", "three", "restart", "middle-restart", "preview-only"} {
+				t.Run(terminal+"/"+source+"/"+split, func(t *testing.T) {
+					h := guidanceClient(t, terminal)
+					ref := h.submit(homeworkHint)
+					h.play(h.speech())
+					h.playback(homework.Played)
+					var ws *websocket.Conn
+					if source == "revision" {
+						panel := h.revision("answer", oralSix, homework.OralAnswer)
+						call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+						ref = call.ref
+						revised := homeworkHint
+						revised.Answer, revised.Verdict, revised.Hint = "6", "correct", "private-结果正确"
+						call.result <- revised
+						ws = h.speech()
+					} else {
+						h.ask("why", prior)
+						h.classify(prior, "explain")
+						ws, _ = h.privateReply()
+					}
+					sendHomeworkAudio(t, ws, 1, true)
+					id, n := h.readAudio("end")
+					h.capture("first")
+					h.confirmPlayed(id, n)
+					if err := h.session.previewInput(map[string]any{"item_id": "first", "text": first}); err != nil {
+						t.Fatal(err)
+					}
+					tail, want := "怎么验算？", first+"，怎么验算？"
+					switch split {
+					case "breath":
+						tail, want = "", first
+					case "preview-only":
+						tail, want = "private-能再讲一下吗？", "private-能再讲一下吗？"
+					case "restart", "middle-restart":
+						tail, want = first+"怎么验算？", first+"怎么验算？"
+					}
+					h.capture("tail")
+					if split != "preview-only" {
+						h.final("first", first)
+					}
+					third := split == "three" || split == "middle-restart"
+					if third {
+						if err := h.session.previewInput(map[string]any{"item_id": "tail", "text": tail}); err != nil {
+							t.Fatal(err)
+						}
+						h.capture("end")
+					}
+					h.final("tail", tail)
+					if third {
+						h.final("end", "")
+					}
+					last, previous := "homework", ""
+					keptFirst := split == "joined" || split == "breath" || split == "three"
+					if source == "revision" && keptFirst {
+						last = "none" // The older hint belongs to another version.
+					}
+					if source == "explanation" && !keptFirst {
+						previous = prior
+					}
+					req, data := h.nextRequest()
+					if len(data) != 2 || data["current_request"] != want || data["last_playback"] != last {
+						t.Fatalf("wrong capture context: got playback %v, want %s, text matches %t", data["last_playback"], last, data["current_request"] == want)
+					}
+					h.decide(req.upstream, `{"intent":"explain"}`, "completed")
+					analysis := h.checkExplanation(want, previous)
+					if source == "revision" && (analysis["answer"] != "6" || analysis["verdict"] != "correct") {
+						t.Fatal("follow-up explained the old answer")
+					}
+					task, err := h.service().store.Current(h.scope)
+					if err != nil || task.Ref != ref || len(h.calls) != 0 {
+						t.Fatal("follow-up changed the checked answer")
+					}
+					h.disconnect()
+					h.noPrivateRecords()
+				})
+			}
+		}
+	}
 }
 
 func TestHomeworkFollowUpFailedCancel(t *testing.T) {
