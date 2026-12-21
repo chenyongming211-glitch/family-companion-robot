@@ -262,7 +262,7 @@ final class HomeworkPanel: NSView {
         guard !flow.busy else { return }
         poll?.cancel()
         let token = flow.begin()
-        render(notice ?? actionMessage(action))
+        render(notice ?? flow.actionMessage(action))
         do {
             let req = try endpoint.request(action)
             request = session.dataTask(with: req) { [weak self] data, reply, error in
@@ -283,16 +283,6 @@ final class HomeworkPanel: NSView {
             }
             request?.resume()
         } catch { failure(error, action: action) }
-    }
-
-    private func actionMessage(_ action: HomeworkAction) -> String {
-        switch action {
-        case .submit: return "正在提交题图…"
-        case .cancel: return "正在取消检查…"
-        case .clear: return "正在清除题目…"
-        case .read where flow.draft != nil: return "正在核对题目，新照片还没提交…"
-        case .read: return flow.message ?? "正在读取检查进度…"
-        }
     }
 
     private func failure(_ error: Error, action: HomeworkAction) {

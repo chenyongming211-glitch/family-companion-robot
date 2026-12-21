@@ -222,7 +222,7 @@ import FoundationNetworking
             let initial = panel.begin()
             check(panel.receive(old, for: initial) && panel.message == old.message, "original result visible")
             let inFlight = panel.begin()
-            check(panel.message?.contains("进度") == true, "refresh hides previous verdict")
+            check(panel.actionMessage(.read) == "正在同步检查进度…", "refresh hides previous verdict")
             check(panel.nextRead(changed: true) == .none && panel.nextRead(changed: true) == .none,
                   "coalesce spoken changes during refresh")
             check(panel.receive(old, for: inFlight), "accept receipt before refresh")
@@ -269,8 +269,12 @@ import FoundationNetworking
         check(flow.nextRead() == .now, "read after upload")
         let followUp = flow.begin()
         check(flow.receive(pending, for: followUp) && flow.nextRead() == .poll, "resume normal polling")
+        let ordinaryPoll = flow.begin()
+        check(flow.actionMessage(.read) == pending.message, "ordinary poll keeps the progress source")
+        check(flow.receive(pending, for: ordinaryPoll), "complete ordinary poll")
         flow.prepareDraft(bytes, newQuestion: false)
         check(flow.nextRead(changed: true) == .none, "pause polling for draft")
+        check(flow.actionMessage(.read).contains("还没提交"), "draft verification never implies an upload")
         flow.discardDraft()
         check(flow.nextRead() == .now, "read after discarding draft")
 

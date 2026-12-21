@@ -239,6 +239,16 @@ struct HomeworkFlow {
         return "题目状态已更新。新照片还没提交，确认后请点“\(checkTitle)”。"
     }
 
+    func actionMessage(_ action: HomeworkAction) -> String {
+        switch action {
+        case .submit: return "正在提交题图…"
+        case .cancel: return "正在取消检查…"
+        case .clear: return "正在清除题目…"
+        case .read where draft != nil: return "正在核对题目，新照片还没提交…"
+        case .read: return message ?? "正在读取检查进度…"
+        }
+    }
+
     mutating func finishClear(_ ref: String, confirmed: Bool) -> HomeworkAction? {
         finish()
         guard confirmed else { return nil }
