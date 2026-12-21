@@ -3,6 +3,7 @@ package realtimelive
 import (
 	"context"
 	"crypto/sha256"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -649,7 +650,8 @@ func (s *Session) finishInput(event map[string]any) error {
 		if !restarted {
 			p.homeworkPending = p.homeworkPending || p.carryHomeworkPending
 			if len(p.carryPCM) > 0 && len(p.carryPCM)+len(p.pcm) <= inputPCMLimit {
-				p.pcm = append(p.carryPCM, p.pcm...)
+				// clearCarryLocked wipes the prefix buffer after the join.
+				p.pcm = slices.Concat(p.carryPCM, p.pcm)
 			}
 		}
 	}

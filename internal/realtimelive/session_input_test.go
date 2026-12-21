@@ -1,6 +1,7 @@
 package realtimelive
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"familyrobot/internal/speakerlive"
@@ -611,6 +612,51 @@ func TestInputAdmissionPreviewAfterStopCutsBeforeFinal(t *testing.T) {
 			defer r.s.mu.Unlock()
 			if r.s.output == nil || r.s.output.turn.ID != id || r.s.output.turn.Cut || r.primary.Load() != 1 {
 				t.Fatal("retired preview cut the accepted output")
+			}
+		})
+	}
+}
+
+func TestInputAdmissionJoinedAudioSurvivesCarryCleanup(t *testing.T) {
+	for _, spare := range []int{0, 200 * 32} {
+		t.Run(fmt.Sprintf("spare-%d", spare), func(t *testing.T) {
+			r := newAdmissionRig(t)
+			var got []byte
+			r.s.generate = func(ctx context.Context, id int64, _ string, pcm []byte, _ func(string, []byte) error) error {
+				got = bytes.Clone(pcm)
+				r.generated <- id
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			r.event(t, "input_audio_buffer.speech_started", "first", map[string]any{"audio_start_ms": 0})
+			r.preview(t, "first", "text", "继续刚才")
+			r.event(t, "input_audio_buffer.speech_stopped", "first", map[string]any{"audio_end_ms": 800})
+			r.event(t, "input_audio_buffer.speech_started", "tail", map[string]any{"audio_start_ms": 820})
+			r.final(t, "first", "继续刚才")
+			r.sync(t)
+
+			// Control spare capacity independently of Go's allocator and
+			// distinguish the two clauses in the otherwise uniform fixture.
+			first := bytes.Repeat([]byte{17}, 800*32)
+			r.s.mu.Lock()
+			p := r.s.lastInput
+			if p == nil || len(p.carryPCM) != len(first) {
+				r.s.mu.Unlock()
+				t.Fatal("first clause was not carried")
+			}
+			p.carryPCM = make([]byte, len(first), len(first)+spare)
+			copy(p.carryPCM, first)
+			prefix := p.carryPCM
+			r.s.mu.Unlock()
+			r.event(t, "input_audio_buffer.speech_stopped", "tail", map[string]any{"audio_end_ms": 1020})
+			r.final(t, "tail", "那个故事")
+			r.expectGenerated(t)
+			want := append(first, bytes.Repeat([]byte{42}, 200*32)...)
+			if !bytes.Equal(got, want) {
+				t.Fatalf("joined PCM corrupted: got %d bytes, want both clauses intact (%d bytes)", len(got), len(want))
+			}
+			if !bytes.Equal(prefix, make([]byte, len(prefix))) {
+				t.Fatal("temporary prefix audio was not cleared")
 			}
 		})
 	}

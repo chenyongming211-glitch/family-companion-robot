@@ -197,7 +197,7 @@ func TestHomeworkRevisionSplitAcrossCompletion(t *testing.T) {
 			{"two-tails", retry, "", retry, homework.Recalculate, true, false, false},
 			{"middle-joined", prefix, "再检查一下", prefix + "，再检查一下", homework.Recalculate, true, false, false},
 			{"new-answer", "private-这道题", "我改成每组六支了", "private-这道题，我改成每组六支了", homework.OralAnswer, false, false, true},
-			{"discarded-preview", retry, restart, restart, homework.Recalculate, false, true, true},
+			{"discarded-preview", retry, "private-帮我重新算一遍", "private-帮我重新算一遍", homework.Recalculate, false, true, true},
 			{"restart", retry, restart, restart, homework.Recalculate, false, false, true},
 			{"middle-restart", retry, restart, restart, homework.Recalculate, true, false, true},
 		} {
