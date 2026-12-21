@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"familyrobot/internal/homework"
 )
@@ -177,6 +179,97 @@ func TestHomeworkRevisionInFlight(t *testing.T) {
 	}
 	h.disconnect()
 	h.noPrivateRecords()
+}
+
+// A provider split can straddle the instant the visual worker finishes.
+// The child's original request must not turn into a second paid check.
+func TestHomeworkRevisionSplitAcrossCompletion(t *testing.T) {
+	const prefix = "private-请按原来的材料"
+	const retry = prefix + "再检查一下"
+	const restart = retry + "吧"
+	for _, terminal := range []string{"mac", "tablet"} {
+		for _, tc := range []struct {
+			name, first, tail, want, intent string
+			third, dropFirst, newCheck      bool
+		}{
+			{"joined", prefix, "再检查一下", prefix + "，再检查一下", homework.Recalculate, false, false, false},
+			{"breath", retry, "", retry, homework.Recalculate, false, false, false},
+			{"two-tails", retry, "", retry, homework.Recalculate, true, false, false},
+			{"middle-joined", prefix, "再检查一下", prefix + "，再检查一下", homework.Recalculate, true, false, false},
+			{"new-answer", "private-这道题", "我改成每组六支了", "private-这道题，我改成每组六支了", homework.OralAnswer, false, false, true},
+			{"discarded-preview", retry, restart, restart, homework.Recalculate, false, true, true},
+			{"restart", retry, restart, restart, homework.Recalculate, false, false, true},
+			{"middle-restart", retry, restart, restart, homework.Recalculate, true, false, true},
+		} {
+			t.Run(terminal+"/"+tc.name, func(t *testing.T) {
+				h := guidanceClient(t, terminal)
+				h.do(h.request("POST", "/homework", ""), 200)
+				call := nextHomeworkCall(t, h.calls, hwFirst)
+				preview := func(item, text string) {
+					t.Helper()
+					h.capture(item)
+					if err := h.session.previewInput(map[string]any{"item_id": item, "text": text}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				preview("first", tc.first)
+				call.result <- homeworkHint
+				h.waitStatus(homework.Ready)
+				deadline := time.Now().Add(3 * time.Second)
+				for h.service().pending.Load() != nil {
+					if time.Now().After(deadline) {
+						t.Fatal("visual worker did not finish")
+					}
+					runtime.Gosched()
+				}
+
+				if tc.third {
+					preview("tail", "嗯")
+				} else {
+					h.capture("tail")
+				}
+				if !tc.dropFirst {
+					h.final("first", tc.first)
+				}
+				if tc.third {
+					h.capture("end")
+				}
+				h.final("tail", tc.tail)
+				if tc.third {
+					h.final("end", "")
+				}
+				h.classify(tc.want, tc.intent)
+				codes := strings.Join(h.statusFrames(), ",")
+				ref := call.ref
+				if tc.newCheck {
+					if !strings.Contains(codes, "homework_changed") {
+						t.Fatal("new answer or independent retry was suppressed")
+					}
+					panel := h.waitStatus(homework.Pending)
+					next := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+					current, err := h.service().store.Current(h.scope)
+					if err != nil || current.Ref != next.ref || next.ref.Version != ref.Version+1 ||
+						(tc.intent == homework.OralAnswer && current.OralAnswer != tc.want) {
+						t.Fatal("new check did not use the child's latest request")
+					}
+					ref = next.ref
+					next.result <- homeworkHint
+				} else {
+					current, err := h.service().store.Current(h.scope)
+					if err != nil || current.Ref != ref || current.Status != homework.Ready ||
+						strings.Contains(codes, "homework_changed") || !strings.Contains(codes, "homework_idle") {
+						t.Fatalf("split pending request changed v%d to v%d (%s): %s", ref.Version, current.Version, current.Status, codes)
+					}
+				}
+				h.play(h.speech())
+				if h.playback(homework.Played).Ref != ref || len(h.calls) != 0 || len(h.requests) != 0 {
+					t.Fatal("wrong version, duplicate analysis or speech")
+				}
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
+	}
 }
 
 func TestHomeworkInsufficientSource(t *testing.T) {

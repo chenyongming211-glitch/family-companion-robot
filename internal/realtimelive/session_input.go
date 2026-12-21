@@ -54,6 +54,7 @@ type pendingInput struct {
 	carryFrom                             *pendingInput
 	carryText                             string
 	carryPCM                              []byte
+	carryHomeworkPending                  bool // Follows validated carryText, never an unconfirmed preview.
 }
 
 func (p *pendingInput) playbackOverlap() bool {
@@ -99,6 +100,13 @@ func joinCarriedText(prefix, suffix string) (string, bool) {
 	return trimmed + "，" + suffix, false
 }
 
+func (p *pendingInput) clearCarryLocked() {
+	clear(p.carryPCM)
+	p.carryPCM = nil
+	p.carryText = ""
+	p.carryHomeworkPending = false
+}
+
 func retireInputLocked(p *pendingInput) {
 	if p == nil {
 		return
@@ -109,9 +117,7 @@ func retireInputLocked(p *pendingInput) {
 	}
 	clear(p.pcm)
 	p.pcm = nil
-	clear(p.carryPCM)
-	p.carryPCM = nil
-	p.carryText = ""
+	p.clearCarryLocked()
 	p.outputAtStart = nil
 	p.weakPreview = ""
 	p.homeworkEcho = nil
@@ -215,8 +221,6 @@ func (s *Session) startInput(event map[string]any) error {
 	}
 	now := time.Now()
 	var carryFrom *pendingInput
-	var carryText string
-	var carryPCM []byte
 	topic := s.homeworkTopic.Load()
 	if s.heldHomework != nil && s.heldHomework.homework != topic {
 		s.releaseHeldHomeworkLocked(false)
@@ -231,10 +235,6 @@ func (s *Session) startInput(event map[string]any) error {
 			retireInputLocked(prev.carryFrom)
 			prev.carryFrom = nil
 		}
-		carryText = prev.carryText
-		carryPCM = prev.carryPCM
-		prev.carryText = ""
-		prev.carryPCM = nil
 		carryFrom = prev
 		s.lastInput = nil
 	} else {
@@ -245,7 +245,12 @@ func (s *Session) startInput(event map[string]any) error {
 		id: s.seq, item: item, start: start, homework: topic,
 		speakerStartValid: valid && pos >= 0 && pos*16 <= float64(s.providerEnd),
 		outputAtStart:     s.output, overlapped: s.speechPlayingLocked(), activeOutputAtStart: s.activeOutputLocked(),
-		carryFrom: carryFrom, carryText: carryText, carryPCM: carryPCM,
+		carryFrom: carryFrom,
+	}
+	if carryFrom != nil {
+		p.carryText, carryFrom.carryText = carryFrom.carryText, ""
+		p.carryPCM, carryFrom.carryPCM = carryFrom.carryPCM, nil
+		p.carryHomeworkPending, carryFrom.carryHomeworkPending = carryFrom.carryHomeworkPending, false
 	}
 	p.reminderReady = s.reminderReady
 	if n := len(s.history); p.reminderReady && s.proposal != nil && n > 0 {
@@ -334,9 +339,7 @@ func (s *Session) stopInput(event map[string]any) error {
 				retireInputLocked(p.carryFrom)
 				p.carryFrom = nil
 			}
-			clear(p.carryPCM)
-			p.carryPCM = nil
-			p.carryText = ""
+			p.clearCarryLocked()
 		}
 		// The observer can retain its PCM asynchronously; pending-input disposal
 		// must never clear or reuse that allocation.
@@ -475,14 +478,15 @@ func (s *Session) finishInput(event map[string]any) error {
 		// empty second transcript. Promote the already-validated first clause
 		// instead of dropping the user's whole sentence.
 		text = p.carryText
+		p.homeworkPending = p.carryHomeworkPending
 		meaningful = true
 		p.hadPreview = true
-		p.carryText = ""
 		if len(p.carryPCM) > 0 {
 			clear(p.pcm)
 			p.pcm = p.carryPCM
 			p.carryPCM = nil
 		}
+		p.clearCarryLocked()
 	}
 	if !bounded || !meaningful {
 		hadPreview := p.hadPreview
@@ -603,11 +607,11 @@ func (s *Session) finishInput(event map[string]any) error {
 		}
 		if !memoryClearCommand(text, name) {
 			joined, restarted := joinCarriedText(cur.carryText, text)
-			cur.carryText = joined
 			if restarted {
-				clear(cur.carryPCM)
-				cur.carryPCM = nil
+				cur.clearCarryLocked()
 			}
+			cur.carryText = joined
+			cur.carryHomeworkPending = cur.carryHomeworkPending || p.homeworkPending
 			if len(cur.carryPCM)+len(p.pcm)+len(cur.pcm) <= inputPCMLimit {
 				cur.carryPCM = append(cur.carryPCM, p.pcm...)
 			}
@@ -642,13 +646,14 @@ func (s *Session) finishInput(event map[string]any) error {
 	if p.carryText != "" && !memoryClearCommand(p.carryText, name) && !memoryClearCommand(text, name) {
 		var restarted bool
 		text, restarted = joinCarriedText(p.carryText, text)
-		if !restarted && len(p.carryPCM) > 0 && len(p.carryPCM)+len(p.pcm) <= inputPCMLimit {
-			p.pcm = append(p.carryPCM, p.pcm...)
+		if !restarted {
+			p.homeworkPending = p.homeworkPending || p.carryHomeworkPending
+			if len(p.carryPCM) > 0 && len(p.carryPCM)+len(p.pcm) <= inputPCMLimit {
+				p.pcm = append(p.carryPCM, p.pcm...)
+			}
 		}
 	}
-	clear(p.carryPCM)
-	p.carryPCM = nil
-	p.carryText = ""
+	p.clearCarryLocked()
 	s.proposal = nil
 	if topic := p.homework; topic != nil {
 		if s.homeworkPlayerIdleLocked() {
