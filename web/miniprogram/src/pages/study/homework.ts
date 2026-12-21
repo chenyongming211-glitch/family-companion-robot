@@ -12,6 +12,7 @@ type Progress = {
 };
 type Upload = { task: string; request: string; data: ArrayBuffer };
 type Action = "read" | "cancel" | "clear" | Upload;
+type Operation = { request?: any; uploading?: boolean };
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const uncertain = "暂时无法确认，请先刷新查看，不用重复提交。";
 
@@ -108,7 +109,7 @@ export class Homework {
   private current?: Progress;
   private photo = "";
   private draft?: Target & { loaded: boolean; verified?: Progress; conflict?: boolean; updated?: boolean };
-  private operation?: { request?: any };
+  private operation?: Operation;
   private changed = false;
   private timer?: number;
 
@@ -156,7 +157,15 @@ export class Homework {
   }
 
   remove(note = "") {
+    if (!this.photo) return;
+    // Once the POST starts, losing the local image cannot invalidate the
+    // submission. Leave the displayed progress and task controls untouched.
+    const localOnly = !this.draft || this.operation?.uploading;
     this.discardPhoto();
+    if (localOnly) {
+      this.update({ homeworkPhoto: "", homeworkDraft: false, homeworkRetry: false, homeworkCheck: "" });
+      return;
+    }
     this.render(note);
   }
 
@@ -273,7 +282,7 @@ export class Homework {
   private send(action: Action, notice?: string) {
     clearTimeout(this.timer);
     this.changed = false;
-    const op: { request?: any } = {};
+    const op: Operation = { uploading: typeof action === "object" };
     this.operation = op;
     const base = typeof action === "object" ? this.draft?.base ?? undefined : this.current?.ref;
     const header: Record<string, string> = {

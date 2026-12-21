@@ -843,6 +843,57 @@ test("homework preview loading twice cannot replace the upload status", async t 
   assert.equal(requests.length, 0);
 });
 
+for (const stage of ["posting", "pending", "refresh", "ready", "oral", "retake", "unknown"]) {
+  test("late homework preview error preserves " + stage, async t => {
+    const { p, capture, connect, removed } = homeworkPage(t);
+    p.takeHomework();
+    await capture();
+    connect();
+    respond(empty);
+    const path = p.data.homeworkPhoto;
+    await p.checkHomework();
+    assert.equal(requests[0].method, "POST");
+    const sent = uploaded(requests[0]);
+    const ready = { ...result, ...sent, status: "ready" };
+    if (stage !== "posting") respond(sent);
+    if (stage !== "posting" && stage !== "pending") {
+      changed();
+      if (stage === "retake") respond({ ...sent, status: "retake", verdict: "insufficient", clarification: "请拍清右侧" });
+      if (stage === "unknown") respond({ ...sent, status: "unknown" });
+      if (stage === "ready" || stage === "oral") respond(ready);
+      if (stage === "oral") {
+        changed();
+        respond({ ...ready, version: 2, ref: "oral", answer_source: "oral", verdict: "incorrect", hint: "检查个位" });
+      }
+    }
+    const expected = {
+      posting: /正在提交/, pending: /正在检查/, refresh: /正在查询/, ready: /做对了.*照片/,
+      oral: /再检查一下.*你说的答案/, retake: /请拍清右侧/, unknown: /未知.*没有自动重试/,
+    };
+    const note = p.data.homeworkNote;
+    assert.match(note, expected[stage]);
+    p.homeworkError({ currentTarget: { dataset: { path } } });
+    previewLoaded(p, path);
+    assert.equal(p.data.homeworkNote, note, "a local preview error replaced the check status");
+    assert.equal(p.data.homeworkPhoto, "");
+    assert.ok(removed.includes(path));
+    assert.equal(p.data.homeworkCheck, "");
+    assert.equal(p.data.homeworkDraft, false);
+    await p.checkHomework();
+    if (stage === "pending") t.mock.timers.tick(3000);
+    if (stage === "posting" || stage === "pending" || stage === "refresh") {
+      assert.equal(p.data.homeworkBusy, true);
+      assert.deepEqual(requests.map(r => r.method), [stage === "posting" ? "POST" : "GET"]);
+      respond(ready);
+      assert.match(p.data.homeworkNote, /验算一下/);
+    }
+    assert.equal(p.data.homeworkPhoto, "");
+    assert.equal(p.data.homeworkCurrent, true);
+    t.mock.timers.tick(6000);
+    assert.equal(requests.length, 0);
+  });
+}
+
 test("homework preview failure cannot be undone by a late load", async t => {
   const { p, capture, connect, removed } = homeworkPage(t);
   p.takeHomework();
