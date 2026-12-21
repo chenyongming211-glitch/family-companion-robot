@@ -353,7 +353,8 @@ export class Homework {
           this.discardPhoto();
         }
         this.current = next;
-        this.render(notice);
+        // Keep the verified base for the next GET without displaying a superseded result.
+        if (!this.changed) this.render(notice);
       }
       // A voice change can race any request. Only a read may follow.
       this.scheduleRead();

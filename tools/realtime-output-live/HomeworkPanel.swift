@@ -198,8 +198,7 @@ final class HomeworkPanel: NSView {
     @objc private func discardImage() {
         flow.discardDraft()
         preview.image = nil
-        render()
-        scheduleRead()
+        showCurrentResult()
     }
 
     @objc private func submit() {
@@ -237,6 +236,12 @@ final class HomeworkPanel: NSView {
 
     func homeworkChanged() { scheduleRead(changed: true) }
 
+    private func showCurrentResult() {
+        // An immediate GET renders its own progress with the controls still disabled.
+        scheduleRead()
+        if !flow.busy { render() }
+    }
+
     private func scheduleRead(changed: Bool = false) {
         switch flow.nextRead(changed: changed) {
         case .none: return
@@ -272,8 +277,7 @@ final class HomeworkPanel: NSView {
                         if self.flow.draft == nil && !result.keepsPreview(from: previous, action: action) {
                             self.preview.image = nil
                         }
-                        self.render()
-                        self.scheduleRead()
+                        self.showCurrentResult()
                     } catch { self.failure(error, action: action) }
                 }
             }
@@ -287,7 +291,7 @@ final class HomeworkPanel: NSView {
         case .cancel: return "正在取消检查…"
         case .clear: return "正在清除题目…"
         case .read where flow.draft != nil: return "正在核对题目，新照片还没提交…"
-        case .read: return flow.current?.message ?? "正在读取检查进度…"
+        case .read: return flow.message ?? "正在读取检查进度…"
         }
     }
 

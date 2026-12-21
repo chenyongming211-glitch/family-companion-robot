@@ -214,6 +214,24 @@ import FoundationNetworking
         // result fields filled with empty strings by response() above.
         let missingRead = try HomeworkResult.parse(JSONSerialization.data(withJSONObject:
             ["status": "failed", "ref": "v2", "task_id": task, "request_id": request, "version": 2]))
+        let spokenResult = try HomeworkResult.parse(withFields(
+            response("ready", ref: "v3", verdict: "incorrect", hint: "检查个位"),
+            ["version": 3, "answer_source": "oral", "photo_id": marker]))
+        for old in [submitted, retake] {
+            var panel = HomeworkFlow()
+            let initial = panel.begin()
+            check(panel.receive(old, for: initial) && panel.message == old.message, "original result visible")
+            let inFlight = panel.begin()
+            check(panel.message?.contains("进度") == true, "refresh hides previous verdict")
+            check(panel.nextRead(changed: true) == .none && panel.nextRead(changed: true) == .none,
+                  "coalesce spoken changes during refresh")
+            check(panel.receive(old, for: inFlight), "accept receipt before refresh")
+            check(panel.message?.contains("进度") == true, "invalidated receipt must not display an old verdict")
+            check(panel.nextRead() == .now, "one immediate read for spoken change")
+            let latest = panel.begin()
+            check(panel.receive(spokenResult, for: latest) && panel.message == spokenResult.message &&
+                  panel.nextRead() == .none, "only the latest spoken verdict is visible")
+        }
         for withdrawn in [empty, missingRead] {
             var panel = HomeworkFlow()
             let start = panel.begin()

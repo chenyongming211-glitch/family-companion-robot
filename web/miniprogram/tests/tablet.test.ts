@@ -645,6 +645,51 @@ function homeworkPage(t: any) {
   return { p, shots, removed, capture, connect, ...files };
 }
 
+for (const stage of ["refresh", "retake", "upload"]) {
+  test("invalidated homework reply never displays an obsolete result during " + stage, async t => {
+    const { p, connect, capture } = homeworkPage(t);
+    if (stage === "upload") {
+      p.takeHomework();
+      await capture();
+    }
+    connect();
+    respond(stage === "upload" ? empty : task);
+    if (stage === "upload") await p.checkHomework();
+    else p.refreshHomework();
+    const photo = p.data.homeworkPhoto;
+    const base = stage === "upload" ? uploaded(requests[0]) : task;
+    const updates: any[] = [];
+    const set = p.setData.bind(p);
+    p.setData = (fields: any, done?: () => void) => {
+      if ("homeworkNote" in fields) updates.push({ ...fields });
+      return set(fields, done);
+    };
+    changed();
+    changed();
+    respond(stage === "retake"
+      ? { ...base, status: "retake", verdict: "insufficient", clarification: "请拍清右侧" }
+      : { ...base, status: "ready", verdict: "correct", hint: "验算一下" });
+    assert.deepEqual(requests.map(r => r.method), ["GET"]);
+    assert.ok(updates.length > 0);
+    for (const update of updates) {
+      assert.doesNotMatch(update.homeworkNote, /做对了|验算一下|请拍清右侧/);
+      assert.equal(update.homeworkBusy, true);
+    }
+    if (stage === "retake") {
+      respond({}, 503);
+      assert.match(p.data.homeworkNote, /没查到最新进度/);
+    } else {
+      respond({ ...base, status: "ready", ref: "oral", version: 2,
+        answer_source: "oral", verdict: "incorrect", hint: "检查个位" });
+      assert.match(p.data.homeworkNote, /再检查一下（你说的答案）\n检查个位/);
+      assert.equal(p.data.homeworkPhoto, photo);
+    }
+    assert.equal(p.data.homeworkBusy, false);
+    t.mock.timers.tick(3000);
+    assert.equal(requests.length, 0);
+  });
+}
+
 test("real homework controls are distinct from the offline camera and require the child view", () => {
   const ui = readFileSync(new URL("../src/pages/study/study.wxml", import.meta.url), "utf8");
   const [panel, local] = ui.split("平板自检");

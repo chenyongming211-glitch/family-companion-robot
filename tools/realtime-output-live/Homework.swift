@@ -228,7 +228,12 @@ struct HomeworkFlow {
     }
 
     var message: String? {
-        guard draft != nil else { return current?.message }
+        guard draft != nil else {
+            if refreshPending || (busy && (current?.status == .ready || current?.status == .retake)) {
+                return "正在同步检查进度…"
+            }
+            return current?.message
+        }
         guard current != nil else { return "还没核对到最新题目。新照片还没提交，请点“刷新”。" }
         guard let checkTitle else { return "题目状态有变化。新照片还没提交，请取消选图后重选。" }
         return "题目状态已更新。新照片还没提交，确认后请点“\(checkTitle)”。"
