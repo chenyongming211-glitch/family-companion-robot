@@ -92,7 +92,7 @@ func (s *Session) explainHomework(store *homework.Store, job homeworkJob) {
 			var err error
 			task, err = store.Claim(job.scope, job.ref)
 			if err != nil {
-				s.checkHomeworkSpeech(job.ctx, topic)
+				s.checkHomeworkSpeech(job.ctx, topic, nil)
 				return
 			}
 			continue
@@ -143,18 +143,27 @@ func (s *Session) explainHomework(store *homework.Store, job homeworkJob) {
 
 // Storage cleanup does not hold a session lease. Check the original once
 // before playback and after a failed claim, outside the voice lock.
-func (s *Session) checkHomeworkSpeech(ctx context.Context, topic *homeworkTopic) bool {
+func (s *Session) checkHomeworkSpeech(ctx context.Context, topic *homeworkTopic, rt *liveTurn) bool {
 	h := topic.service
 	h.mu.Lock()
-	_, reply, _ := s.currentHomeworkLocked(ctx, topic)
+	task, reply, _ := s.currentHomeworkLocked(ctx, topic)
 	h.mu.Unlock()
 	if reply == nil {
 		return false
 	}
-	if !reply.silent {
+	// Grading can finish without replacing the photo or its ref.
+	staleProgress := !reply.silent && rt != nil && rt.homeworkPendingProgress && task.Status != homework.Pending
+	if !reply.silent && !staleProgress {
 		return true
 	}
 	s.mu.Lock()
+	if staleProgress {
+		if ctx.Err() != nil || rt.turn.Cut || s.output != rt {
+			s.mu.Unlock()
+			return false
+		}
+		reply.changed = true
+	}
 	err := s.notifyHomeworkLocked(reply)
 	s.mu.Unlock()
 	if err != nil {
@@ -180,7 +189,7 @@ func (s *Session) startHomeworkLocked(rt *liveTurn) bool {
 		}
 		if rt.homeworkFor.hasPhoto() {
 			s.mu.Unlock()
-			valid := s.checkHomeworkSpeech(rt.ctx, rt.homeworkFor)
+			valid := s.checkHomeworkSpeech(rt.ctx, rt.homeworkFor, rt)
 			s.mu.Lock()
 			if !valid || rt.ctx.Err() != nil || rt.turn.Cut || !rt.homeworkAllowed() {
 				return false

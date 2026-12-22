@@ -700,6 +700,106 @@ func TestHomeworkProgressRequiresClaim(t *testing.T) {
 	h.noPrivateRecords()
 }
 
+// A pending answer can become obsolete without changing the photo or ref.
+// Hold its first packet until the stored result has settled.
+func TestHomeworkSpeechProgressBeforeFirstPacket(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		for _, status := range []string{homework.Failed, homework.Unknown, homework.Ready, homework.Retake} {
+			t.Run(terminal+"/"+status, func(t *testing.T) {
+				h := guidanceClient(t, terminal)
+				analyze := h.service().analyze
+				h.service().analyze = func(ctx context.Context, store *homework.Store, scope homework.Scope, ref homework.Ref) (homework.Analysis, error) {
+					a, err := analyze(ctx, store, scope, ref)
+					if ref.Version == 2 {
+						switch status {
+						case homework.Failed:
+							return homework.Analysis{}, homework.ErrVisionFailed
+						case homework.Unknown:
+							return homework.Analysis{}, homework.ErrVisionUnknown
+						}
+					}
+					return a, err
+				}
+				first := h.submit(homeworkHint)
+				h.play(h.speech())
+				h.playback(homework.Played)
+				panel := h.revision("correction", oralSix, homework.OralAnswer)
+				call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+				if status == homework.Ready || status == homework.Retake {
+					// Explicit stop silences automatic explanation, not the visual check.
+					h.ask("stop", "private-先别讲")
+					h.classify("private-先别讲", "stop")
+					h.statusFrames()
+				}
+				h.ask("waiting", "private-检查好了吗")
+				h.classify("private-检查好了吗", "progress")
+				voice, data := h.privateReply()
+				s := h.session
+				s.mu.Lock()
+				progress := s.output
+				s.mu.Unlock()
+				if progress == nil || data["status"] != homework.Pending {
+					t.Fatal("expected an unstarted pending progress reply")
+				}
+				answer := homeworkHint
+				if status == homework.Retake {
+					answer = homework.Analysis{Verdict: homework.VerdictInsufficient, Reason: "private-blur", Clarification: "请拍清第二个数。"}
+				}
+				call.result <- answer
+				if got := h.waitStatus(status); got["ref"] != homeworkRef(call.ref) || got["photo_id"] != first.Token || got["answer_source"] != "oral" {
+					t.Fatal("result lost the original photo or spoken correction")
+				}
+				sendHomeworkAudio(t, voice, 1, true)
+				select {
+				case <-progress.done:
+				case <-time.After(3 * time.Second):
+					t.Fatal("stale progress never retired")
+				}
+				s.mu.Lock()
+				stale := progress.turn.Begun || progress.turn.Sent != 0 || !progress.turn.Cut || s.output == progress
+				s.mu.Unlock()
+				if stale {
+					t.Fatal("obsolete pending progress reached playback")
+				}
+				if got := strings.Join(h.statusFrames(), ","); got != "listening,thinking,homework_changed,homework_idle" {
+					t.Fatalf("expected a single refresh and idle, got %q", got)
+				}
+				h.guidance("progress", "private-现在呢", status)
+				if got := h.waitStatus(status); got["ref"] != homeworkRef(call.ref) || len(h.calls) != 0 || len(h.requests) != 0 {
+					t.Fatal("progress changed the revision, retried grading or started another reply")
+				}
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
+	}
+}
+
+// A request to show new work is not a report of the old check's progress.
+func TestHomeworkSpeechKeepResubmitBeforeFirstPacket(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		t.Run(terminal, func(t *testing.T) {
+			h := guidanceClient(t, terminal)
+			h.do(h.request("POST", "/homework", ""), 200)
+			call := nextHomeworkCall(t, h.calls, hwFirst)
+			h.ask("new", "private-我在纸上改好了")
+			h.classify("private-我在纸上改好了", "resubmit")
+			voice, data := h.privateReply()
+			if data["intent"] != "resubmit" || data["status"] != nil {
+				t.Fatal("expected a request for the new answer")
+			}
+			call.result <- homeworkHint
+			h.waitStatus(homework.Ready)
+			h.play(voice)
+			if len(h.calls) != 0 || len(h.requests) != 0 {
+				t.Fatal("resubmission guidance triggered grading or an unsolicited hint")
+			}
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
 func TestHomeworkSpeechKeepsStartedProgress(t *testing.T) {
 	for _, terminal := range []string{"mac", "tablet"} {
 		t.Run(terminal, func(t *testing.T) {
