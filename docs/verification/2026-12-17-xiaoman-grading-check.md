@@ -77,11 +77,11 @@ go test -race -count=1 -run '^TestHomeworkSplitPlaybackAtCapture$' ./internal/re
 在云端隔离环境用合成事件复现以下时序。用例直接检查会话状态和发送给两端的消息，提醒使用临时存储。
 
 ```sh
-go test -race -count=1 -run '^Test(ReminderVoiceHomeworkPreviewThenEmpty|HomeworkWithdrawalDuringEmptyCapture|HomeworkRejectedInputStatus|HomeworkRejectedInputDuringDrain|HomeworkFollowUpUnconfirmedInput|ReminderVoiceHomeworkWithdrawnDuringConfirmation)$' ./internal/realtimelive
+go test -race -count=1 -run '^Test(ReminderVoiceHomeworkPreviewThenEmpty|HomeworkNoiseWhileClassifying|HomeworkWithdrawalBeforePlayback|HomeworkRejectedInputStatus|HomeworkRejectedInputDuringDrain|HomeworkFollowUpUnconfirmedInput|ReminderVoiceHomeworkWithdrawnDuringConfirmation)$' ./internal/realtimelive
 ```
 
 - 打开作业面板，等提示播完。触发收音后只返回空转写或被拒绝的微弱声音。通话应恢复可继续说话，当前题不变，不增加追问或判题请求。
-- 上一句仍在播放、正在等停播回执，或先前有效问题还在处理时，无效收音不能覆盖原先的状态。权限撤销后不再补发空闲通知。
+- 上一句仍在播放、正在等停播回执，或先前有效问题还在处理时，无效收音不能覆盖原先的状态。原问题等待分类时，如果清题导致旧请求失效，空转写后应恢复空闲。权限撤销后，即使无新收音、首包前撤回讲解，也不再补发空闲通知。
 - 提示还没起播时清题，或新语音的临时转写打断讲解、提醒回复，随后最终转写为空。确认不再停在“正在想”。若回复生成失败，应保留失败提示。
 - 确认提醒的意图还没返回时清题。确认请求应作废，不能创建提醒。之后再说“确认”，应先问清要确认的内容。
 
