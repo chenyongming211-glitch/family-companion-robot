@@ -4,7 +4,10 @@ import { discard } from "./audio.ts";
 
 type Device = NonNullable<ReturnType<typeof binding>>;
 export type CaptureMode = "new" | "revise" | "retry";
-type Target = { revise: boolean; base: string | undefined | null }; // null until first GET, undefined for empty
+type Target = {
+  base: string | undefined | null; // null until first GET, undefined for empty
+  revision?: Pick<Progress, "task_id" | "version" | "photo_id">;
+};
 type Progress = {
   status: "empty" | "pending" | "ready" | "retake" | "unknown" | "failed" | "canceled";
   ref?: string; task_id?: string; photo_id?: string; version?: number;
@@ -82,6 +85,10 @@ function uploadBase(task: Progress) {
   return task.status === "canceled" ? "canceled_" + task.ref : task.ref;
 }
 
+function revisionIdentity({ task_id, version, photo_id }: Progress) {
+  return { task_id, version, photo_id };
+}
+
 function randomIDs() {
   return new Promise<ArrayBuffer>((resolve, reject) => wx.getRandomValues({
     length: 32, success: (r: any) => resolve(r.randomValues), fail: reject,
@@ -100,7 +107,7 @@ export const initialHomework = {
   homeworkNote: "", homeworkEnabled: false, homeworkCheck: "", homeworkCurrent: false,
 };
 
-// One child's foreground page. A camera trip can carry a target ref across
+// One child's foreground page. A camera trip can carry a target identity across
 // calls, never a voice lease or a pending upload.
 export class Homework {
   private device: Device;
@@ -110,7 +117,9 @@ export class Homework {
   private session = "";
   private current?: Progress;
   private photo = "";
-  private draft?: Target & { loaded: boolean; verified?: Progress; conflict?: boolean; updated?: boolean };
+  // A contradictory read (null) invalidates the draft until removal. A new
+  // camera trip starts unverified (undefined), even when retrying a draft.
+  private draft?: Target & { loaded: boolean; verified?: Progress | null; conflict?: boolean; updated?: boolean };
   private operation?: Operation;
   private changed = false;
   private timer?: number;
@@ -128,7 +137,7 @@ export class Homework {
   }
 
   private get staleDraft() {
-    return !!this.draft && !!this.current && this.draft.base !== uploadBase(this.current);
+    return !!this.draft && (this.draft.verified === null || (!!this.current && this.draft.base !== uploadBase(this.current)));
   }
 
   target(mode: CaptureMode): Target | undefined {
@@ -137,10 +146,14 @@ export class Homework {
     // when disconnected, until the next successful read checks its base.
     if (mode === "retry") {
       if (!this.draft || this.staleDraft || this.draft.conflict) return;
-      return { revise: this.draft.revise, base: this.draft.base };
+      return { revision: this.draft.revision, base: this.draft.base };
     }
-    if (this.draft || (mode === "revise" && !this.current?.ref)) return;
-    return { revise: mode === "revise", base: this.current ? uploadBase(this.current) : null };
+    if (this.draft) return;
+    if (mode === "revise") {
+      if (!this.current?.ref) return;
+      return { revision: revisionIdentity(this.current), base: uploadBase(this.current) };
+    }
+    return { base: this.current ? uploadBase(this.current) : null };
   }
 
   preview(path: string, target: Target, note: string) {
@@ -189,14 +202,14 @@ export class Homework {
     if (!note && draft) note = stale ? "原题已变更，请移除预览后重新拍题。"
       : current && !draft.loaded ? "正在加载预览，请看清题目和答案后再检查。"
       : current && draft.updated ? "原题已更新，新照片还没提交。请核对后点“再检查”。"
-      : current ? (draft.revise ? "这张照片将更新原题。" : current.ref ? "检查后会替换上一题。" : "请确认题目朝上，数字和符号都清楚。")
+      : current ? (draft.revision ? "这张照片将更新原题。" : current.ref ? "检查后会替换上一题。" : "请确认题目朝上，数字和符号都清楚。")
       : "照片还没提交，请先刷新。";
     this.update({
       homeworkPhoto: this.photo, homeworkDraft: !!draft, homeworkRetry: !!draft && !stale && !draft.conflict,
       homeworkEnabled: !!this.session,
       homeworkBusy: !!this.operation, homeworkStatus: current?.status || "",
       homeworkNote: note || current?.message || "", homeworkCurrent: !draft && !!current?.ref,
-      homeworkCheck: draft?.loaded && current && !stale ? (draft.revise ? "再检查" : "检查") : "",
+      homeworkCheck: draft?.loaded && current && !stale ? (draft.revision ? "再检查" : "检查") : "",
     });
   }
 
@@ -251,7 +264,7 @@ export class Homework {
 
   async check() {
     if (!this.available() || this.operation || !this.current || !this.draft?.loaded ||
-        this.draft.base !== uploadBase(this.current) || !this.photo) return;
+        this.staleDraft || !this.photo) return;
     const op = this.operation = {};
     clearTimeout(this.timer);
     this.render("正在准备照片…");
@@ -259,7 +272,7 @@ export class Homework {
       const raw = await randomIDs();
       if (this.operation !== op || !this.available()) return;
       if (!this.draft || !(raw instanceof ArrayBuffer) || raw.byteLength !== 32) throw Error();
-      const task = this.draft.revise ? this.current.task_id : makeID(new Uint8Array(raw, 0, 16));
+      const task = this.draft.revision ? this.draft.revision.task_id : makeID(new Uint8Array(raw, 0, 16));
       const request = makeID(new Uint8Array(raw, 16, 16));
       if (!task || task === request) throw Error();
       const data = await new Promise<ArrayBuffer>((resolve, reject) => wx.getFileSystemManager().readFile({
@@ -313,7 +326,7 @@ export class Homework {
       if (!next) {
         // A rejected revision can race a spoken correction. Only a GET
         // may follow, never a retry of the upload or an uncertain write.
-        if (status === 409 && typeof action === "object" && this.draft?.revise && this.current?.photo_id) {
+        if (status === 409 && typeof action === "object" && this.draft?.revision && this.current?.photo_id) {
           this.draft.conflict = true;
           this.current = undefined;
           return this.read();
@@ -343,15 +356,21 @@ export class Homework {
               next.ref !== previous.ref && (next.version ?? 0) > (previous.version ?? 0) &&
               next.status !== "canceled") {
             this.draft.base = uploadBase(next);
+            this.draft.revision = revisionIdentity(next);
             this.draft.updated = true;
             this.draft.conflict = undefined;
           } else if (this.draft.conflict) {
             this.discardPhoto();
             notice = "未能确认原题，这张照片未被接受。请核对后重新拍题。";
           }
-          // Keep the last verified base through failed reads, not through
-          // a mismatched response, retake, or the end of this call.
-          if (this.draft?.revise) this.draft.verified = this.draft.base === uploadBase(next) ? next : undefined;
+          if (this.draft?.revision && previous !== null) {
+            const original = this.draft.revision;
+            // A missing original can be replaced explicitly. Keep its pinned
+            // marker for later reads, but never advance from a markerless read.
+            const missing = data.photo_id === undefined && (next.status === "failed" || next.status === "canceled");
+            this.draft.verified = this.draft.base === uploadBase(next) && original.task_id === next.task_id &&
+              original.version === next.version && (original.photo_id === next.photo_id || missing) ? next : null;
+          }
         } else if (this.photo && !keepsPreview(this.current, next, uploaded)) {
           this.discardPhoto();
         }

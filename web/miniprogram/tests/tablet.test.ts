@@ -1248,6 +1248,100 @@ async function revisionDraft(t: any) {
 }
 
 const spokenUpdate = { ...result, version: 2, ref: "voice_version", answer_source: "oral" };
+
+const missingOriginal = { ...task, status: "failed", photo_id: undefined };
+for (const [stage, next] of [
+  ["camera", { ...result, photo_id: "d".repeat(32) }],
+  ["retry", { ...result, photo_id: "e".repeat(32) }],
+  ["refresh", { ...result, photo_id: undefined }],
+  ["invalid marker", { ...task, status: "failed", photo_id: "bad" }],
+  ["after loss", { ...result, photo_id: "d".repeat(32) }],
+  ["task", { ...result, task_id: task.request_id }],
+  ["version", { ...result, version: 2 }],
+  ["after oral update", { ...spokenUpdate, photo_id: "d".repeat(32) }],
+] as const) {
+  test("revision draft rejects inconsistent identity at the same ref: " + stage, async t => {
+    const { p, capture, connect, shots, reads } = homeworkPage(t);
+    connect();
+    respond(result);
+    p.retakeHomework();
+    listeners.Stop({});
+    await capture();
+    if (stage === "retry") {
+      p.retryHomework();
+      await capture();
+    }
+    connect();
+    if (stage !== "camera" && stage !== "retry") {
+      respond(result);
+      if (stage === "after loss") {
+        changed();
+        respond(missingOriginal);
+        assert.equal(p.data.homeworkCheck, "再检查");
+      }
+      if (stage === "after oral update") {
+        changed();
+        respond(spokenUpdate);
+        assert.equal(p.data.homeworkCheck, "再检查");
+      }
+      changed();
+    }
+    const photo = p.data.homeworkPhoto;
+    respond(next);
+    await p.checkHomework();
+    assert.equal(requests.length, 0, "old draft must not upload");
+    assert.ok(!reads.includes(photo));
+    assert.equal(p.data.homeworkCheck, "");
+    assert.equal(p.data.homeworkRetry, false);
+    assert.match(p.data.homeworkNote, /重拍|重新拍题/);
+    p.retryHomework();
+    assert.equal(shots.length, 0);
+    for (const key of [task.task_id, task.photo_id, next.ref]) assert.ok(!JSON.stringify(p.data).includes(key));
+    if (stage !== "after loss") return;
+    changed();
+    respond({ ...spokenUpdate, photo_id: "d".repeat(32) });
+    await p.checkHomework();
+    assert.equal(requests.length, 0, "a conflicting marker must not become the new base");
+    assert.equal(p.data.homeworkCheck, "");
+    p.removeHomework();
+    p.refreshHomework();
+    respond(missingOriginal);
+    p.retakeHomework();
+    listeners.Stop({});
+    await capture();
+    connect();
+    respond(missingOriginal);
+    assert.equal(p.data.homeworkCheck, "再检查");
+    assert.equal(requests.length, 0);
+    await p.checkHomework();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].header["X-Homework-Base"], task.ref);
+    assert.equal(requests[0].header["X-Homework-Task"], task.task_id);
+    assert.notEqual(reads.at(-1), photo);
+  });
+}
+
+for (const restored of [false, true]) {
+  test("revision draft needs the original marker before following speech after loss: " + restored, async t => {
+    const { p } = await revisionDraft(t);
+    changed();
+    respond(missingOriginal);
+    assert.equal(p.data.homeworkCheck, "再检查");
+    if (restored) {
+      changed();
+      respond(result);
+    }
+    changed();
+    respond(spokenUpdate);
+    assert.equal(requests.length, 0);
+    assert.equal(p.data.homeworkCheck, restored ? "再检查" : "");
+    await p.checkHomework();
+    assert.equal(requests.length, restored ? 1 : 0);
+    if (restored) assert.equal(requests[0].header["X-Homework-Base"], spokenUpdate.ref);
+  });
+}
+
 for (const event of ["before click", "conflict", "conflict with notification", "failed refresh"]) {
   test("revision draft after spoken update: " + event, async t => {
     const { p, reads, removed } = await revisionDraft(t);
