@@ -102,9 +102,17 @@ func (s *Session) routeReminder(ctx context.Context, p *pendingInput, text strin
 		s.mu.Unlock()
 		return
 	}
-	if ctx.Err() != nil || !s.reminders.allowed() || s.homeworkTopic.Load() != p.homework {
+	allowed := s.reminders.allowed()
+	if ctx.Err() != nil || !allowed || s.homeworkTopic.Load() != p.homework {
 		s.discardInputLocked()
+		var err error
+		if allowed && p.homework != nil {
+			err = s.sendHomeworkIdleLocked()
+		}
 		s.mu.Unlock()
+		if err != nil {
+			s.fail()
+		}
 		return
 	}
 	selected := &plan

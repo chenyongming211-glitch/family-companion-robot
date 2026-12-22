@@ -441,6 +441,47 @@ func TestReminderVoiceAvailability(t *testing.T) {
 	}
 }
 
+func TestReminderVoiceHomeworkWithdrawnDuringConfirmation(t *testing.T) {
+	for _, tablet := range []bool{false, true} {
+		t.Run(fmt.Sprint(tablet), func(t *testing.T) {
+			h, auth := voiceFixture(t, tablet)
+			if tablet {
+				h.scope, _ = auth.resolve()
+			} else {
+				_, h.scope = h.app.homeworkSession(h.request("GET", "/homework", ""))
+			}
+			h.waitStatus("empty")
+			ref := h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+			h.planReminder("offer", "private-明天提醒我吃点心", reminderExample, "")
+			h.reminderResult("preview_create", "private-snack")
+			h.ask("accept", "private-确认")
+			h.classify("private-确认", "ordinary")
+			_, in := h.nextRequest()
+			if in["pending"] != "create" {
+				t.Fatal("confirmation did not reach the reminder selector")
+			}
+			// The same call stays open, but the request's original topic is gone.
+			h.do(h.request("DELETE", "/homework", homeworkRef(ref)), 200)
+			if got := strings.Join(h.statusFrames(), ","); got != "listening,thinking,homework_idle" {
+				t.Fatalf("withdrawn confirmation left stale call status: %q", got)
+			}
+			h.waitStatus("empty")
+			if len(h.reminders()) != 0 || len(h.requests) != 0 || len(h.calls) != 0 {
+				t.Fatal("withdrawn confirmation scheduled a reminder or started a reply")
+			}
+			h.planReminder("again", "private-确认", `{"intent":"confirm"}`, "")
+			h.reminderResult("clarify")
+			if len(h.reminders()) != 0 {
+				t.Fatal("confirmation outlived the withdrawn request")
+			}
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
 // A spoken homework correction is not permission to apply a previous reminder
 // proposal. Conversely, discussing a reminder must not replace the revised task.
 func TestReminderVoiceHomeworkRevision(t *testing.T) {

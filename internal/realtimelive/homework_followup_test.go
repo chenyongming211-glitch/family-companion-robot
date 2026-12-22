@@ -870,6 +870,99 @@ func (h *homeworkSpeechClient) statusFrames() []string {
 	}
 }
 
+func TestHomeworkRejectedInputStatus(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		for _, cause := range []string{"empty", "low-energy", "during-playback", "late-final", "revoked"} {
+			t.Run(terminal+"/"+cause, func(t *testing.T) {
+				h := guidanceClient(t, terminal)
+				s := h.session
+				ref := h.submit(homeworkHint)
+				sendHomeworkAudio(t, h.speech(), 1, true)
+				id, n := h.readAudio("end")
+				if cause != "during-playback" && cause != "late-final" {
+					h.confirmPlayed(id, n)
+					h.playback(homework.Played)
+				}
+				h.capture("noise")
+				if cause == "late-final" {
+					h.confirmPlayed(id, n)
+					h.playback(homework.Played)
+				}
+				text := ""
+				if cause == "low-energy" {
+					s.mu.Lock()
+					s.cfg.Speaker = &speakerlive.Config{}
+					s.speakerFailed = true
+					s.lastInput.speakerReason = "low_energy"
+					s.mu.Unlock()
+					text = "private-微弱声音"
+				}
+				if cause == "revoked" {
+					h.app.mu.Lock()
+					h.app.leases[h.id].revoked = true
+					h.app.mu.Unlock()
+				}
+				h.final("noise", text)
+				want := "listening,homework_idle"
+				switch cause {
+				case "during-playback", "late-final":
+					want = ""
+				case "revoked":
+					want = "listening"
+				}
+				if got := strings.Join(h.statusFrames(), ","); got != want {
+					t.Fatalf("rejected input status %q, want %q", got, want)
+				}
+				if cause == "during-playback" {
+					h.confirmPlayed(id, n)
+					h.playback(homework.Played)
+				}
+				task, err := h.service().store.Current(h.scope)
+				if err != nil || task.Ref != ref || len(task.FollowUps) != 0 || len(h.calls) != 0 || len(h.requests) != 0 {
+					t.Fatal("noise changed the task or triggered another model request")
+				}
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
+	}
+}
+
+func TestHomeworkRejectedInputDuringDrain(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		t.Run(terminal, func(t *testing.T) {
+			h := guidanceClient(t, terminal)
+			h.submit(homeworkHint)
+			sendHomeworkAudio(t, h.speech(), 1, false)
+			id, n := h.readAudio("packet")
+			h.ask("stop", "private-先不要讲")
+			h.classify("private-先不要讲", "stop")
+			var drain map[string]any
+			if err := h.ws.ReadJSON(&drain); err != nil || drain["type"] != "drain" || drain["id"] != float64(id) {
+				t.Fatal("interrupted hint did not drain")
+			}
+			h.statusFrames()
+			h.ask("noise", "")
+			if codes := h.statusFrames(); len(codes) != 0 {
+				t.Fatalf("noise took the call note away from draining audio: %v", codes)
+			}
+			basis := "CoreAudio_dataPlayedBack"
+			if h.tablet {
+				basis = "wechat_audio_ended"
+			}
+			if err := h.session.receiveReceipt(map[string]any{"id": id, "accepted": n, "completed": n, "terminal": "drained", "basis": basis}); err != nil {
+				t.Fatal(err)
+			}
+			h.playback(homework.Unknown)
+			h.ask("next", "private-再说一次提示")
+			h.classify("private-再说一次提示", "repeat")
+			h.play(h.speechWithoutClaim())
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
 func TestHomeworkFollowUpQuietStop(t *testing.T) {
 	h := newHomeworkSpeechClient(t, "C", true)
 	h.submit(homeworkHint)
@@ -1163,8 +1256,8 @@ func TestHomeworkFollowUpUnconfirmedInput(t *testing.T) {
 				if data["intent"] != "cancel" || h.waitStatus("canceled")["status"] != "canceled" {
 					t.Fatal("noise defeated an explicit cancellation")
 				}
-				if codes := strings.Join(h.statusFrames(), ","); !strings.Contains(codes, "homework_changed") {
-					t.Fatal("silent cancellation")
+				if codes := strings.Join(h.statusFrames(), ","); !strings.Contains(codes, "homework_changed") || strings.Contains(codes, "homework_idle") {
+					t.Fatalf("noise lost the cancellation or signaled idle during it: %s", codes)
 				}
 				h.play(ack)
 			}

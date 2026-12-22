@@ -39,6 +39,7 @@ type pendingInput struct {
 	item                                  string
 	start                                 int64
 	speakerStartValid                     bool
+	listeningSent                         bool
 	ended, hadPreview, finalized, retired bool
 	stoppedAt                             time.Time
 	pcm                                   []byte
@@ -198,6 +199,35 @@ func (s *Session) rejectInputLocked() {
 	s.releaseHeldHomeworkLocked(true)
 }
 
+func (s *Session) sendHomeworkIdleLocked() error {
+	if s.homeworkIdleLocked() && s.homeworkActive() {
+		return s.sendLocked(map[string]any{"type": "status", "code": "homework_idle"})
+	}
+	return nil
+}
+
+// Called with Session.mu held for the current input or its pending prefix.
+// Release the lock before recording. A restored request still owns the status.
+func (s *Session) rejectFinalLocked(p *pendingInput, fields map[string]any) error {
+	var sendErr error
+	if s.lastInput == p {
+		s.rejectInputLocked()
+		if p.homework != nil && p.listeningSent {
+			sendErr = s.sendHomeworkIdleLocked()
+		}
+	} else {
+		if s.lastInput != nil && s.lastInput.carryFrom == p {
+			s.lastInput.carryFrom = nil
+		}
+		retireInputLocked(p)
+	}
+	s.mu.Unlock()
+	if err := s.record("input_rejected", fields); err != nil {
+		return err
+	}
+	return sendErr
+}
+
 func (s *Session) closeInputs() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -305,10 +335,10 @@ func (s *Session) startInput(event map[string]any) error {
 		delete(s.items, s.itemOrder[0])
 		s.itemOrder = s.itemOrder[1:]
 	}
-	listening := !s.activeOutputLocked()
 	var err error
-	if listening {
+	if !s.activeOutputLocked() && (p.homework == nil || s.homeworkPlayerIdleLocked()) {
 		err = s.sendLocked(map[string]any{"type": "status", "code": "listening"})
+		p.listeningSent = err == nil
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -500,21 +530,11 @@ func (s *Session) finishInput(event map[string]any) error {
 		p.clearCarryLocked()
 	}
 	if !bounded || !meaningful {
-		hadPreview := p.hadPreview
-		if carrying {
-			if s.lastInput != nil && s.lastInput.carryFrom == p {
-				s.lastInput.carryFrom = nil
-			}
-			retireInputLocked(p)
-		} else {
-			s.rejectInputLocked()
-		}
-		s.mu.Unlock()
 		reason := "empty_transcript"
 		if !bounded {
 			reason = "invalid_transcript"
 		}
-		return s.record("input_rejected", map[string]any{"id": p.id, "reason": reason, "had_preview": hadPreview, "item_scope": "current"})
+		return s.rejectFinalLocked(p, map[string]any{"id": p.id, "reason": reason, "had_preview": p.hadPreview, "item_scope": "current"})
 	}
 	now := time.Now()
 	decision := s.playbackInputLocked(p, text, text, true, now)
@@ -593,16 +613,7 @@ func (s *Session) finishInput(event map[string]any) error {
 		fields["speaker_verdict"] = verdict
 	}
 	if !decision.allow {
-		if carrying {
-			if s.lastInput != nil && s.lastInput.carryFrom == p {
-				s.lastInput.carryFrom = nil
-			}
-			retireInputLocked(p)
-		} else {
-			s.rejectInputLocked()
-		}
-		s.mu.Unlock()
-		return s.record("input_rejected", fields)
+		return s.rejectFinalLocked(p, fields)
 	}
 	if carrying {
 		cur := s.lastInput
@@ -689,10 +700,7 @@ func (s *Session) finishInput(event map[string]any) error {
 		// The panel first opened during capture. This utterance has no
 		// authenticated panel context and cannot cross into either route.
 		s.discardInputLocked()
-		var err error
-		if s.homeworkIdleLocked() && s.homeworkActive() {
-			err = s.sendLocked(map[string]any{"type": "status", "code": "homework_idle"})
-		}
+		err := s.sendHomeworkIdleLocked()
 		s.mu.Unlock()
 		return err
 	}
