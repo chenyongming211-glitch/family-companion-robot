@@ -41,6 +41,19 @@ go test -race -count=1 -run '^TestGrading' ./internal/homework
 - 对照请求顺序。如果一次读取中收到多条变更通知，应只补一次查询，不得自动重传照片或重复判题。新版本若仍在检查，允许后续正常轮询。
 - 如果现场未碰到通知先于旧回执到达的顺序，标记为未复现。云端受控时序用例只验证页面更新和状态，不代表实际屏幕、语音识别或外放效果。
 
+### 小程序改后再拍时核对原图
+
+云端隔离副本使用合成回执，模拟打开相机、重拍、重新开始对话、手动刷新和口述改答。命令在项目根目录运行。
+
+```sh
+(cd web/miniprogram && node --test --test-name-pattern='revision draft|a missing uncanceled|cancel refresh|retry a revision' tests/tablet.test.ts)
+go test -race -count=1 -run '^Test(StoreMissingPhotoProgress|HomeworkMissingPhoto|TabletHomeworkPhotoIdentity)$' ./internal/homework ./internal/realtimelive
+```
+
+- 选择“改后再拍”，拍好新照片但先不提交。相机返回后首次查询要核对原先的题目引用和取消状态。同一引用下，题号、版本或已知照片标记发生冲突时，页面应提示移除预览后重新拍题。原草稿不能提交或重拍，也不能随着后续口述改答切换到另一张原图。
+- 服务端找不到原图时，若题号、引用、版本和取消状态都一致，且返回 `failed` 或 `canceled` 并省略 `photo_id`，孩子仍能主动提交补拍的新图。显式传入空值或损坏的标记不能当作省略字段。即使拍摄前已经缺图，看到 `ready` 却没有照片标记也不能确认原图。缺图时不能直接沿用更高版本。先在同一版重新确认原图标记，才可继续跟随同一通话的口述改答。
+- 每次都检查网络请求。刷新只发查询，新照片必须等孩子再点“再检查”才可上传。已提交的照片预览、未提交的草稿和云端原图分别核对。
+
 ### 两端核对判题回执
 
 在云端隔离副本用合成回包检查照片判题和口述改答。以下命令不调用真实模型。小程序沿用云端已安装的项目依赖。
