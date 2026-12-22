@@ -72,6 +72,21 @@ go test -race -count=1 -run '^TestHomeworkSplitPlaybackAtCapture$' ./internal/re
 
 现场分别记录 Mac 和小程序的实际转写、播放顺序及孩子听到的解释。程序收到播放回执，不能证明孩子听清了内容。
 
+### 作业通话中断后的状态
+
+在云端隔离环境用合成事件复现以下时序。用例直接检查会话状态和发送给两端的消息，提醒使用临时存储。
+
+```sh
+go test -race -count=1 -run '^Test(ReminderVoiceHomeworkPreviewThenEmpty|HomeworkWithdrawalDuringEmptyCapture|HomeworkRejectedInputStatus|HomeworkRejectedInputDuringDrain|HomeworkFollowUpUnconfirmedInput|ReminderVoiceHomeworkWithdrawnDuringConfirmation)$' ./internal/realtimelive
+```
+
+- 打开作业面板，等提示播完。触发收音后只返回空转写或被拒绝的微弱声音。通话应恢复可继续说话，当前题不变，不增加追问或判题请求。
+- 上一句仍在播放、正在等停播回执，或先前有效问题还在处理时，无效收音不能覆盖原先的状态。权限撤销后不再补发空闲通知。
+- 提示还没起播时清题，或新语音的临时转写打断讲解、提醒回复，随后最终转写为空。确认不再停在“正在想”。若回复生成失败，应保留失败提示。
+- 确认提醒的意图还没返回时清题。确认请求应作废，不能创建提醒。之后再说“确认”，应先问清要确认的内容。
+
+现场验收时分别记录 Mac 和小程序的提示文字、实际停播时刻和下一句能否顺利提问。华为平板实测继续暂缓。
+
 ### 同题不同拍摄角度
 
 `carry-angle` 用同一道错题 `36+27=53` 生成四张 864 × 360 的合成图，每次提交一张新图。四张图均不含 EXIF。离线测试在发送前解码请求中的 JPEG，逐格检查算式、蓝色作答和遮挡位置。
