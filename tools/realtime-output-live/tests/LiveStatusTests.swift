@@ -113,6 +113,17 @@ extension LiveClient {
                         print("microphone shortened \(code) protection or was muted")
                         failures += 1
                     }
+                    if !withInput.available(at: after + 1, voiceActive: false) {
+                        print("early input blocked recovery after \(code)")
+                        failures += 1
+                    }
+                    let later = after + 1.1
+                    if withInput.suppress([3000], at: later) ||
+                        withInput.available(at: later + 0.649, voiceActive: false) ||
+                        !withInput.reserve(at: later + 0.65, voiceActive: false) {
+                        print("later input did not defer the reminder for 650 ms after \(code)")
+                        failures += 1
+                    }
                 }
                 if !gate.reserve(at: after + 1, voiceActive: false) {
                     print("reminder did not resume after \(code)")
