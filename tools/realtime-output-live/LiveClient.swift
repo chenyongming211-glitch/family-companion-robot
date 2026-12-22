@@ -231,8 +231,9 @@ final class LiveClient: @unchecked Sendable {
                 guard transcript.count <= 4096 else { throw ClientFailure("text_bound") }
                 if completed == accepted { played() }
             case "status":
-                if reminderGate.reserved, let code = event["code"] as? String, code == "thinking" || code == "listening" {
-                    interruptReminder?()
+                if let code = event["code"] as? String, code == "thinking" || code == "listening" {
+                    reminderGate.deferForTurn(at: ProcessInfo.processInfo.systemUptime)
+                    if reminderGate.reserved { interruptReminder?() }
                 }
                 switch event["code"] as? String {
                 case "reminder_ready" where awaitingReminders:

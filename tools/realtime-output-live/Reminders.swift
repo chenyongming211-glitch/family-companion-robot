@@ -323,9 +323,13 @@ struct ReminderAudioGate {
         tailUntil = now + 0.25
     }
 
+    mutating func deferForTurn(at now: Double) {
+        quietAfter = max(quietAfter, now + 1)
+    }
+
     mutating func suppress(_ samples: [Int16], at now: Double) -> Bool {
         if reserved || now < tailUntil { return true }
-        if samples.contains(where: { $0.magnitude >= 1200 }) { quietAfter = now + 0.65 }
+        if samples.contains(where: { $0.magnitude >= 1200 }) { quietAfter = max(quietAfter, now + 0.65) }
         return false
     }
 }

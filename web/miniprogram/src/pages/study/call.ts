@@ -156,7 +156,7 @@ export class VoiceCall {
     if (e.session_id !== this.session) throw Error();
     if (e.type === "status") {
       if (e.code === "listening" || e.code === "thinking") {
-        this.quietAfter = Date.now() + 1000;
+        this.quietAfter = Math.max(this.quietAfter, Date.now() + 1000);
         this.interruptReminder();
         this.showNote(e.code === "listening" ? "正在听…" : "小满正在想…");
       }
@@ -230,7 +230,7 @@ export class VoiceCall {
       const view = new DataView(raw.buffer);
       for (let i = 0; i + 1 < raw.length; i += 2) {
         if (Math.abs(view.getInt16(i, true)) > 1200) {
-          this.quietAfter = now + 650;
+          this.quietAfter = Math.max(this.quietAfter, now + 650);
           break;
         }
       }

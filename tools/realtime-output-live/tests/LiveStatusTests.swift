@@ -89,6 +89,38 @@ extension LiveClient {
             exit(1)
         }
 
+        // Test the real status handler with synthetic microphone and reservation times.
+        for code in ["listening", "thinking"] {
+            for playing in [false, true] {
+                client = LiveClient(url: url, ownsIdentity: false)
+                try event("ready")
+                var interrupted = 0
+                client.interruptReminder = { interrupted += 1 }
+                if playing { precondition(client.reserveReminder()) }
+                let before = ProcessInfo.processInfo.systemUptime
+                try event("status", code: code)
+                let after = ProcessInfo.processInfo.systemUptime
+                var gate = client.reminderGate
+                gate.release(at: before)
+                if interrupted != (playing ? 1 : 0) || gate.available(at: before + 0.99, voiceActive: false) {
+                    print("reminder too early after \(code), playing=\(playing)")
+                    failures += 1
+                }
+                if !playing {
+                    var withInput = gate
+                    if withInput.suppress([3000], at: before + 0.1) ||
+                        withInput.reserve(at: before + 0.99, voiceActive: false) {
+                        print("microphone shortened \(code) protection or was muted")
+                        failures += 1
+                    }
+                }
+                if !gate.reserve(at: after + 1, voiceActive: false) {
+                    print("reminder did not resume after \(code)")
+                    failures += 1
+                }
+            }
+        }
+
         // No socket is attached. Force a send failure on the terminal receipt.
         client = LiveClient(url: url, ownsIdentity: false)
         client.status = { notes.append($0) }

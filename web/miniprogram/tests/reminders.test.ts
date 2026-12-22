@@ -168,6 +168,29 @@ test("wait for quiet before claiming and before starting delayed audio", async t
   assert.equal(requests.length, 0);
 });
 
+for (const code of ["listening", "thinking"]) {
+  test(`microphone activity cannot shorten the reminder wait after ${code}`, t => {
+    t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+    const call: any = new VoiceCall(() => {}, () => {});
+    call.session = id;
+    call.microphone = {};
+    call.socket = { send() {} };
+    call.event({ type: "status", code, session_id: id });
+    t.mock.timers.tick(100);
+    const loud = new Int16Array(320).fill(3000).buffer;
+    call.capture(loud);
+    t.mock.timers.tick(899);
+    assert.equal(call.reminderQuiet(), false);
+    t.mock.timers.tick(1);
+    assert.equal(call.reminderQuiet(), true);
+    call.capture(loud);
+    t.mock.timers.tick(649);
+    assert.equal(call.reminderQuiet(), false);
+    t.mock.timers.tick(1);
+    assert.equal(call.reminderQuiet(), true);
+  });
+}
+
 test("voice reply preempts reminder and reminder sound is excluded from microphone packets", () => {
   let interrupts = 0;
   const call: any = new VoiceCall(() => {}, () => {}, () => interrupts++);
