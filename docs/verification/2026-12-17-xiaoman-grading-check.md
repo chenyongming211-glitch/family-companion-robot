@@ -41,6 +41,23 @@ go test -race -count=1 -run '^TestGrading' ./internal/homework
 - 对照请求顺序。如果一次读取中收到多条变更通知，应只补一次查询，不得自动重传照片或重复判题。新版本若仍在检查，允许后续正常轮询。
 - 如果现场未碰到通知先于旧回执到达的顺序，标记为未复现。云端受控时序用例只验证页面更新和状态，不代表实际屏幕、语音识别或外放效果。
 
+### 两端核对判题回执
+
+在云端隔离副本用合成回包检查照片判题和口述改答。以下命令不调用真实模型。小程序沿用云端已安装的项目依赖。
+
+```sh
+out=$(mktemp -d)
+swiftc -swift-version 5 -parse-as-library tools/realtime-output-live/Homework.swift \
+  tools/realtime-output-live/tests/HomeworkTests.swift -o "$out/check-homework"
+"$out/check-homework"
+(cd web/miniprogram && node --test --test-name-pattern="contradictory homework receipt" tests/tablet.test.ts)
+go test -tags swiftintegration -race -count=3 -run '^Test(SwiftHomework|TabletHomework|GradingSeries|GradingReview|Analysis|Vision)' ./internal/realtimelive ./internal/homework
+```
+
+- `ready` 必须有判题提示，`retake` 必须有明确的补充问题。只含空格或换行不算有效内容。另一项可以省略或是空字符串。两项同时有内容时，不能只取其中一项告诉孩子。
+- 小程序模拟上传、刷新和口述改答。收到矛盾回执后，不展示错误判定或旧提示，不重传题图。手动刷新只发查询，再收到正常判定或补拍问题时按新回执展示。
+- 清题成功回执应为 `{"status":"empty"}`。Mac 和小程序都不能把夹带题图标识、请求编号或判定等信息的回包当成已清题。真实清除仍以服务端实际状态为准。
+
 ### 检查中分段说话
 
 云端隔离测试可控制判题返回的时刻。用合成题图和语音事件，在第一段开口后、第二段开口前完成分析。以下命令无需调用付费模型。
