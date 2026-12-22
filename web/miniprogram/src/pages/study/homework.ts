@@ -272,6 +272,7 @@ export class Homework {
     this.operation = undefined;
     if (this.changed) return this.read();
     this.render("未能准备照片，请更新微信或重拍。");
+    this.scheduleRead();
   }
 
   private scheduleRead() {

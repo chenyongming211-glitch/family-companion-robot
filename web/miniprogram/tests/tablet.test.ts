@@ -1611,6 +1611,69 @@ test("a different child or active parent cannot inherit an old camera result or 
   assert.equal(p.data.homeworkStatus, "");
 });
 
+for (const reason of ["file", "id", "preview", "changed", "finished", "disconnect"]) {
+  test("local photo preparation failure keeps the original check separate: " + reason, async t => {
+    const { p, capture, connect, fs } = homeworkPage(t);
+    connect();
+    respond(task);
+    p.retakeHomework();
+    listeners.Stop({});
+    await capture();
+    connect();
+    respond(reason === "finished" ? result : task);
+    const path = p.data.homeworkPhoto;
+    assert.equal(p.data.homeworkCheck, "再检查");
+    if (reason === "id") {
+      t.mock.timers.tick(2000); // The old poll would be due one second after this attempt.
+      t.mock.method(platform, "getRandomValues", ({ fail }: any) => fail());
+      await p.checkHomework();
+    } else {
+      const waiting = Promise.withResolvers<any>();
+      fs.readFile = waiting.resolve;
+      const preparing = p.checkHomework();
+      const file = await waiting.promise;
+      if (reason === "preview") p.homeworkError({ currentTarget: { dataset: { path } } });
+      if (reason === "changed") { changed(); changed(); }
+      t.mock.timers.tick(3000);
+      assert.equal(requests.length, 0, "no polling during preparation");
+      if (reason === "preview") file.success({ data: jpeg() });
+      else file.fail();
+      await preparing;
+    }
+    const laterRead = t.mock.method(fs, "readFile", () => {});
+    if (reason === "changed") {
+      assert.deepEqual(requests.map(r => r.method), ["GET"], "voice changes refresh immediately");
+    } else {
+      assert.match(p.data.homeworkNote, /未能准备照片/);
+      assert.equal(requests.length, 0);
+    }
+    if (reason === "disconnect") p.endCall();
+    else if (reason === "file") p.removeHomework();
+    t.mock.timers.tick(2999);
+    if (reason !== "changed") assert.equal(requests.length, 0, "no early read from the old timer");
+    t.mock.timers.tick(1);
+    if (reason === "finished" || reason === "disconnect") {
+      assert.equal(requests.length, 0, "do not poll inactive checks");
+      return;
+    }
+    assert.deepEqual(requests.map(r => r.method), ["GET"], "resume only the original progress read");
+    assert.equal(requests[0].url, homeworkUrl);
+    assert.equal(requests[0].data, undefined);
+    assert.equal(laterRead.mock.callCount(), 0, "poll must not reopen the photo");
+    respond(result);
+    if (reason === "id" || reason === "changed") {
+      assert.equal(p.data.homeworkPhoto, path);
+      assert.equal(p.data.homeworkCheck, "再检查");
+      assert.doesNotMatch(p.data.homeworkNote, /做对了|验算一下/);
+      p.removeHomework();
+    }
+    assert.equal(p.data.homeworkPhoto, "");
+    assert.match(p.data.homeworkNote, /做对了.*照片上的答案/);
+    t.mock.timers.tick(6000);
+    assert.equal(requests.length, 0);
+  });
+}
+
 test("no randomness or invalid files fail locally and a change during POST reads once", async (t) => {
   const { p, connect, capture, state } = homeworkPage(t);
   p.takeHomework();
