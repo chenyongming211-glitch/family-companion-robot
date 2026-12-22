@@ -112,6 +112,26 @@ import FoundationNetworking
                     response("pending") + Data(repeating:32,count:16384), Data(#"{"status":"pending"}"#.utf8)] {
             check((try? HomeworkResult.parse(bad)) == nil, "invalid response")
         }
+        // A response must give either a usable hint or a request for more information.
+        let noTask = Data(#"{"status":"empty"}"#.utf8)
+        let inconsistent: [(String, Data)] = try [
+            ("ready with question", withFields(readyData, ["clarification": "请补拍右侧"])),
+            ("oral with question", withFields(readyData, ["answer_source": "oral", "clarification": "请确认数字"])),
+            ("retake with hint", withFields(retakeData, ["hint": "做对了"])),
+            ("blank hint", withFields(readyData, ["hint": " 　\n"])),
+            ("blank question", withFields(retakeData, ["clarification": "\t　"])),
+            ("null question", withFields(readyData, ["clarification": NSNull()])),
+            ("null hint", withFields(retakeData, ["hint": NSNull()])),
+            ("empty with extra field", withFields(noTask, ["unexpected": "present"])),
+            ("empty with verdict", withFields(noTask, ["verdict": "correct"])),
+            ("empty with photo", withFields(noTask, ["photo_id": String(repeating: "a", count: 32)])),
+            ("empty with request", withFields(noTask, ["request_id": request])),
+            ("empty with null ref", withFields(noTask, ["ref": NSNull()]))
+        ]
+        let wronglyAccepted = inconsistent.compactMap { name, data in
+            (try? HomeworkResult.parse(data)) == nil ? nil : name
+        }
+        check(wronglyAccepted.isEmpty, "contradictory homework receipts: \(wronglyAccepted)")
         let marker = String(repeating: "a3", count: 16)
         let submitted = try HomeworkResult.parse(withFields(readyData, ["photo_id": marker]))
         let previewUpload = HomeworkAction.submit(bytes, task: task, request: request, base: nil)

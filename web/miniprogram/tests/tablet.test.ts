@@ -1221,7 +1221,7 @@ test("a changed base blocks stale revision, and voice changes during GET require
   first.success({ statusCode: 401 });
   assert.equal(p.data.calling, true);
   assert.deepEqual(requests.map(r => r.method), ["GET"]);
-  respond({ ...result, status: "retake", verdict: "insufficient", clarification: "请补拍右侧" });
+  respond({ ...task, status: "retake", verdict: "insufficient", clarification: "请补拍右侧" });
   assert.match(p.data.homeworkNote, /请补拍右侧/);
   p.retakeHomework();
   listeners.Stop({});
@@ -1473,6 +1473,50 @@ test("a failed, conflicted or mismatched write never reports success or silently
     listeners.Stop({});
   }
 });
+
+for (const [mode, fields] of Object.entries({
+  photo: { clarification: "请补拍右侧" },
+  oral: { answer_source: "oral", clarification: "请确认数字" },
+  retake: { status: "retake", verdict: "insufficient", clarification: "请补拍右侧" },
+  upload: { clarification: "请补拍右侧" },
+  "blank hint": { hint: " 　\n" },
+  "blank question": { status: "retake", verdict: "insufficient", clarification: "\t　", hint: "" },
+  "null question": { clarification: null },
+  "null hint": { status: "retake", verdict: "insufficient", clarification: "请补拍右侧", hint: null },
+})) {
+  test("contradictory homework receipt cannot give a verdict or request a retake: " + mode, async t => {
+    const { p, connect, capture } = homeworkPage(t);
+    if (mode === "upload") {
+      p.takeHomework();
+      await capture();
+    }
+    connect();
+    let base = task;
+    if (mode === "upload") {
+      respond(empty);
+      await p.checkHomework();
+      base = uploaded(requests[0]);
+    } else {
+      respond(result);
+      changed();
+    }
+    respond({ ...result, ...base, status: "ready", ...fields });
+    assert.equal(p.data.homeworkStatus, "", "refuse the conflicting reply");
+    assert.doesNotMatch(p.data.homeworkNote, /做对了|验算一下|请补拍右侧/);
+    assert.match(p.data.homeworkNote, /刷新/);
+    assert.equal(p.data.homeworkPhoto, "");
+    t.mock.timers.tick(6000);
+    assert.equal(requests.length, 0);
+    p.refreshHomework();
+    assert.deepEqual(requests.map(r => r.method), ["GET"]);
+    respond({ ...base, status: "ready", verdict: "incorrect", hint: "检查个位", clarification: "" });
+    assert.match(p.data.homeworkNote, /再检查一下.*照片上的答案.*\n检查个位/);
+    p.refreshHomework();
+    respond({ ...base, status: "retake", verdict: "insufficient", clarification: "核对数字", hint: "" });
+    assert.match(p.data.homeworkNote, /需要补充信息.*\n核对数字/);
+    assert.equal(requests.length, 0);
+  });
+}
 
 test("malformed provenance, invalid results and wrong cancellation or clear replies fail closed", (t) => {
   const { p, connect } = homeworkPage(t);

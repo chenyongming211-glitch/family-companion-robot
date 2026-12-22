@@ -106,31 +106,35 @@ struct HomeworkResult: Decodable {
         // Missing fields mean a photo-only check. Malformed fields must not silently change the source.
         answerSource = fields.contains(.answerSource) ? try fields.decode(AnswerSource.self, forKey: .answerSource) : nil
         oralCondition = fields.contains(.oralCondition) ? try fields.decode(Bool.self, forKey: .oralCondition) : false
+
+        switch status {
+        case .empty:
+            // CodingKeys hides unknown fields. A clear receipt must contain only status.
+            let receipt = try decoder.singleValueContainer().decode([String: String].self)
+            guard receipt.count == 1 else { throw HomeworkError.invalid }
+        case .ready:
+            guard ["correct", "incorrect", "partial", "unanswered"].contains(verdict ?? ""),
+                  !(verdict == "unanswered" && answerSource == .oral),
+                  hint?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                  !fields.contains(.clarification) || clarification == "" else { throw HomeworkError.invalid }
+        case .retake:
+            guard verdict == "insufficient",
+                  clarification?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                  !fields.contains(.hint) || hint == "" else { throw HomeworkError.invalid }
+        default: break
+        }
     }
 
     static func parse(_ data: Data) throws -> Self {
         guard data.count <= 16 << 10 else { throw HomeworkError.invalid }
         let value = try JSONDecoder().decode(Self.self, from: data)
-        if value.status == .empty {
-            guard value.ref == nil && value.taskID == nil && value.answerSource == nil && !value.oralCondition
-            else { throw HomeworkError.invalid }
-            return value
-        }
+        if value.status == .empty { return value }
         guard let ref = value.ref, (1...2048).contains(ref.utf8.count),
               ref.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
                                      (97...122).contains($0) || $0 == 45 || $0 == 95 }),
               UUID(uuidString: value.taskID ?? "") != nil,
               UUID(uuidString: value.requestID ?? "") != nil,
               (value.version ?? 0) > 0 else { throw HomeworkError.invalid }
-        switch value.status {
-        case .ready:
-            guard ["correct", "incorrect", "partial", "unanswered"].contains(value.verdict ?? ""),
-                  !(value.verdict == "unanswered" && value.answerSource == .oral),
-                  value.hint?.isEmpty == false else { throw HomeworkError.invalid }
-        case .retake:
-            guard value.verdict == "insufficient", value.clarification?.isEmpty == false else { throw HomeworkError.invalid }
-        default: break
-        }
         return value
     }
 
