@@ -299,7 +299,39 @@ test("study 401 immediately stops playing reminder and clears text", async t => 
   assert.equal(requests.length, 0);
 });
 
-for (const mode of ["interrupt", "busy"]) test("defer interrupted resume before playback: " + mode, async t => {
+function connectVoice(p: any, requests: any[]) {
+  const packets: ArrayBuffer[] = [];
+  p.startCall();
+  requests.pop();
+  p.call.session = id;
+  p.call.microphone = { stop() {} };
+  p.call.socket = { send: ({ data }: any) => packets.push(data), close() {} };
+  return packets;
+}
+
+test("failed reminder start does not mute live speech or acknowledge playback", async t => {
+  const { p, requests, reply, due, sources } = fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+  const packets = connectVoice(p, requests);
+  const wx = (globalThis as any).wx;
+  const create = wx.createWebAudioContext;
+  wx.createWebAudioContext = () => {
+    const ctx = create();
+    const source = ctx.createBufferSource;
+    ctx.createBufferSource = () => Object.assign(source(), { start() { throw Error("unavailable"); } });
+    return ctx;
+  };
+  await due();
+  await reply("/audio", audio);
+  assert.equal(sources.length, 1);
+  assert.ok(sources[0].stopped);
+  assert.equal(requests.length, 0);
+  const loud = new Int16Array(320).fill(3000).buffer;
+  p.call.capture(loud);
+  assert.deepEqual(packets[0].slice(4), loud, "failed start silenced the child");
+});
+
+for (const mode of ["interrupt", "busy", "listening", "thinking"]) test("defer interrupted resume before playback: " + mode, async t => {
   const { p, reply, sources, requests, due, receipt } = fixture(t);
   const wx = (globalThis as any).wx;
   const create = wx.createWebAudioContext;
@@ -311,9 +343,18 @@ for (const mode of ["interrupt", "busy"]) test("defer interrupted resume before 
     ctx.resume = () => new Promise<void>(resolve => { resume = () => { ctx.state = "running"; resolve(); }; });
     return ctx;
   };
+  const speaking = mode === "listening" || mode === "thinking";
+  const loud = new Int16Array(320).fill(3000).buffer;
+  if (speaking) t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+  const packets = speaking ? connectVoice(p, requests) : [];
   await due();
   await reply("/audio", audio);
-  if (mode === "interrupt") p.reminders.interrupt();
+  if (speaking) {
+    p.call.event({ type: "status", code: mode, session_id: id });
+    p.call.capture(loud);
+    assert.deepEqual(packets[0].slice(4), loud, "unstarted reminder silenced the child");
+    t.mock.timers.tick(1000);
+  } else if (mode === "interrupt") p.reminders.interrupt();
   else {
     p.data.testing = true;
     resume!();
@@ -324,11 +365,23 @@ for (const mode of ["interrupt", "busy"]) test("defer interrupted resume before 
   p.reminders.poll();
   await reply("", { items: [row("received")] });
   assert.equal(sources.length, 1);
-  if (mode === "interrupt") { resume!(); await tick(); }
+  if (mode === "interrupt" || speaking) { resume!(); await tick(); }
+  if (speaking) {
+    p.call.capture(loud);
+    assert.deepEqual(packets[1].slice(4), new ArrayBuffer(640), "reminder leaked into microphone");
+  }
   assert.equal(sources.length, 1);
   assert.equal(requests.length, 0);
   sources[0].onended();
   await receipt("played");
+  if (speaking) {
+    t.mock.timers.tick(249);
+    p.call.capture(loud);
+    assert.deepEqual(packets[2].slice(4), new ArrayBuffer(640), "reminder tail leaked");
+    t.mock.timers.tick(1);
+    p.call.capture(loud);
+    assert.deepEqual(packets[3].slice(4), loud, "microphone did not resume");
+  }
 });
 
 test("failed credential deletion cannot keep reminders alive after study 401", async t => {

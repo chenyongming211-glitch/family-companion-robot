@@ -195,7 +195,7 @@ export class Reminders {
         if (!played) try { source.stop(); } catch {}
       }
       try { ctx.close().catch(() => {}); } catch {}
-      this.mute(false);
+      if (started) this.mute(false);
       if (!this.current(epoch)) return;
       if (preempted && !started && item.delivery) {
         this.pending = item;
@@ -224,9 +224,9 @@ export class Reminders {
       source.buffer = buffer;
       source.connect(ctx.destination);
       source.onended = () => finish(true);
-      this.mute(true);
       source.start();
       started = true;
+      this.mute(true);
     };
     try {
       if (ctx.state === "suspended") void ctx.resume().then(start).catch(() => finish());
