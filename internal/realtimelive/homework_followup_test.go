@@ -851,6 +851,12 @@ func TestHomeworkFollowUpFailedCancel(t *testing.T) {
 func (h *homeworkSpeechClient) statusFrames() []string {
 	h.t.Helper()
 	h.waitInputRetired()
+	return h.statusBarrier()
+}
+
+// The caller may deliberately keep the classification response outstanding.
+func (h *homeworkSpeechClient) statusBarrier() []string {
+	h.t.Helper()
 	if err := h.session.send(map[string]any{"type": "status", "code": "test_barrier"}); err != nil {
 		h.t.Fatal(err)
 	}
@@ -928,9 +934,46 @@ func TestHomeworkRejectedInputStatus(t *testing.T) {
 	}
 }
 
-func TestHomeworkWithdrawalDuringEmptyCapture(t *testing.T) {
+func TestHomeworkNoiseWhileClassifying(t *testing.T) {
 	for _, terminal := range []string{"mac", "tablet"} {
-		for _, action := range []string{"clear", "preview", "failure"} {
+		for _, action := range []string{"resume", "clear"} {
+			t.Run(terminal+"/"+action, func(t *testing.T) {
+				h := guidanceClient(t, terminal)
+				ref := h.submit(homeworkHint)
+				h.play(h.speech())
+				h.playback(homework.Played)
+				h.ask("valid", "private-再说一遍")
+				ws := h.selector("private-再说一遍")
+				if got := h.statusBarrier(); len(got) == 0 || got[len(got)-1] != "thinking" {
+					t.Fatalf("expected classification: %v", got)
+				}
+				h.capture("noise")
+				want := ""
+				if action == "clear" {
+					h.do(h.request("DELETE", "/homework", homeworkRef(ref)), 200)
+					want = "homework_idle"
+				}
+				h.final("noise", "")
+				if got := strings.Join(h.statusBarrier(), ","); got != want {
+					t.Fatalf("noise during classification sent %q, want %q", got, want)
+				}
+				if action == "resume" {
+					h.decide(ws, `{"intent":"repeat"}`, "completed")
+					h.play(h.speechWithoutClaim())
+				} else {
+					h.waitInputRetired()
+					h.waitStatus("empty")
+				}
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
+	}
+}
+
+func TestHomeworkWithdrawalBeforePlayback(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		for _, action := range []string{"clear", "preview", "failure", "revoked", "withdraw"} {
 			t.Run(terminal+"/"+action, func(t *testing.T) {
 				h := guidanceClient(t, terminal)
 				ref := h.submit(homeworkHint)
@@ -946,9 +989,22 @@ func TestHomeworkWithdrawalDuringEmptyCapture(t *testing.T) {
 				s.mu.Lock()
 				rt := s.output
 				s.mu.Unlock()
-				h.capture("empty")
+				capturing := action != "revoked" && action != "withdraw"
+				if capturing {
+					h.capture("empty")
+				}
 				want := "homework_idle"
 				switch action {
+				case "revoked", "withdraw":
+					if action == "revoked" {
+						h.app.mu.Lock()
+						h.app.leases[h.id].revoked = true
+						h.app.mu.Unlock()
+						want = ""
+					}
+					if err := s.interruptFrom(rt, "homework_withdrawn"); err != nil {
+						t.Fatal(err)
+					}
 				case "clear":
 					h.do(h.request("DELETE", "/homework", homeworkRef(ref)), 200)
 				case "preview":
@@ -966,9 +1022,11 @@ func TestHomeworkWithdrawalDuringEmptyCapture(t *testing.T) {
 				case <-time.After(3 * time.Second):
 					t.Fatal("reply was not withdrawn")
 				}
-				h.final("empty", "")
+				if capturing {
+					h.final("empty", "")
+				}
 				if got := strings.Join(h.statusFrames(), ","); got != want {
-					t.Fatalf("withdrawal during capture left status %q, want %q", got, want)
+					t.Fatalf("withdrawal before playback left status %q, want %q", got, want)
 				}
 				h.disconnect()
 				h.noPrivateRecords()

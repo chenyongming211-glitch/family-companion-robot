@@ -337,7 +337,11 @@ func (s *Session) startInput(event map[string]any) error {
 	}
 	var err error
 	if !s.activeOutputLocked() && (p.homework == nil || s.homeworkPlayerIdleLocked()) {
-		err = s.sendLocked(map[string]any{"type": "status", "code": "listening"})
+		// Preserve thinking while the previous request can still resume.
+		// A topic change may retire it before this capture is rejected.
+		if p.homework == nil || s.heldHomework == nil {
+			err = s.sendLocked(map[string]any{"type": "status", "code": "listening"})
+		}
 		p.idleOnReject = err == nil
 	}
 	s.mu.Unlock()
