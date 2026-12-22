@@ -369,8 +369,8 @@ func (s *Session) interruptInputLocked(expected *liveTurn, source string, input 
 		t.MarkDrainDone()
 		if device {
 			err = s.sendLocked(map[string]any{"type": "status", "code": "listening"})
-		} else if rt.homeworkReceipt != nil && (source == "homework_withdrawn" || source == "provider_asr_preview") {
-			if p := s.lastInput; p != nil && p.outputAtStart == rt {
+		} else if source == "provider_asr_preview" || (source == "homework_withdrawn" && rt.homeworkReceipt != nil) {
+			if p := s.lastInput; p != nil && p.homework != nil && p.outputAtStart == rt {
 				// No playback receipt will clear thinking if this capture turns out to be noise.
 				p.idleOnReject = true
 			} else if source == "homework_withdrawn" && s.homeworkIdleLocked() {

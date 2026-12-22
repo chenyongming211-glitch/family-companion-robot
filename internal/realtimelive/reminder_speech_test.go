@@ -441,20 +441,60 @@ func TestReminderVoiceAvailability(t *testing.T) {
 	}
 }
 
+func homeworkReminderOffer(t *testing.T, tablet bool) (*homeworkSpeechClient, homework.Ref) {
+	t.Helper()
+	h, auth := voiceFixture(t, tablet)
+	if tablet {
+		h.scope, _ = auth.resolve()
+	} else {
+		_, h.scope = h.app.homeworkSession(h.request("GET", "/homework", ""))
+	}
+	h.waitStatus("empty")
+	ref := h.submit(homeworkHint)
+	h.play(h.speech())
+	h.playback(homework.Played)
+	h.planReminder("offer", "private-明天提醒我吃点心", reminderExample, "")
+	return h, ref
+}
+
+func TestReminderVoiceHomeworkPreviewThenEmpty(t *testing.T) {
+	for _, tablet := range []bool{false, true} {
+		t.Run(fmt.Sprint(tablet), func(t *testing.T) {
+			h, _ := homeworkReminderOffer(t, tablet)
+			if _, data := h.privateReply(); data["status"] != "preview_create" {
+				t.Fatal("expected a reminder offer before playback")
+			}
+			if got := h.statusFrames(); len(got) == 0 || got[len(got)-1] != "thinking" {
+				t.Fatalf("expected pending offer: %v", got)
+			}
+			h.capture("noise")
+			s := h.session
+			if err := s.previewInput(map[string]any{"item_id": "noise", "text": "先别讲了"}); err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			interrupted := s.output == nil
+			s.mu.Unlock()
+			if !interrupted {
+				t.Fatal("preview did not interrupt the offer")
+			}
+			h.final("noise", "")
+			if got := strings.Join(h.statusFrames(), ","); got != "homework_idle" {
+				t.Fatalf("interrupted reminder offer left status %q", got)
+			}
+			if len(h.reminders()) != 0 {
+				t.Fatal("empty capture confirmed a reminder")
+			}
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
+
 func TestReminderVoiceHomeworkWithdrawnDuringConfirmation(t *testing.T) {
 	for _, tablet := range []bool{false, true} {
 		t.Run(fmt.Sprint(tablet), func(t *testing.T) {
-			h, auth := voiceFixture(t, tablet)
-			if tablet {
-				h.scope, _ = auth.resolve()
-			} else {
-				_, h.scope = h.app.homeworkSession(h.request("GET", "/homework", ""))
-			}
-			h.waitStatus("empty")
-			ref := h.submit(homeworkHint)
-			h.play(h.speech())
-			h.playback(homework.Played)
-			h.planReminder("offer", "private-明天提醒我吃点心", reminderExample, "")
+			h, ref := homeworkReminderOffer(t, tablet)
 			h.reminderResult("preview_create", "private-snack")
 			h.ask("accept", "private-确认")
 			h.classify("private-确认", "ordinary")
