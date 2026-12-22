@@ -1255,6 +1255,9 @@ for (const [stage, next] of [
   ["retry", { ...result, photo_id: "e".repeat(32) }],
   ["refresh", { ...result, photo_id: undefined }],
   ["invalid marker", { ...task, status: "failed", photo_id: "bad" }],
+  ["missing to malformed", { ...missingOriginal, photo_id: "bad" }],
+  ["missing to null", { ...missingOriginal, photo_id: null }],
+  ["missing to ready", { ...result, photo_id: undefined }],
   ["after loss", { ...result, photo_id: "d".repeat(32) }],
   ["task", { ...result, task_id: task.request_id }],
   ["version", { ...result, version: 2 }],
@@ -1263,7 +1266,8 @@ for (const [stage, next] of [
   test("revision draft rejects inconsistent identity at the same ref: " + stage, async t => {
     const { p, capture, connect, shots, reads } = homeworkPage(t);
     connect();
-    respond(result);
+    const fromMissing = stage.startsWith("missing to ");
+    respond(fromMissing ? missingOriginal : result);
     p.retakeHomework();
     listeners.Stop({});
     await capture();
@@ -1272,7 +1276,7 @@ for (const [stage, next] of [
       await capture();
     }
     connect();
-    if (stage !== "camera" && stage !== "retry") {
+    if (!fromMissing && stage !== "camera" && stage !== "retry") {
       respond(result);
       if (stage === "after loss") {
         changed();

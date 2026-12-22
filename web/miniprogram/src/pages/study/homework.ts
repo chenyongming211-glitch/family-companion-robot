@@ -365,11 +365,12 @@ export class Homework {
           }
           if (this.draft?.revision && previous !== null) {
             const original = this.draft.revision;
+            const samePhoto = next.photo_id !== undefined && original.photo_id === next.photo_id;
             // A missing original can be replaced explicitly. Keep its pinned
             // marker for later reads, but never advance from a markerless read.
             const missing = data.photo_id === undefined && (next.status === "failed" || next.status === "canceled");
             this.draft.verified = this.draft.base === uploadBase(next) && original.task_id === next.task_id &&
-              original.version === next.version && (original.photo_id === next.photo_id || missing) ? next : null;
+              original.version === next.version && (samePhoto || missing) ? next : null;
           }
         } else if (this.photo && !keepsPreview(this.current, next, uploaded)) {
           this.discardPhoto();
