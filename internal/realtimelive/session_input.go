@@ -39,7 +39,7 @@ type pendingInput struct {
 	item                                  string
 	start                                 int64
 	speakerStartValid                     bool
-	listeningSent                         bool
+	idleOnReject                          bool
 	ended, hadPreview, finalized, retired bool
 	stoppedAt                             time.Time
 	pcm                                   []byte
@@ -212,7 +212,7 @@ func (s *Session) rejectFinalLocked(p *pendingInput, fields map[string]any) erro
 	var sendErr error
 	if s.lastInput == p {
 		s.rejectInputLocked()
-		if p.homework != nil && p.listeningSent {
+		if p.homework != nil && p.idleOnReject {
 			sendErr = s.sendHomeworkIdleLocked()
 		}
 	} else {
@@ -338,7 +338,7 @@ func (s *Session) startInput(event map[string]any) error {
 	var err error
 	if !s.activeOutputLocked() && (p.homework == nil || s.homeworkPlayerIdleLocked()) {
 		err = s.sendLocked(map[string]any{"type": "status", "code": "listening"})
-		p.listeningSent = err == nil
+		p.idleOnReject = err == nil
 	}
 	s.mu.Unlock()
 	if err != nil {

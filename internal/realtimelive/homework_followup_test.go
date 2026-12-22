@@ -928,6 +928,55 @@ func TestHomeworkRejectedInputStatus(t *testing.T) {
 	}
 }
 
+func TestHomeworkWithdrawalDuringEmptyCapture(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		for _, action := range []string{"clear", "preview", "failure"} {
+			t.Run(terminal+"/"+action, func(t *testing.T) {
+				h := guidanceClient(t, terminal)
+				ref := h.submit(homeworkHint)
+				h.play(h.speech())
+				h.playback(homework.Played)
+				h.ask("repeat", "private-再说一遍提示")
+				h.classify("private-再说一遍提示", "repeat")
+				_ = h.speechWithoutClaim() // Leave the first audio packet outstanding.
+				if got := h.statusFrames(); len(got) == 0 || got[len(got)-1] != "thinking" {
+					t.Fatalf("expected a pending reply: %v", got)
+				}
+				s := h.session
+				s.mu.Lock()
+				rt := s.output
+				s.mu.Unlock()
+				h.capture("empty")
+				want := "homework_idle"
+				switch action {
+				case "clear":
+					h.do(h.request("DELETE", "/homework", homeworkRef(ref)), 200)
+				case "preview":
+					if err := s.previewInput(map[string]any{"item_id": "empty", "text": "先别讲了"}); err != nil {
+						t.Fatal(err)
+					}
+				case "failure":
+					if err := s.interruptExpected(rt); err != nil {
+						t.Fatal(err)
+					}
+					want = "turn_failed"
+				}
+				select {
+				case <-rt.ctx.Done():
+				case <-time.After(3 * time.Second):
+					t.Fatal("reply was not withdrawn")
+				}
+				h.final("empty", "")
+				if got := strings.Join(h.statusFrames(), ","); got != want {
+					t.Fatalf("withdrawal during capture left status %q, want %q", got, want)
+				}
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
+	}
+}
+
 func TestHomeworkRejectedInputDuringDrain(t *testing.T) {
 	for _, terminal := range []string{"mac", "tablet"} {
 		t.Run(terminal, func(t *testing.T) {
