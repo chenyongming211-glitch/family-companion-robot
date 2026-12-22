@@ -58,6 +58,18 @@ go test -tags swiftintegration -race -count=3 -run '^Test(SwiftHomework|TabletHo
 - 小程序模拟上传、刷新和口述改答。收到矛盾回执后，不展示错误判定或旧提示，不重传题图。手动刷新只发查询，再收到正常判定或补拍问题时按新回执展示。
 - 清题成功回执应为 `{"status":"empty"}`。Mac 和小程序都不能把夹带题图标识、请求编号或判定等信息的回包当成已清题。真实清除仍以服务端实际状态为准。
 
+### 播报检查进度前判题已经结束
+
+云端测试模拟孩子改口说出新答案，紧接着问“检查好了吗”。先扣住语音模型的首包，等判题结果保存后再返回这段音频。Mac 和小程序分别核对检查失败、结果未知，以及孩子先要求暂停讲解后得到判定或需要补拍的情况。
+
+```sh
+go test -count=3 -race -run '^TestHomework(SpeechProgressBeforeFirstPacket|ProgressRequiresClaim|SpeechKeepResubmitBeforeFirstPacket|SpeechKeepsStartedProgress|SpeechSupersedesPending|SpeechInterruptedHandoff|SpeechWithdrawBeforeAudio|GuidanceRecovery)$' ./internal/realtimelive
+```
+
+- 首包检查已读到新状态时，不能再向终端发出“正在检查”的音频。面板收到一次题目更新通知，通话恢复空闲。再问“现在呢”时应使用最新进度，沿用原图和口述答案，不触发新判题。
+- 如果判题确实还没结束，正常回答进度。已经起播的回复仍按播放回执处理。孩子只说“我在纸上改好了”时，保留请他说出具体答案或重新提供题图的引导。
+- 现场分别记录判题完成、语音起播的顺序和实际听到的话。首包检查完成之后才改变的状态不在这组保证范围内。
+
 ### 检查中分段说话
 
 云端隔离测试可控制判题返回的时刻。用合成题图和语音事件，在第一段开口后、第二段开口前完成分析。以下命令无需调用付费模型。
