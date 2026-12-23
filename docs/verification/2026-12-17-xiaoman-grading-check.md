@@ -130,6 +130,19 @@ go test -race -count=1 -run '^TestHomeworkRevisionSplitAcrossCompletion$' ./inte
 
 现场按实际开口、分句和结果到达顺序记录。若未遇到同样的先后顺序，标记未复现。分别核对判题版本、实际播出的次数和作答数值。面板查询次数不能用来推断判题调用次数。
 
+### Mac 播完讲解时插话
+
+在云端隔离目录，按 `tools/realtime-output-live/tests/LiveStatusTests.swift` 开头的命令运行客户端状态测试。另在仓库根目录核对服务端对同一播放边界的处理。
+
+```sh
+go test -tags swiftintegration -race -count=3 -run '^Test(HomeworkSpeechWaitsForInputAndPlayback|HomeworkSpeechUnsealedProgressMustDrain|StoryWaitsForPrivateDrain|HomeworkRejectedInputDuringDrain|HomeworkFollowUpStopDuringDrain|PlaybackDrainCancellation|SettleWaitsDrainBeforeRestoringContext)$' ./internal/realtimelive
+```
+
+- 送入两段语音，共 2,880 个样本。分别让播放完成回调落在服务端结束通知之前和之后。若此时 Mac 已发出 `played`，又收到同一轮的尾音确认请求 `drain`，应补发一次 `drained`。两份回执都应覆盖同一批样本。播放器只结束一次，不重复提示空闲，测试脚本不额外记一次打断。
+- 如果通知已到但尾音还在播放，就等播放回调。如果只上报过进度、尚未收到结束通知，收到尾音确认请求仍按正常插话处理。这两种情况都只在实际确认后上报 `drained`，不另报 `played`。
+- 同一请求重复到达时，不重复提示或发回执。尚未开始播放的零编号请求、错误编号或错误样本数应被拒绝。下一轮开始后，上轮迟到的播放回调不能增加本轮进度。声纹引导模式下，下一问进入思考状态后收到上一轮尾音请求，不能提前开放下一步。
+- 现场另记插话时最后听清的数字、是否漏掉半句、下一句是否能接上。云端模拟只能核对事件顺序和回执。
+
 ### Mac 播放引擎停止时核对回执
 
 在云端 Linux 隔离副本里按 `tools/realtime-output-live/tests/LiveStatusTests.swift` 文件开头的命令编译。使用真实的 `LiveClient` 消息处理逻辑，测试替身控制引擎状态和完成回调，未连接麦克风、扬声器或外部模型。
