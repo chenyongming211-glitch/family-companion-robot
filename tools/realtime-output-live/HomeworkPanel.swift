@@ -130,6 +130,11 @@ final class HomeworkPanel: NSView {
     }
 
     private func render(_ notice: String? = nil) {
+        if !flow.hasPreview {
+            preview.image = nil
+        } else if preview.image == nil, let photo = flow.restorablePhoto {
+            preview.image = NSImage(data: photo)
+        }
         let draft = flow.draft != nil
         let hasTask = flow.current?.ref != nil
         title.stringValue = draft ? "检查前确认题图" : "一起看题"
@@ -272,11 +277,7 @@ final class HomeworkPanel: NSView {
                     self.request = nil
                     do {
                         let result = try outcome.get()
-                        let previous = self.flow.current
                         guard self.flow.receive(result, for: token, action: action) else { throw HomeworkError.uncertain }
-                        if self.flow.draft == nil && !result.keepsPreview(from: previous, action: action) {
-                            self.preview.image = nil
-                        }
                         self.showCurrentResult()
                     } catch { self.failure(error, action: action) }
                 }
@@ -289,7 +290,6 @@ final class HomeworkPanel: NSView {
         let reason = error as? HomeworkError ?? .uncertain
         if flow.failed(reason, action: action) { send(.read); return }
         if flow.draft != nil { render(); return }
-        preview.image = nil
         render(reason.message)
         scheduleRead()
     }

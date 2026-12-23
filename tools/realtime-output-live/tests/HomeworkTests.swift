@@ -237,6 +237,80 @@ import FoundationNetworking
         let spokenResult = try HomeworkResult.parse(withFields(
             response("ready", ref: "v3", verdict: "incorrect", hint: "检查个位"),
             ["version": 3, "answer_source": "oral", "photo_id": marker]))
+        // Canceling a selection should reveal only the last verified upload.
+        let alternate = Data([255,216,1,255,217])
+        var original = HomeworkFlow()
+        let submittedToken = original.begin()
+        check(original.receive(submitted, for: submittedToken, action: previewUpload) &&
+              original.restorablePhoto == bytes, "remember the confirmed upload")
+        for changing in [false, true] {
+            var panel = original
+            panel.prepareDraft(alternate, newQuestion: changing)
+            check(panel.hasPreview && panel.restorablePhoto == nil, "do not cover the new draft")
+            panel.discardDraft()
+            check(panel.hasPreview && panel.restorablePhoto == bytes && panel.confirmDraft() == nil && panel.checkTitle == nil,
+                  "cancel restores the submitted image without enabling another upload")
+            panel.prepareDraft(alternate, newQuestion: changing)
+            _ = panel.begin()
+            _ = panel.finishPicker(accepted: true, newQuestion: false)
+            check(panel.restorablePhoto == nil, "do not restore while preparing a replacement")
+            panel.finish()
+            check(panel.restorablePhoto == bytes && panel.confirmDraft() == nil, "failed reselect restores only the original")
+        }
+
+        var deferred = original
+        deferred.prepareDraft(alternate, newQuestion: false)
+        _ = deferred.nextRead(changed: true)
+        deferred.discardDraft()
+        check(deferred.restorablePhoto == nil, "hide old photo until pending voice change is checked")
+        check(deferred.nextRead() == .now, "discard asks only for progress after a voice change")
+        let verifyToken = deferred.begin()
+        check(deferred.restorablePhoto == nil, "no flash during voice refresh")
+        check(deferred.receive(spokenResult, for: verifyToken) && deferred.restorablePhoto == bytes,
+              "same photo oral revision restores original after refresh")
+        for update in [spokenResult, empty, missingRead, conflicting] {
+            var panel = original
+            panel.prepareDraft(alternate, newQuestion: false)
+            let read = panel.begin()
+            check(panel.receive(update, for: read) && panel.draft?.photo == alternate && panel.restorablePhoto == nil,
+                  "read leaves local draft in front")
+            panel.discardDraft()
+            check(panel.restorablePhoto == (update.ref == spokenResult.ref ? bytes : nil),
+                  "check original identity even behind the draft")
+        }
+
+        var replacing = original
+        replacing.prepareDraft(alternate, newQuestion: false)
+        guard let replacementAction = replacing.confirmDraft(),
+              case let .submit(_, _, nextID, _) = replacementAction else { throw HomeworkError.invalid }
+        let nextReceipt = try HomeworkResult.parse(withFields(other,
+            ["request_id": nextID, "photo_id": String(repeating: "b", count: 32)]))
+        let sendingPhoto = replacing.begin()
+        check(replacing.receive(nextReceipt, for: sendingPhoto, action: replacementAction) &&
+              replacing.restorablePhoto == alternate, "a successful upload replaces the saved original")
+        let staleRead = replacing.begin()
+        replacing.reset()
+        check(!replacing.hasPreview && replacing.restorablePhoto == nil, "release photo immediately on disconnect")
+        let newSession = replacing.begin()
+        check(!replacing.receive(nextReceipt, for: staleRead, action: replacementAction) &&
+              replacing.receive(nextReceipt, for: newSession) && replacing.restorablePhoto == nil,
+              "neither a late callback nor a reconnect can bring a photo back")
+        var failedLookup = original
+        failedLookup.prepareDraft(alternate, newQuestion: false)
+        _ = failedLookup.begin()
+        _ = failedLookup.failed(.uncertain, action: .read)
+        failedLookup.discardDraft()
+        _ = failedLookup.nextRead()
+        let recovered = failedLookup.begin()
+        check(failedLookup.receive(submitted, for: recovered) && failedLookup.restorablePhoto == nil,
+              "a failed refresh drops the saved photo")
+        var neverUploaded = HomeworkFlow()
+        let lookup = neverUploaded.begin()
+        check(neverUploaded.receive(submitted, for: lookup), "read existing task without its local photo")
+        neverUploaded.prepareDraft(alternate, newQuestion: false)
+        neverUploaded.discardDraft()
+        check(!neverUploaded.hasPreview && neverUploaded.restorablePhoto == nil, "an unsubmitted photo is never restored")
+
         for old in [submitted, retake] {
             var panel = HomeworkFlow()
             let initial = panel.begin()

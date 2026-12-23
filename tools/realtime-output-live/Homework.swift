@@ -190,8 +190,16 @@ struct HomeworkFlow {
     private(set) var current: HomeworkResult?
     private(set) var busy = false
     private(set) var draft: (photo: Data, newQuestion: Bool, base: HomeworkResult, rejected: Bool)?
+    private var submittedPhoto: Data?
     private var refreshPending = false
     enum Read { case none, now, poll }
+
+    var hasPreview: Bool { draft != nil || submittedPhoto != nil }
+
+    var restorablePhoto: Data? {
+        guard draft == nil, !busy, !refreshPending else { return nil }
+        return submittedPhoto
+    }
 
     // Cancel keeps the visible draft. Accepting a file retires it before
     // decoding starts, even if the new file cannot be previewed.
@@ -311,14 +319,17 @@ struct HomeworkFlow {
         guard generation == token else { return false }
         switch action {
         case .read: break
-        case let .submit(_, task, id, _):
+        case let .submit(photo, task, id, _):
             guard result.taskID == task, result.requestID == id else { return false }
+            submittedPhoto = photo
             draft = nil
         case let .cancel(base):
             guard result.status == .canceled, result.ref == base else { return false }
         case .clear:
             guard result.status == .empty else { return false }
         }
+        // A draft can hide the submitted photo while a read invalidates it.
+        if !result.keepsPreview(from: current, action: action) { submittedPhoto = nil }
         // Keep the original marker across a ref-only cancellation so the
         // next GET cannot silently substitute another photo.
         var accepted = result
@@ -338,6 +349,7 @@ struct HomeworkFlow {
         generation += 1
         current = nil
         draft = nil
+        submittedPhoto = nil
         finish()
         if !keepingChanges { refreshPending = false }
     }

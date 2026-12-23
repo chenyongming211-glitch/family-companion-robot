@@ -42,11 +42,20 @@ import FoundationNetworking
             guard accepted.ref == replay.ref, replay.ref == first.ref, first.version == 1,
                   first.verdict == "incorrect", first.message.contains("想一想") else { throw HomeworkError.invalid }
 
+            step = "discard before revising"
+            for change in [false, true] {
+                flow.prepareDraft(revision, newQuestion: change)
+                guard flow.restorablePhoto == nil, flow.draft?.photo == revision else { throw HomeworkError.invalid }
+                flow.discardDraft()
+                guard flow.restorablePhoto == original, flow.confirmDraft() == nil else { throw HomeworkError.invalid }
+            }
             step = "revise"
-            _ = try await run(flow.submit(revision, newQuestion: false))
+            flow.prepareDraft(revision, newQuestion: false)
+            guard let confirmed = flow.confirmDraft() else { throw HomeworkError.invalid }
+            _ = try await run(confirmed)
             let second = try await checked()
             guard second.taskID == first.taskID, second.requestID != first.requestID,
-                  second.version == 2, second.verdict == "correct" else { throw HomeworkError.invalid }
+                  second.version == 2, second.verdict == "correct", flow.restorablePhoto == revision else { throw HomeworkError.invalid }
 
             step = "reject stale deletion"
             do {
@@ -63,7 +72,7 @@ import FoundationNetworking
                   try await run(.read).keepsPreview(from: stopped, action: .read) else { throw HomeworkError.invalid }
             step = "clear"
             _ = try await run(.clear(stopped.ref!))
-            guard try await run(.read).status == .empty else { throw HomeworkError.invalid }
+            guard !flow.hasPreview, try await run(.read).status == .empty else { throw HomeworkError.invalid }
         } catch {
             print("FAIL \(step)")
             exit(1)
