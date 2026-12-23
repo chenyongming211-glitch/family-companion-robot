@@ -1758,14 +1758,20 @@ test("cancel receipt cannot treat a malformed first marker as an omission", t =>
   assert.equal(requests.length, 0);
 });
 
-test("cancel receipt may supply the first valid marker but never exposes identifiers", t => {
-  const { p, connect } = homeworkPage(t);
+test("cancel receipt may supply the first valid marker but never exposes identifiers", async t => {
+  const { p, connect, capture } = homeworkPage(t);
   connect();
   respond({ ...task, photo_id: undefined });
   p.cancelHomework();
   respond({ ...task, status: "canceled" });
   assert.equal(p.data.homeworkStatus, "canceled");
   for (const value of [task.request_id, task.task_id, task.photo_id]) assert.ok(!JSON.stringify(p.data).includes(value));
+  p.retakeHomework();
+  listeners.Stop({});
+  await capture();
+  connect();
+  respond({ ...task, status: "canceled" });
+  assert.equal(p.data.homeworkCheck, "再检查", "retain the first marker for a fresh revision");
   assert.equal(requests.length, 0);
 });
 
