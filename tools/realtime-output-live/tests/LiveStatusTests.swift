@@ -89,6 +89,99 @@ extension LiveClient {
             exit(1)
         }
 
+        // The server can seal the reply before our "played" reaches it.
+        // It still needs "drained" on that boundary, not a second local finish.
+        func receipts() throws -> [String] {
+            try client.outgoing.map { frame in
+                guard case .string(let text) = frame,
+                      let body = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+                      body["type"] as? String == "receipt", body["id"] as? Int == 1,
+                      body["accepted"] as? Int == 2880, body["completed"] as? Int == 2880,
+                      body["basis"] as? String == "CoreAudio_dataPlayedBack",
+                      let terminal = body["terminal"] as? String else { throw ClientFailure("unexpected_receipt") }
+                return terminal
+            }
+        }
+        for order in ["already played", "pending tail", "completed before end", "progress only"] {
+            client = LiveClient(url: url, ownsIdentity: false)
+            client.status = { notes.append($0) }
+            try event("ready")
+            let fixture = try RealtimeFixture(path: "", queue: client.queue)
+            client.fixture = fixture
+            try event("begin", 1)
+            try packet(1)
+            try packet(1)
+            let audio = client.audio!
+            let complete = audio.onCompleted!
+            let progressOnly = order == "progress only"
+            if order == "completed before end" || progressOnly { complete(2880) }
+            if !progressOnly { try event("end", 1) }
+            if order == "already played" { complete(2880) }
+            let pending = order == "pending tail"
+            let before = notes.count
+            try event("drain", 1)
+            if pending {
+                let waitingNotes = notes.count
+                try event("drain", 1)
+                if notes.count != waitingNotes {
+                    print("duplicate drain repeated tail notice")
+                    failures += 1
+                }
+                let early = try receipts()
+                if !early.isEmpty || !client.active || audio.ends != 0 {
+                    print("drain credited the tail before completion")
+                    failures += 1
+                }
+                complete(2880)
+            }
+            let interrupted = pending || progressOnly
+            let expected = interrupted ? ["progress", "drained"] : ["progress", "played", "drained"]
+            let sent = try receipts()
+            if sent != expected || client.active || client.closed {
+                print("missing or wrong boundary for \(order): \(sent)")
+                failures += 1
+            }
+            if audio.ends != 1 || fixture.interruptions != (interrupted ? 1 : 0) ||
+                fixture.completions != (interrupted ? 0 : 1) || (!interrupted && notes.count != before) {
+                print("duplicate finish for \(order): ends \(audio.ends), interruptions \(fixture.interruptions)")
+                failures += 1
+            }
+            for invalid in [#"{"type":"drain","id":2,"sent":2880}"#, #"{"type":"drain","id":1,"sent":1440}"#] {
+                do {
+                    try client.message(.string(invalid))
+                    print("ignored mismatched drain for \(order)")
+                    failures += 1
+                } catch let error as ClientFailure where error.description == "drain_boundary" {}
+            }
+            let finishedEnds = audio.ends
+            try event("drain", 1)
+            let repeated = try receipts()
+            if repeated != sent || audio.ends != finishedEnds {
+                print("duplicate drain repeated effects for \(order)")
+                failures += 1
+            }
+            let endsBeforeNext = audio.ends
+            try event("begin", 2)
+            try packet(2)
+            complete(2880)
+            if !client.active || client.completed != 0 || audio.ends != endsBeforeNext {
+                print("old finish leaked into the next reply for \(order)")
+                failures += 1
+            }
+        }
+
+        client = LiveClient(url: url, ownsIdentity: false)
+        try event("ready")
+        do {
+            try client.message(.string(#"{"type":"drain","id":0,"sent":0}"#))
+            print("accepted drain before first reply")
+            failures += 1
+        } catch let error as ClientFailure where error.description == "drain_boundary" {}
+        if !client.outgoing.isEmpty || client.audio?.ends != 0 {
+            print("unbound drain sent a receipt or stopped playback")
+            failures += 1
+        }
+
         // A stopped engine can leave queued callbacks from this or an older reply.
         // Only the first buffer was confirmed while audio was running.
         for phase in ["stream", "end", "drain", "packet"] {
@@ -239,12 +332,12 @@ struct DeviceIdentity {
 }
 final class RealtimeFixture {
     var sendPCM: (([Int16]) -> Void)?, done: ((Bool) -> Void)?
-    var index: Int { fatalError() }
-    init(path: String, queue: DispatchQueue) throws { fatalError() }
+    var index = 0, interruptions = 0, completions = 0
+    init(path: String, queue: DispatchQueue) throws { precondition(path.isEmpty) }
     func start() {}
     func stop() {}
-    func interrupted() {}
+    func interrupted() { interruptions += 1 }
     func progress(samples: Int, outputIndex: Int) {}
-    func outputCompleted(index: Int, generatedText: String) {}
+    func outputCompleted(index: Int, generatedText: String) { completions += 1 }
 }
 #endif

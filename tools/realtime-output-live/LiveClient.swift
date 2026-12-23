@@ -218,11 +218,16 @@ final class LiveClient: @unchecked Sendable {
                 metadata("live.output_begin", ["id": id])
             case "drain":
                 guard let id = event["id"] as? Int, let target = event["sent"] as? Int,
-                      id == identity, target == accepted else { throw ClientFailure("drain_boundary") }
+                      id > 0, id == identity, target == accepted else { throw ClientFailure("drain_boundary") }
+                guard !draining else { return }
+                draining = true
+                // The server may send drain while our "played" receipt is in flight.
+                // Acknowledge that boundary without finishing playback a second time.
+                guard active else { receipt(terminal: "drained"); return }
                 // WebSocket ordering guarantees all sealed packets arrived first.
                 // Do not stop/reset the player until dataPlayedBack covers them.
                 sealed = true
-                if !draining { drainStarted = ProcessInfo.processInfo.systemUptime; draining = true }
+                drainStarted = ProcessInfo.processInfo.systemUptime
                 metadata("live.output_drain", ["id": id, "completed": completed, "accepted": accepted,
                     "remaining_ms": Double(accepted - completed) / 24])
                 if completed == accepted { played() }
