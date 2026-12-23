@@ -1314,6 +1314,8 @@ for (const [stage, next] of [
   ["after loss", { ...result, photo_id: "d".repeat(32) }],
   ["task", { ...result, task_id: task.request_id }],
   ["version", { ...result, version: 2 }],
+  ["request", { ...result, request_id: task.task_id }],
+  ["missing to different request", { ...missingOriginal, request_id: task.task_id }],
   ["after oral update", { ...spokenUpdate, photo_id: "d".repeat(32) }],
 ] as const) {
   test("revision draft rejects inconsistent identity at the same ref: " + stage, async t => {
@@ -1398,6 +1400,28 @@ for (const restored of [false, true]) {
     if (restored) assert.equal(requests[0].header["X-Homework-Base"], spokenUpdate.ref);
   });
 }
+
+test("revision draft follows a new oral request but rejects a later mismatch at that ref", async t => {
+  const { p, reads } = await revisionDraft(t);
+  const photo = p.data.homeworkPhoto;
+  const oral = { ...spokenUpdate, request_id: "eeeeeeee-eeee-4000-8000-000000000000" };
+  for (const status of ["pending", "ready"]) {
+    changed();
+    respond({ ...oral, status });
+    assert.equal(p.data.homeworkCheck, "再检查");
+    assert.equal(requests.length, 0);
+    assert.ok(!JSON.stringify(p.data).includes(oral.request_id));
+  }
+  changed();
+  respond(spokenUpdate);
+  assert.equal(p.data.homeworkCheck, "", "old request on the new ref cannot confirm a draft");
+  changed();
+  respond({ ...oral, version: 3, ref: "another_revision" });
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
+  assert.equal(p.data.homeworkRetry, false);
+  assert.ok(!reads.includes(photo));
+});
 
 for (const event of ["before click", "conflict", "conflict with notification", "failed refresh"]) {
   test("revision draft after spoken update: " + event, async t => {
@@ -1668,6 +1692,82 @@ for (const [mode, fields] of Object.entries({
     assert.equal(requests.length, 0);
   });
 }
+
+for (const [label, fields] of Object.entries({
+  task: { task_id: task.task_id }, request: { request_id: task.request_id }, version: { version: 2 },
+  photo: { photo_id: "e".repeat(32) }, malformed: { photo_id: "bad" }, null: { photo_id: null },
+  uppercase: { photo_id: task.photo_id.toUpperCase() },
+})) {
+  test("cancel receipt must match the displayed check: " + label, async t => {
+    const { p, connect, capture, removed } = homeworkPage(t);
+    p.takeHomework();
+    await capture();
+    connect();
+    respond(empty);
+    await p.checkHomework();
+    const sent = uploaded(requests[0]);
+    respond(sent);
+    const photo = p.data.homeworkPhoto;
+    p.cancelHomework();
+    assert.equal(requests[0].url, homeworkUrl + "/cancel");
+    respond({ ...sent, status: "canceled", ...fields });
+    assert.equal(p.data.homeworkStatus, "", "contradictory cancel must not succeed");
+    assert.match(p.data.homeworkNote, /刷新/);
+    assert.equal(p.data.homeworkCurrent, false);
+    assert.equal(p.data.homeworkPhoto, "");
+    assert.ok(removed.includes(photo));
+    p.cancelHomework();
+    t.mock.timers.tick(4000);
+    assert.equal(requests.length, 0);
+    p.refreshHomework();
+    assert.deepEqual(requests.map(r => r.method), ["GET"]);
+    respond(sent);
+    assert.equal(p.data.homeworkStatus, "pending");
+  });
+}
+
+for (const [label, fields] of Object.entries({
+  request: { request_id: task.request_id }, version: { version: 2 },
+})) {
+  test("same ref preview rejects changed " + label, async t => {
+    const { p, connect, capture, removed } = homeworkPage(t);
+    p.takeHomework();
+    await capture();
+    connect();
+    respond(empty);
+    await p.checkHomework();
+    const sent = uploaded(requests[0]);
+    respond(sent);
+    const photo = p.data.homeworkPhoto;
+    changed();
+    respond({ ...result, ...sent, status: "ready", ...fields });
+    assert.equal(p.data.homeworkPhoto, "", "contradictory refresh kept the old preview");
+    assert.ok(removed.includes(photo));
+    assert.equal(requests.length, 0);
+  });
+}
+
+test("cancel receipt cannot treat a malformed first marker as an omission", t => {
+  const { p, connect } = homeworkPage(t);
+  connect();
+  respond({ ...task, photo_id: undefined });
+  p.cancelHomework();
+  respond({ ...task, status: "canceled", photo_id: null });
+  assert.equal(p.data.homeworkStatus, "", "malformed first marker must not confirm cancellation");
+  assert.match(p.data.homeworkNote, /刷新/);
+  assert.equal(requests.length, 0);
+});
+
+test("cancel receipt may supply the first valid marker but never exposes identifiers", t => {
+  const { p, connect } = homeworkPage(t);
+  connect();
+  respond({ ...task, photo_id: undefined });
+  p.cancelHomework();
+  respond({ ...task, status: "canceled" });
+  assert.equal(p.data.homeworkStatus, "canceled");
+  for (const value of [task.request_id, task.task_id, task.photo_id]) assert.ok(!JSON.stringify(p.data).includes(value));
+  assert.equal(requests.length, 0);
+});
 
 test("malformed provenance, invalid results and wrong cancellation or clear replies fail closed", (t) => {
   const { p, connect } = homeworkPage(t);

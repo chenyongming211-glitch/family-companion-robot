@@ -6,11 +6,12 @@ type Device = NonNullable<ReturnType<typeof binding>>;
 export type CaptureMode = "new" | "revise" | "retry";
 type Target = {
   base: string | undefined | null; // null until first GET, undefined for empty
-  revision?: Pick<Progress, "task_id" | "version" | "photo_id">;
+  revision?: Revision;
 };
+type Revision = Pick<Progress, "task_id" | "request_id" | "version" | "photo_id">;
 type Progress = {
   status: "empty" | "pending" | "ready" | "retake" | "unknown" | "failed" | "canceled";
-  ref?: string; task_id?: string; photo_id?: string; version?: number;
+  ref?: string; task_id?: string; request_id?: string; photo_id?: string; version?: number;
   message: string;
 };
 type Upload = { task: string; request: string; data: ArrayBuffer };
@@ -19,9 +20,13 @@ type Operation = { request?: any; uploading?: boolean };
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const uncertain = "暂时无法确认，请先刷新查看，不用重复提交。";
 
-function progress(r: any, action: Action, base?: string): Progress | undefined {
+function sameRevision(a: Revision, b: Revision) {
+  return a.task_id === b.task_id && a.request_id === b.request_id && a.version === b.version;
+}
+
+function progress(r: any, action: Action, current?: Progress): Progress | undefined {
   if (!r || (action === "clear" && r.status !== "empty") ||
-      (action === "cancel" && (r.status !== "canceled" || r.ref !== base)) ||
+      (action === "cancel" && r.status !== "canceled") ||
       (typeof action === "object" && (r.task_id !== action.task || r.request_id !== action.request))) return;
   if (r.status === "empty")
     return Object.keys(r).length === 1 ? { status: "empty", message: "拍下题目和答案，确认后再检查。" } : undefined;
@@ -32,7 +37,13 @@ function progress(r: any, action: Action, base?: string): Progress | undefined {
       (r.answer_source !== undefined && r.answer_source !== "oral") ||
       (r.oral_condition !== undefined && typeof r.oral_condition !== "boolean")) return;
 
-  const photo_id = typeof r.photo_id === "string" && /^[0-9a-f]{32}$/.test(r.photo_id) ? r.photo_id : undefined;
+  let photo_id = typeof r.photo_id === "string" && /^[0-9a-f]{32}$/.test(r.photo_id) ? r.photo_id : undefined;
+  if (action === "cancel") {
+    if (!current?.ref || r.ref !== current.ref || !sameRevision(current, r)) return;
+    // Only an omitted marker can inherit the photo from the pending check.
+    if (r.photo_id === undefined) photo_id = current.photo_id;
+    else if (!photo_id || (current.photo_id && current.photo_id !== photo_id)) return;
+  }
   let source = r.oral_condition ? "题图和你补充的条件" : "题图";
   if (r.answer_source === "oral") {
     if (r.status === "ready" && r.verdict === "unanswered") return;
@@ -65,7 +76,7 @@ function progress(r: any, action: Action, base?: string): Progress | undefined {
     case "canceled": message = "已停止检查。"; break;
     default: return;
   }
-  return { status: r.status, ref: r.ref, version: r.version, task_id: r.task_id, photo_id, message };
+  return { status: r.status, ref: r.ref, version: r.version, task_id: r.task_id, request_id: r.request_id, photo_id, message };
 }
 
 // An oral correction changes the revision but keeps the same photo. A
@@ -74,9 +85,9 @@ function progress(r: any, action: Action, base?: string): Progress | undefined {
 function keepsPreview(current: Progress | undefined, next: Progress, uploaded: boolean) {
   if (next.status === "failed" && !next.photo_id) return false;
   if (uploaded) return true;
-  if (!current?.ref || !next.ref || current.task_id !== next.task_id) return false;
-  if (current.photo_id && next.photo_id) return current.photo_id === next.photo_id;
-  return current.ref === next.ref && current.photo_id === next.photo_id;
+  if (!current?.ref || !next.ref || current.photo_id !== next.photo_id) return false;
+  if (current.ref === next.ref) return sameRevision(current, next);
+  return !!current.photo_id && current.task_id === next.task_id;
 }
 
 // Cancellation leaves the server ref unchanged. Pin what the child saw
@@ -85,8 +96,8 @@ function uploadBase(task: Progress) {
   return task.status === "canceled" ? "canceled_" + task.ref : task.ref;
 }
 
-function revisionIdentity({ task_id, version, photo_id }: Progress) {
-  return { task_id, version, photo_id };
+function revisionIdentity({ task_id, request_id, version, photo_id }: Progress): Revision {
+  return { task_id, request_id, version, photo_id };
 }
 
 function randomIDs() {
@@ -300,7 +311,8 @@ export class Homework {
     this.changed = false;
     const op: Operation = { uploading: typeof action === "object" };
     this.operation = op;
-    const base = typeof action === "object" ? this.draft?.base ?? undefined : this.current?.ref;
+    const current = this.current;
+    const base = typeof action === "object" ? this.draft?.base ?? undefined : current?.ref;
     const header: Record<string, string> = {
       Authorization: "Bearer " + this.device.credential, "X-Session-ID": this.session,
     };
@@ -322,7 +334,7 @@ export class Homework {
         return this.end(status === 401 ? "授权已失效，请联系家长。" : "本次连接已失效，请重新开始。");
       }
       const data = response?.data;
-      const next = status === 200 && progress(data, action, base);
+      const next = status === 200 && progress(data, action, current);
       if (!next) {
         // A rejected revision can race a spoken correction. Only a GET
         // may follow, never a retry of the upload or an uncertain write.
@@ -337,10 +349,6 @@ export class Homework {
         else this.render(status === 409 ? "题目已更新，请刷新后再操作。" : status === 413 ? "照片太大，请刷新后重拍。" : uncertain);
       } else {
         let notice = "";
-        // The cancel receipt has no marker. Keep the verified identity so
-        // that a later refresh still has to match the original photo.
-        if (action === "cancel" && data.photo_id === undefined && next.ref === base &&
-            this.current && next.task_id === this.current.task_id) next.photo_id = this.current.photo_id;
         const uploaded = typeof action === "object";
         if (uploaded) this.draft = undefined;
         if (this.draft) {
@@ -369,10 +377,10 @@ export class Homework {
             // A missing original can be replaced explicitly. Keep its pinned
             // marker for later reads, but never advance from a markerless read.
             const missing = data.photo_id === undefined && (next.status === "failed" || next.status === "canceled");
-            this.draft.verified = this.draft.base === uploadBase(next) && original.task_id === next.task_id &&
-              original.version === next.version && (samePhoto || missing) ? next : null;
+            this.draft.verified = this.draft.base === uploadBase(next) && sameRevision(original, next) &&
+              (samePhoto || missing) ? next : null;
           }
-        } else if (this.photo && !keepsPreview(this.current, next, uploaded)) {
+        } else if (this.photo && !keepsPreview(current, next, uploaded)) {
           this.discardPhoto();
         }
         this.current = next;
