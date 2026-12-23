@@ -459,13 +459,18 @@ import FoundationNetworking
 
         // Explicitly invalid markers must not act like an omitted legacy marker.
         var unsafeReceipts: [String] = []
-        for bad: Any in [NSNull(), "", 42, "bad", String(repeating: "g", count: 32)] {
+        for bad: Any in [NSNull(), "", 42, "bad", String(repeating: "g", count: 32), marker.uppercased()] {
             let malformed = try HomeworkResult.parse(withFields(readyData, ["photo_id": bad]))
-            var upload = HomeworkFlow()
+            var upload = try selection(empty)
             let sending = upload.begin()
             if upload.receive(malformed, for: sending, action: previewUpload) {
                 unsafeReceipts.append("upload \(bad)")
             } else {
+                check(upload.busy && upload.current?.status == .empty && upload.draft?.photo == bytes &&
+                      upload.hasPreview, "reject bad upload before changing state")
+                var discarded = upload
+                discarded.discardDraft()
+                check(!discarded.hasPreview, "no submitted preview behind rejected upload")
                 _ = upload.failed(.uncertain, action: previewUpload)
                 check(!upload.hasPreview && upload.current == nil, "unknown upload cannot restore a photo")
             }
@@ -475,6 +480,12 @@ import FoundationNetworking
             if local.receive(malformed, for: reading) {
                 unsafeReceipts.append("read \(bad)")
             } else {
+                check(local.busy && local.current?.keepsPreview(from: submitted, action: .read) == true &&
+                      local.draft?.photo == alternate && local.hasPreview, "reject bad read before changing state")
+                var discarded = local
+                discarded.discardDraft()
+                discarded.finish()
+                check(discarded.restorablePhoto == bytes, "keep original until read failure is handled")
                 _ = local.failed(.uncertain, action: .read)
                 check(local.draft?.photo == alternate && local.confirmDraft() == nil &&
                       local.message?.contains("刷新") == true, "wait for a valid read without uploading")
