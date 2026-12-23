@@ -89,6 +89,55 @@ extension LiveClient {
             exit(1)
         }
 
+        // A stopped engine can leave queued callbacks from this or an older reply.
+        // Only the first buffer was confirmed while audio was running.
+        for phase in ["stream", "end", "drain", "packet"] {
+            client = LiveClient(url: url, ownsIdentity: false)
+            client.status = { notes.append($0) }
+            result.removeAll()
+            client.ended = { result.append($0) }
+            try event("ready")
+            try event("begin", 1)
+            try packet(1)
+            let previous = client.audio!.onCompleted!
+            previous(1440)
+            try event("end", 1)
+            try event("begin", 2)
+            try packet(2)
+            try packet(2)
+            let audio = client.audio!
+            let current = audio.onCompleted!
+            current(1440)
+            if phase == "end" || phase == "drain" { try event(phase, 2) }
+            precondition(!client.closed && client.active && client.completed == 1440)
+            // With no socket, every receipt stays queued until finish clears it.
+            let sentBeforeStop = client.outgoing.count
+            var sentAtFailure: Int?
+            client.status = { [weak client] text in
+                notes.append(text)
+                sentAtFailure = client?.outgoing.count
+            }
+            audio.engine.isRunning = false
+            previous(1440)
+            if client.closed || !result.isEmpty {
+                print("stale completion closed the new reply")
+                failures += 1
+            }
+            if phase == "packet" {
+                try packet(2)
+            } else {
+                current(2880)
+            }
+            let failedImmediately = client.closed && result == [false]
+            current(2880)
+            if !failedImmediately || result != [false] || client.completed != 1440 ||
+                client.accepted != 2880 || audio.enqueued != 3 || audio.ends != 1 ||
+                audio.stops != 1 || sentAtFailure != sentBeforeStop || notes.last?.contains("重新开始") != true {
+                print("stopped engine \(phase): confirmed \(client.completed), queued \(audio.enqueued), ends \(audio.ends), stops \(audio.stops)")
+                failures += 1
+            }
+        }
+
         // Test the real status handler with synthetic microphone and reservation times.
         for code in ["listening", "thinking"] {
             for playing in [false, true] {
@@ -162,6 +211,9 @@ extension LiveClient {
 
 // Never connect, record or play audio. Drive completion from each assertion sequence.
 final class AudioPipeline {
+    struct Engine { var isRunning = true }
+    var engine = Engine()
+    var enqueued = 0, ends = 0, stops = 0
     var onCompleted: ((Int) -> Void)?, onPCM: (([Int16]) -> Void)?, onFailure: ((String) -> Void)?
     init(queue: DispatchQueue, diagnosticSessionID: String?) {}
     func start(microphone: Bool) throws {}
@@ -170,9 +222,10 @@ final class AudioPipeline {
     var rejectPacket = false
     func enqueue(_ data: Data) throws {
         if rejectPacket { throw ClientFailure("rejected") }
+        enqueued += 1
     }
-    func end() {}
-    func stop() {}
+    func end() { ends += 1 }
+    func stop() { stops += 1 }
 }
 struct ClientFailure: Error { let description: String; init(_ message: String) { description = message } }
 func metadata(_ event: String, _ fields: [String: Any]) {}

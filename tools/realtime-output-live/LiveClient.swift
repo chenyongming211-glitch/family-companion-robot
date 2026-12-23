@@ -146,6 +146,7 @@ final class LiveClient: @unchecked Sendable {
             guard !sealed, accepted - completed < 24000 else { throw ClientFailure("packet_window") }
             if accepted == 0 { audio?.traceFirstPacket(bytes: data.count - 4) }
             guard let audio else { throw ClientFailure("missing_audio") }
+            guard audio.engine.isRunning else { fail("音频播放已中断，请重新开始对话。"); return }
             try audio.enqueue(Data(data.dropFirst(4))); accepted += 1440
             if accepted == 1440 && playbackOwnsNote { status?("正在播放小满的回复，可以插话。") }
         case .string(let text):
@@ -205,6 +206,7 @@ final class LiveClient: @unchecked Sendable {
                 if speakerTest { speakerGuideEvent?(.playback(true), generation) }
                 audio?.onCompleted = { [weak self] samples in
                     guard let self, !self.closed, self.active, self.identity == token else { return }
+                    guard self.audio?.engine.isRunning == true else { self.fail("音频播放已中断，请重新开始对话。"); return }
                     guard samples >= self.completed, samples <= self.accepted else { self.fail("播放回报异常，可重新开始。"); return }
                     if self.completed == 0 && samples > 0 {
                         metadata("live.output_first_complete", ["id": token, "samples": samples])
