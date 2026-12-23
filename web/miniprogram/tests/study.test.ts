@@ -227,6 +227,28 @@ test("user starts real PCM after permission, counts nonempty frames only inside 
   assert.ok(!JSON.stringify(p.data).includes("wxfile"));
 });
 
+for (const state of ["suspended", "closed"]) {
+  test("inactive player cannot complete the local tone check: " + state, t => {
+    const { p, auth, sounds, stops } = audio(t);
+    p.startAudio();
+    auth[0].success();
+    emit("Start");
+    t.mock.timers.tick(600);
+    const ctx = sounds[0];
+    ctx.currentTime += 0.1;
+    frame();
+    ctx.state = state;
+    ctx.source.onended();
+    assert.equal(stops(), 1);
+    emit("Stop");
+    assert.equal(p.data.testing, false);
+    assert.equal(p.data.result, false, "interrupted tone offered hearing confirmation");
+    assert.match(p.data.audioNote, /提示音.*重试/);
+    p.confirmSound({ currentTarget: { dataset: { answer: "yes" } } });
+    assert.equal(p.data.heard, "");
+  });
+}
+
 test("a real end without any frames reports missing input, and voiceChat is requested only if supported", async (t) => {
   const { p, auth, platform, starts, sounds, shots } = audio(t);
   platform.canIUse = (value: string) => value === "RecorderManager.start.object.audioMode.voiceChat";

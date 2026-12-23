@@ -291,6 +291,7 @@ export class VoiceCall {
     const entry = { source, ended: false };
     source.onended = () => {
       if (this.closed || entry.ended || reply !== this.reply) return;
+      if (audio.state !== "running") return this.end("无法确认播放进度，请重新开始。");
       entry.ended = true;
       const previous = reply.completed;
       while (this.pending[0]?.ended) {

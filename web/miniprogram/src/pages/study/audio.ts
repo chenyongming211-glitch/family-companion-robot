@@ -127,6 +127,7 @@ export class AudioCheck {
       const source = this.source = chime(context);
       source.onended = () => {
         if (this.phase !== "playing") return;
+        if (context.state !== "running") return this.stop("提示音播放中断，请重试。");
         this.completed = true;
         this.stop(this.during ? "请确认是否听见提示音。" : "播放中未收到麦克风数据，请再试一次。");
       };

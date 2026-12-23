@@ -428,6 +428,59 @@ test("late ticket, denied microphone and revoked credentials do not start record
   p.onUnload();
 });
 
+for (const state of ["suspended", "closed"]) {
+  for (const tail of ["end", "drain", "streaming", "out of order"]) {
+    test("inactive player cannot acknowledge homework audio: " + state + " / " + tail, t => {
+      const { p, connect } = homeworkPage(t);
+      connect();
+      respond(result);
+      msg({ type: "begin", id: 1 });
+      frame(0);
+      frame(1);
+      frame(2);
+      sources[0].onended();
+      assert.equal(events().at(-1).completed, 1440);
+      if (tail === "drain") msg({ type: "drain", id: 1, sent: 4320 });
+      else if (tail === "end") msg({ type: "end", id: 1 });
+      if (tail === "end" || tail === "drain") sources[2].onended(); // Still waiting on the middle packet.
+      const before = events().filter(e => e.type === "receipt");
+      const context = p.call.context;
+      context.state = state;
+      const interrupted = sources[tail === "out of order" ? 2 : 1].onended;
+      interrupted();
+      assert.deepEqual(events().filter(e => e.type === "receipt"), before, "ambiguous callback credited audio");
+      assert.equal(p.data.calling, false);
+      assert.equal(stops, 1);
+      assert.ok(socket.done);
+      assert.match(p.data.callNote, /播放.*重新/);
+      assert.equal(p.data.homeworkNote, "");
+      context.state = "running";
+      sources[1].onended();
+      sources[2].onended();
+      socket.closed();
+      assert.deepEqual(events().filter(e => e.type === "receipt"), before);
+      assert.equal(events().filter(e => e.type === "stop").length, 1);
+    });
+  }
+}
+
+test("duplicate completion cannot interrupt later playback while the player is suspended", t => {
+  const p = noteCall(t);
+  msg({ type: "begin", id: 1 });
+  frame(0);
+  frame(1);
+  msg({ type: "end", id: 1 });
+  sources[0].onended();
+  p.call.context.state = "suspended";
+  sources[0].onended();
+  assert.equal(p.data.calling, true);
+  assert.equal(events().at(-1).completed, 1440);
+  p.call.context.state = "running";
+  sources[1].onended();
+  assert.equal(events().at(-1).terminal, "played");
+  assert.equal(events().at(-1).completed, 2880);
+});
+
 test("missing playback callback is unknown and releases the call", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const p = openCall();
