@@ -74,12 +74,14 @@ go test -race -count=3 -tags swiftintegration -run '^TestSwiftHomework' ./intern
 云端隔离副本使用合成回执，模拟打开相机、重拍、重新开始对话、手动刷新和口述改答。命令在项目根目录运行。
 
 ```sh
-(cd web/miniprogram && node --test --test-name-pattern='revision draft|a missing uncanceled|cancel refresh|retry a revision' tests/tablet.test.ts)
+(cd web/miniprogram && node --test --test-name-pattern='cancel receipt|same ref preview|revision draft|cancel refresh|a missing uncanceled|retry a revision' tests/tablet.test.ts)
 go test -race -count=1 -run '^Test(StoreMissingPhotoProgress|HomeworkMissingPhoto|TabletHomeworkPhotoIdentity)$' ./internal/homework ./internal/realtimelive
 ```
 
-- 选择“改后再拍”，拍好新照片但先不提交。相机返回后首次查询要核对原先的题目引用和取消状态。同一引用下，题号、版本或已知照片标记发生冲突时，页面应提示移除预览后重新拍题。原草稿不能提交或重拍，也不能随着后续口述改答切换到另一张原图。
-- 服务端找不到原图时，若题号、引用、版本和取消状态都一致，且返回 `failed` 或 `canceled` 并省略 `photo_id`，孩子仍能主动提交补拍的新图。显式传入空值或损坏的标记不能当作省略字段。即使拍摄前已经缺图，看到 `ready` 却没有照片标记也不能确认原图。缺图时不能直接沿用更高版本。先在同一版重新确认原图标记，才可继续跟随同一通话的口述改答。
+- 选择“改后再拍”，拍好新照片但先不提交。相机返回后首次查询要核对原先的题目引用和取消状态。同一引用下，题号、请求编号、版本或已知照片标记发生冲突时，页面应提示移除预览后重新拍题。原草稿不能提交或重拍，也不能随着后续口述改答切换到另一张原图。
+- 服务端找不到原图时，若题号、请求编号、引用、版本和取消状态都一致，且返回 `failed` 或 `canceled` 并省略 `photo_id`，孩子仍能主动提交补拍的新图。显式传入空值或损坏的标记不能当作省略字段。即使拍摄前已经缺图，看到 `ready` 却没有照片标记也不能确认原图。缺图时不能直接沿用更高版本。先在同一版重新确认原图标记，才可继续跟随同一通话的口述改答。
+- 同一张题图经口述改答进入新版时，请求编号可以变化。新版再次查询时必须与新编号一致。在同一引用下换回旧编号，不能再提交草稿。已经提交过的题图若遇到同一引用下请求编号或版本冲突，撤下本地预览。
+- 点击“停止检查”后，回执的引用、题号、请求编号、版本应与点击时一致。照片标记可以省略，已知标记应保留。首次收到合法标记也可确认取消。此时再选“改后再拍”，重连后读到同一标记应允许点“再检查”。标记显式损坏或与已知标记冲突时，不能显示已停止，应提示刷新，不能自动重发取消请求。
 - 每次都检查网络请求。刷新只发查询，新照片必须等孩子再点“再检查”才可上传。已提交的照片预览、未提交的草稿和云端原图分别核对。
 
 ### 两端核对判题回执
