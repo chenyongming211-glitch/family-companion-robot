@@ -16,7 +16,11 @@ extension LiveClient {
         var notes: [String] = []
         client.status = { notes.append($0) }
         func event(_ type: String, _ id: Int = 0, code: String = "") throws {
-            let payload: [String: Any] = ["type": type, "id": id, "sent": 2880, "code": code]
+            var payload: [String: Any] = ["type": type, "id": id, "sent": 2880, "code": code]
+            if client.speakerTest {
+                payload["session_id"] = String(repeating: "a", count: 32)
+                if type == "ready" { payload["speaker_test"] = true; payload["speaker_enabled"] = true }
+            }
             let data = try JSONSerialization.data(withJSONObject: payload)
             try client.message(.string(String(decoding: data, as: UTF8.self)))
         }
@@ -179,6 +183,27 @@ extension LiveClient {
         } catch let error as ClientFailure where error.description == "drain_boundary" {}
         if !client.outgoing.isEmpty || client.audio?.ends != 0 {
             print("unbound drain sent a receipt or stopped playback")
+            failures += 1
+        }
+
+        // A late drain from the previous reply must not release the guide
+        // after the next question has already entered the thinking state.
+        client = LiveClient(url: url, speakerTest: true)
+        var guide = SpeakerGuide()
+        guide.connect(generation: client.generation, enabled: true)
+        client.speakerGuideEvent = { guide.handle($0, generation: $1) }
+        try event("ready")
+        try event("begin", 1)
+        try packet(1)
+        try packet(1)
+        try event("end", 1)
+        client.audio?.onCompleted?(2880)
+        precondition(guide.canPrepare)
+        try event("status", code: "thinking")
+        precondition(!guide.canPrepare)
+        try event("drain", 1)
+        if guide.canPrepare {
+            print("late drain released the guide during the next question")
             failures += 1
         }
 
