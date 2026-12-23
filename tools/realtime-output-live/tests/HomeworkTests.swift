@@ -456,6 +456,89 @@ import FoundationNetworking
         let canceledRevision = try HomeworkResult.parse(withFields(other, ["photo_id": marker, "status": "canceled"]))
         let reusedRef = try HomeworkResult.parse(withFields(readyData, ["photo_id": marker, "version": 3]))
         let sameVersion = try HomeworkResult.parse(withFields(readyData, ["photo_id": marker, "ref": "other"]))
+
+        // Explicitly invalid markers must not act like an omitted legacy marker.
+        var unsafeReceipts: [String] = []
+        for bad: Any in [NSNull(), "", 42, "bad", String(repeating: "g", count: 32)] {
+            let malformed = try HomeworkResult.parse(withFields(readyData, ["photo_id": bad]))
+            var upload = HomeworkFlow()
+            let sending = upload.begin()
+            if upload.receive(malformed, for: sending, action: previewUpload) {
+                unsafeReceipts.append("upload \(bad)")
+            } else {
+                _ = upload.failed(.uncertain, action: previewUpload)
+                check(!upload.hasPreview && upload.current == nil, "unknown upload cannot restore a photo")
+            }
+            var local = original
+            local.prepareDraft(alternate, newQuestion: false)
+            let reading = local.begin()
+            if local.receive(malformed, for: reading) {
+                unsafeReceipts.append("read \(bad)")
+            } else {
+                _ = local.failed(.uncertain, action: .read)
+                check(local.draft?.photo == alternate && local.confirmDraft() == nil &&
+                      local.message?.contains("刷新") == true, "wait for a valid read without uploading")
+                let retry = local.begin()
+                check(local.receive(submitted, for: retry) && local.checkTitle == "再检查",
+                      "manual refresh can verify the original and re-enable confirmation")
+            }
+        }
+        let otherRequest = try HomeworkResult.parse(withFields(readyData,
+            ["photo_id": marker, "request_id": UUID().uuidString.lowercased()]))
+        let readyWithoutMarker = try HomeworkResult.parse(readyData)
+        for (label, before, after) in [
+            ("request changed", submitted, otherRequest), ("version changed", submitted, reusedRef),
+            ("cancel reversed", canceledRead, submitted), ("missing became ready", failedRead, readyWithoutMarker),
+            ("original lost", pending, failedRead)
+        ] {
+            for changing in [false, true] {
+                var local = try selection(before, changing)
+                let refresh = local.begin()
+                check(local.receive(after, for: refresh), "show current status after \(label)")
+                if local.checkTitle != nil || local.confirmDraft() != nil {
+                    unsafeReceipts.append("draft \(label) \(changing)")
+                }
+            }
+        }
+        for (label, update) in [("request", otherRequest), ("version", reusedRef)] {
+            var local = original
+            local.prepareDraft(alternate, newQuestion: false)
+            let refresh = local.begin()
+            check(local.receive(update, for: refresh), "read changed \(label)")
+            local.discardDraft()
+            if local.restorablePhoto != nil { unsafeReceipts.append("preview \(label)") }
+        }
+        for (label, values): (String, [String: Any]) in [
+            ("request", ["request_id": UUID().uuidString.lowercased()]),
+            ("version", ["version": 3]), ("task", ["task_id": UUID().uuidString.lowercased()]),
+            ("photo", ["photo_id": String(repeating: "b", count: 32)])
+        ] {
+            let wrong = try HomeworkResult.parse(withFields(response("canceled"), values))
+            var local = original
+            let token = local.begin()
+            if local.receive(wrong, for: token, action: .cancel("v2")) || local.current?.status != .ready {
+                unsafeReceipts.append("cancel \(label)")
+            }
+        }
+        var markedCancel = original
+        let stopToken = markedCancel.begin()
+        check(markedCancel.receive(canceledRead, for: stopToken, action: .cancel("v2")) &&
+              markedCancel.restorablePhoto == bytes, "matching marked cancellation retains the image")
+        var firstMarker = HomeworkFlow()
+        let oldToken = firstMarker.begin()
+        check(firstMarker.receive(pending, for: oldToken), "load a legacy task before cancellation")
+        let firstCancel = firstMarker.begin()
+        check(firstMarker.receive(canceledRead, for: firstCancel, action: .cancel("v2")) &&
+              canceledRead.keepsPreview(from: firstMarker.current, action: .read),
+              "accept the first valid marker in a matching cancellation")
+        check(unsafeReceipts.isEmpty, "unsafe receipts \(unsafeReceipts)")
+        for (before, after) in [(pending, readyWithoutMarker), (failedRead, failedRead), (cancelReceipt, cancelReceipt)] {
+            var local = try selection(before)
+            let refresh = local.begin()
+            check(local.receive(after, for: refresh) && local.checkTitle == "再检查",
+                  "allow same legacy task or explicit replacement of a missing original")
+        }
+
         for (label, update) in [("new photo", updatedPhoto), ("lost marker", noMarker), ("new task", otherTask),
                 ("canceled revision", canceledRevision), ("canceled original", canceledRead), ("conflicting marker", conflicting),
                 ("missing original", failedRead), ("reused ref", reusedRef), ("same version", sameVersion)] {

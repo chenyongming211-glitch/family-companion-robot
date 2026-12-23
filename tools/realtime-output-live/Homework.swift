@@ -138,13 +138,20 @@ struct HomeworkResult: Decodable {
         return value
     }
 
+    fileprivate func sameRevision(as other: Self) -> Bool {
+        ref == other.ref && taskID == other.taskID && requestID == other.requestID && version == other.version
+    }
+
+    fileprivate var missingPhoto: Bool { status == .failed && photoID == nil }
+
     // Called only after the flow has matched the receipt. An oral revision
     // changes the task ref, whereas a new upload also changes the photo ID.
     func keepsPreview(from previous: Self?, action: HomeworkAction) -> Bool {
         // Recovery for a missing or corrupt photo returns only a failed ref.
-        if status == .failed && photoID == nil { return false }
+        if missingPhoto { return false }
         if case .submit = action { return true }
         guard let previous, ref != nil, taskID == previous.taskID else { return false }
+        if ref == previous.ref && !sameRevision(as: previous) { return false }
         // Only the markerless cancel receipt itself may omit a known marker.
         if photoID == nil || previous.photoID == nil {
             if case .cancel = action, status == .canceled, photoID == nil { return ref == previous.ref }
@@ -153,7 +160,7 @@ struct HomeworkResult: Decodable {
         return hasPhotoMarker && photoID == previous.photoID
     }
 
-    private var hasPhotoMarker: Bool {
+    fileprivate var hasPhotoMarker: Bool {
         guard let photoID else { return false }
         return photoID.utf8.count == 32 && photoID.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
@@ -221,11 +228,12 @@ struct HomeworkFlow {
     }
 
     private var canConfirmDraft: Bool {
-        guard let draft, let current, draft.base.taskID == current.taskID else { return false }
+        guard let draft, let current, draft.base.taskID == current.taskID,
+              (draft.base.status == .canceled) == (current.status == .canceled) else { return false }
         if draft.base.ref == current.ref {
             // Allow a fresh selection even when the original is missing.
-            return !draft.rejected && draft.base.version == current.version && draft.base.photoID == current.photoID &&
-                (current.status != .canceled || draft.base.status == .canceled)
+            return !draft.rejected && current.sameRevision(as: draft.base) &&
+                draft.base.photoID == current.photoID && draft.base.missingPhoto == current.missingPhoto
         }
         // A new upload can reuse the task ID. Only a verified edit of
         // the original photo can advance a pending revision draft.
@@ -316,7 +324,8 @@ struct HomeworkFlow {
     mutating func finish() { busy = false }
 
     mutating func receive(_ result: HomeworkResult, for token: Int, action: HomeworkAction = .read) -> Bool {
-        guard generation == token else { return false }
+        guard generation == token, result.photoID == nil || result.hasPhotoMarker else { return false }
+        var accepted = result
         switch action {
         case .read: break
         case let .submit(photo, task, id, _):
@@ -324,18 +333,15 @@ struct HomeworkFlow {
             submittedPhoto = photo
             draft = nil
         case let .cancel(base):
-            guard result.status == .canceled, result.ref == base else { return false }
+            guard result.status == .canceled, result.ref == base, let current, result.sameRevision(as: current),
+                  result.photoID == nil || current.photoID == nil || result.photoID == current.photoID else { return false }
+            // A ref-only cancellation must not erase the known marker for the next GET.
+            accepted.photoID = result.photoID ?? current.photoID
         case .clear:
             guard result.status == .empty else { return false }
         }
         // A draft can hide the submitted photo while a read invalidates it.
         if !result.keepsPreview(from: current, action: action) { submittedPhoto = nil }
-        // Keep the original marker across a ref-only cancellation so the
-        // next GET cannot silently substitute another photo.
-        var accepted = result
-        if case .cancel = action, result.photoID == nil, result.ref == current?.ref, result.taskID == current?.taskID {
-            accepted.photoID = current?.photoID
-        }
         current = accepted
         if canConfirmDraft {
             draft?.base = accepted
