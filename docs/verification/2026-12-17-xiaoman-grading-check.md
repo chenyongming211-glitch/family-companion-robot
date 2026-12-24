@@ -28,7 +28,7 @@ go test -race -count=1 -run '^TestGrading' ./internal/homework
 在云端隔离目录使用模拟会话、合成题图和可控的语音及判题接口。用两次不同的语音输入编号模拟孩子又说了一遍。
 
 ```sh
-go test -race -count=3 -run '^TestHomework(RepeatedAnswerAfterGrading|RepeatedAnswerDuringGrading|RepeatedAnswerAfterUnknown|RevisionInFlight|GuidanceRecovery)$' ./internal/realtimelive
+go test -race -count=3 -run '^TestHomework(RepeatedAnswerAfterGrading|RepeatedAnswerDuringGrading|RepeatedAnswerAfterUnknown|RevisionInFlight|RevisionRetake|GuidanceRecovery)$' ./internal/realtimelive
 ```
 
 - 首次拍题收到提示后，分别口述答案、同时口述条件和答案。等第二版检查结束，收到播放回执，再原样重复。两端均应保留第二版和原图，不调用视觉接口。已有判定时只把判定和本版提示交给语音，需要补拍时只交判定和补充问题。
