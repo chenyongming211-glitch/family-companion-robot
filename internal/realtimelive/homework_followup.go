@@ -275,10 +275,14 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 	if current.Status == homework.Retake && intent == homework.Recalculate {
 		intent = "repeat" // No new material to resolve a known ambiguity.
 	}
-	// Repeating the same submission is not an explicit retry of an uncertain check.
-	if current.Status == homework.Unknown && current.OralAnswer != "" && text == current.OralAnswer &&
+	// A late transcript must not replace the first hint with a repeat.
+	if current.OralAnswer != "" && text == current.OralAnswer &&
 		(intent == homework.OralAnswer || (intent == homework.OralBoth && text == current.OralCondition)) {
-		intent = "progress"
+		if current.Status == homework.Unknown {
+			intent = "progress"
+		} else if !p.homeworkPending && (current.Status == homework.Ready || current.Status == homework.Retake) {
+			intent = "repeat"
+		}
 	}
 	r.intent = intent
 	if !t.hasPhoto() {

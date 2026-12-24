@@ -591,3 +591,97 @@ func TestHomeworkRevisionFailedAdmission(t *testing.T) {
 	h.disconnect()
 	h.noPrivateRecords()
 }
+
+// A new input ID alone does not make the child's answer new. Once a
+// check has finished, its hint or clarification is enough for a repeat.
+func TestHomeworkRepeatedAnswerAfterGrading(t *testing.T) {
+	const both = "private-是四组，我改成每组六支"
+	ready := homeworkHint
+	ready.Answer, ready.Verdict, ready.Hint = "6", homework.VerdictCorrect, "这次结果对了"
+	retake := homework.Analysis{Verdict: homework.VerdictInsufficient, Reason: "private-blur", Clarification: "请确认总数是多少"}
+	for _, terminal := range []string{"mac", "tablet"} {
+		for _, tc := range []struct {
+			kind, text, status string
+			answer             homework.Analysis
+		}{
+			{homework.OralAnswer, oralSix, homework.Ready, ready},
+			{homework.OralBoth, both, homework.Ready, ready},
+			{homework.OralAnswer, oralSix, homework.Retake, retake},
+			{homework.OralBoth, both, homework.Retake, retake},
+		} {
+			t.Run(terminal+"/"+tc.kind+"/"+tc.status, func(t *testing.T) {
+				h := guidanceClient(t, terminal)
+				first := h.submit(homeworkHint)
+				h.play(h.speech())
+				h.playback(homework.Played)
+				panel := h.revision("answer", tc.text, tc.kind)
+				call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+				call.result <- tc.answer
+				h.play(h.expectSpeech(tc.answer.Clarification))
+				h.playback(homework.Played)
+
+				h.ask("same", tc.text)
+				h.classify(tc.text, tc.kind)
+				h.waitInputRetired()
+				task, err := h.service().store.Current(h.scope)
+				if err != nil || task.Ref != call.ref || task.Analysis != tc.answer || task.Playback != homework.Played {
+					t.Fatal("same spoken answer replaced a completed check")
+				}
+				ws, data := h.privateReply()
+				if len(data) != 2 || data["verdict"] != tc.answer.Verdict ||
+					(tc.status == homework.Ready && data["hint"] != tc.answer.Hint) ||
+					(tc.status == homework.Retake && data["clarification"] != tc.answer.Clarification) {
+					t.Fatal("repeat did not use just the current hint or clarification")
+				}
+				h.play(ws)
+				if h.waitStatus(tc.status)["ref"] != panel["ref"] || len(h.calls) != 0 {
+					t.Fatal("repeat changed the worksheet or called the grader")
+				}
+
+				kind, text := homework.Recalculate, "private-请按原材料重算"
+				if tc.status == homework.Retake {
+					kind, text = homework.OralBoth, "private-总数是二十四，我改成每组八支"
+				}
+				next := h.revision("new", text, kind)
+				job := nextHomeworkCall(t, h.calls, next["request_id"].(string))
+				if job.ref.Version != 3 || next["photo_id"] != first.Token {
+					t.Fatal("explicit recheck or new material lost the original photo")
+				}
+				job.result <- homeworkHint
+				h.play(h.speech())
+				h.playback(homework.Played)
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
+	}
+}
+
+// Capture began before grading finished. A late transcript must leave the
+// one automatic hint in charge, even when it repeats the same answer.
+func TestHomeworkRepeatedAnswerDuringGrading(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		t.Run(terminal, func(t *testing.T) {
+			h := guidanceClient(t, terminal)
+			h.submit(homeworkHint)
+			h.play(h.speech())
+			h.playback(homework.Played)
+			panel := h.revision("answer", oralSix, homework.OralAnswer)
+			call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+			h.capture("during")
+			call.result <- homeworkHint
+			h.waitStatus(homework.Ready)
+			h.final("during", oralSix)
+			h.classify(oralSix, homework.OralAnswer)
+			if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,homework_idle" {
+				t.Fatal("late transcript took over the first hint")
+			}
+			h.play(h.speech())
+			if task := h.playback(homework.Played); task.Ref != call.ref || len(task.FollowUps) != 0 || len(h.calls) != 0 {
+				t.Fatal("late transcript added a follow-up or another check")
+			}
+			h.disconnect()
+			h.noPrivateRecords()
+		})
+	}
+}
