@@ -130,6 +130,13 @@ func TestHomeworkGuidanceRecovery(t *testing.T) {
 					(status == homework.Unknown && got["voice_retry"] != nil) {
 					t.Fatal("voice retry must be offered only for a confirmed failure")
 				}
+				// A replay can return a failed task immediately. Only the
+				// authenticated panel read offers a voice retry, never this POST.
+				replay := h.do(h.request("POST", "/homework", ""), 200)
+				if _, offered := replay["voice_retry"]; offered || replay["ref"] != first["ref"] ||
+					replay["status"] != status || attempts.Load() != 1 {
+					t.Fatal("replayed upload advertised voice retry or restarted grading")
+				}
 				for _, intent := range []string{"progress", "explain", "repeat"} {
 					prompt := h.guidance(intent, "private-再说一下结果", status)
 					if status == homework.Unknown {

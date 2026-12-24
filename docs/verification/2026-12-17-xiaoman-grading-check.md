@@ -23,6 +23,22 @@ go test -race -count=1 -run '^TestGrading' ./internal/homework
 
 每组依次提交正答、遮住第二个数的正答、错答、口述改对。第 2 次应要求补充信息，不得判对错。第 4 次须沿用第 3 次的照片，按口述新答案重新判断。这里只提供口述文本，不经过收音和语音识别。
 
+### 检查失败时提示用原图再查
+
+在云端隔离目录运行以下命令。Go 测试使用合成照片、模拟视觉分析和可控的语音意图。客户端检查提示内容以及有没有自行重传。
+
+```sh
+go test -race -count=3 -run '^TestHomework(GuidanceRecovery|GuidanceMaterial|ProviderFailure|MissingPhoto)$' ./internal/realtimelive
+(cd tools/realtime-output-live && swiftc -parse-as-library -swift-version 5 Homework.swift tests/HomeworkTests.swift -o ../../homework-check && ../../homework-check)
+(cd web/miniprogram && node --test --test-name-pattern='voice retry|unresolved checks|failed checks distinguish' tests/tablet.test.ts)
+```
+
+- 当前检查明确失败、原题照片仍可读取且本次会话已启用作业语音时，查询回执才带 `voice_retry: true`。两端核对失败状态、有效照片标记和布尔真值后，显示「可以说“请按刚才的材料再检查一次”。」
+- 测试中使用同一请求编号和相同题图重放一次上传。回执应沿用原任务、保留失败或未知状态，不带语音重试标志，也不重复判题。
+- 查询只更新提示。结果未知时保留没有自动重试的说明，缺图时提示重新选图或拍题。对话不支持语音作业、旧服务未发标志、标志为字符串或数字时都不引导语音重试。
+- 先口头改答，再补充条件，让检查失败。核对两端只在孩子明确要求重算后创建一个新版本，保留原图、最后的口述答案和补充条件。检查成功后不再提示重试。
+- 实测时另记孩子说的原话、模型是否识别为明确重算、实际新增的判题次数和听到的讲解。模拟分类不代表真实语音识别率。
+
 ### 已有结果时原样重复口述答案
 
 在云端隔离目录使用模拟会话、合成题图和可控的语音及判题接口。用两次不同的语音输入编号模拟孩子又说了一遍。
