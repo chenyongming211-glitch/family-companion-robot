@@ -151,6 +151,20 @@ go test -tags swiftintegration -race -count=3 -run '^Test(HomeworkSpeechWaitsFor
 - 分别在持续传输、收到结束通知、要求播完尾音时送入第二段回调。另测引擎停止后又收到一个音频包。四种情况都应提示重新开始，结束通话一次，只保留先前确认的 1,440 个样本。查看关闭前的发送队列，不能多发进度、播完或排空回执。再次收到回调时不能补记。
 - 现场另记切换输出设备时引擎状态、最后听清的数字、提示与重连效果。检查只覆盖处理音频包或完成回调时仍处于停机的情况。此前已恢复的短暂停机、未再收到音频包和回调的静默中断，以及实际听感，都不能由这组模拟推断。
 
+### 小程序播完讲解时插话
+
+云端隔离目录使用合成消息、模拟音频回调和小程序学习页。另在 Go 端核对完成和排空的回执顺序。
+
+```sh
+(cd web/miniprogram && node --test --test-name-pattern='late drain|call note|drain pending|inactive player|duplicate completion|missing playback callback|packetize fragmented|wrong sequence' tests/tablet.test.ts)
+go test -race -count=3 -run '^TestTabletLateDrainAfterPlayed$' ./internal/realtimelive
+```
+
+- 在已显示判题结果时连续送入两段音频，先让后半段结束。若收到尾音确认请求后又收到同一请求，通话不能中断，题目和提示应保留。前半段也结束后，才可发一份覆盖 2,880 个样本的 `drained`。
+- 正常播完、已发 `played` 后收到本轮首次 `drain`，只补一份 `drained`。页面不重复显示空闲，也不覆盖下一问的思考提示。若只有播放进度、还没有收到正常结束通知，直接按插话处理。
+- 服务端只在等尾音时接受上述补发。小程序忽略当前回复中会话、编号、样本数都相同的重复请求。改变任一项仍应结束异常通话，不能再记入播放进度。
+- 华为平板实测恢复后再记录讲解的最后一个数字有没有播全、追问能否继续、题目是否仍在。云端模拟无法证明真实听感，也没有证实真机会收到重复请求。
+
 ### 小程序播放中断时核对回执
 
 在云端隔离目录模拟学习页和自检页。使用测试时钟、模拟的音频结束回调和网络请求，不需要相机或真人录音。
