@@ -136,6 +136,35 @@ func TestTabletPCMAndReceipts(t *testing.T) {
 		t.Fatal("software final missing")
 	}
 }
+
+// A late interrupt and a normal completion can cross on the socket.
+// Only the outstanding drain can follow played, and only once.
+func TestTabletLateDrainAfterPlayed(t *testing.T) {
+	w := &tabletWire{}
+	turn := realtimestate.NewTurn(1)
+	turn.Sent, turn.Ended = 2880, true
+	turn.SealForDrain()
+	apply := func(terminal string, samples int) bool {
+		event, err := w.normalizeReceipt(turn, map[string]any{
+			"id": 1, "basis": realtimestate.WeChatPlayback, "terminal": terminal,
+			"completed": samples, "accepted": samples,
+		})
+		return err == nil && turn.ReceiptWithBasis(event, realtimestate.WeChatPlayback)
+	}
+	if !apply("played", 2880) || !turn.PlaybackFinal || closed(turn.DrainDone) {
+		t.Fatal("played must not release a pending drain")
+	}
+	if apply("played", 2880) || apply("progress", 2880) || apply("drained", 1440) || closed(turn.DrainDone) {
+		t.Fatal("wrong follow-up receipt accepted")
+	}
+	if !apply("drained", 2880) || !closed(turn.DrainDone) {
+		t.Fatal("missing acknowledgement of already played audio")
+	}
+	if apply("drained", 2880) {
+		t.Fatal("duplicate drain receipt admitted")
+	}
+}
+
 func TestTabletSend(t *testing.T) {
 	sent := make(chan error, 1)
 	frame := bytes.Repeat([]byte{6, 3}, 1440)

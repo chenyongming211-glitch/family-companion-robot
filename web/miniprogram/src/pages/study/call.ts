@@ -189,9 +189,10 @@ export class VoiceCall {
     }
     const reply = this.reply;
     if (!reply || e.id !== reply.id) throw Error();
-    if (e.type === "drain" && e.sent === reply.accepted && reply.terminal !== "drained")
+    if (e.type === "drain" && e.sent === reply.accepted) {
+      if (reply.terminal === "drained") return;
       reply.terminal = "drained";
-    else if (e.type === "end" && !reply.terminal) reply.terminal = "played";
+    } else if (e.type === "end" && !reply.terminal) reply.terminal = "played";
     else throw Error();
     if (!this.pending.length) this.receipt(reply);
     else if (reply.terminal === "drained") this.showNote("正在播完刚才的尾音，可以继续说话。", true);
@@ -326,7 +327,11 @@ export class VoiceCall {
         terminal,
       }),
     );
-    if (terminal !== "progress") this.showNote(idleNote, true);
+    if (terminal !== "progress") {
+      this.showNote(idleNote, true);
+      // A later drain after played needs a receipt only.
+      this.playbackOwnsNote = false;
+    }
   }
 
   end(note = "对话已结束。") {

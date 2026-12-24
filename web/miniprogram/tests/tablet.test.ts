@@ -201,10 +201,10 @@ function openCall() {
   assert.equal(starts, 1);
   return p;
 }
-function frame(i: number) {
+function frame(i: number, replyID = 1) {
   const buf = new ArrayBuffer(2888),
     v = new DataView(buf);
-  v.setUint32(0, 1);
+  v.setUint32(0, replyID);
   v.setUint32(4, i);
   v.setInt16(8, 16384, true);
   socket.msg({ data: buf });
@@ -392,6 +392,76 @@ test("drain pending samples before next reply, stop never credits audio", () => 
   assert.equal(events().filter((e: any) => e.terminal === "played").length, 0);
   assert.ok(socket.done && !p.data.calling && events().length <= n + 1);
 });
+for (const order of ["played", "pending", "progress", "thinking"]) {
+  test("late drain acknowledges the same homework audio once: " + order, t => {
+    const { p, connect } = homeworkPage(t);
+    connect();
+    respond(result);
+    const original = p.data.homeworkNote;
+    const drain = { type: "drain", id: 1, sent: 2880 };
+    const finals = () => events().filter(e => e.type === "receipt" && e.terminal !== "progress");
+    msg({ type: "begin", id: 1 });
+    frame(0);
+    frame(1);
+    if (order !== "progress") msg({ type: "end", id: 1 });
+    sources[1].onended();
+    if (order !== "pending") sources[0].onended();
+    if (order === "thinking") status("thinking");
+    const updates = t.mock.method(p, "setData");
+    msg(drain);
+    const played = order === "played" || order === "thinking";
+    if (played) assert.equal(updates.mock.calls.length, 0, "already finished playback must not refresh the page");
+    if (order === "pending") {
+      assert.match(p.data.callNote, /尾音/);
+      const before = updates.mock.calls.length;
+      msg(drain);
+      assert.ok(p.data.calling, "repeated drain stopped playback before the pending tail ended");
+      assert.equal(updates.mock.calls.length, before);
+      assert.deepEqual(finals(), []);
+      sources[0].onended();
+    }
+    const receipts = finals();
+    assert.deepEqual(receipts.map(e => e.terminal), played ? ["played", "drained"] : ["drained"]);
+    assert.deepEqual(receipts.at(-1), {
+      type: "receipt", id: 1, basis: "wechat_audio_ended", session_id: session,
+      terminal: "drained", accepted: 2880, completed: 2880,
+    });
+    const before = events();
+    msg(drain);
+    assert.ok(p.data.calling, "repeated drain ended the active call");
+    assert.equal(stops, 0);
+    assert.deepEqual(events(), before);
+    assert.match(p.data.callNote, order === "thinking" ? /正在想/ : /随时可以说话/);
+    assert.equal(p.data.homeworkNote, original);
+    assert.equal(p.data.homeworkStatus, "ready");
+    assert.equal(requests.length, 0);
+    msg({ type: "begin", id: 2 });
+    frame(0, 2);
+    msg({ type: "end", id: 2 });
+    sources[0].onended();
+    assert.deepEqual(finals(), receipts);
+    sources[2].onended();
+    assert.equal(finals().at(-1).id, 2);
+    assert.equal(finals().at(-1).terminal, "played");
+  });
+}
+
+for (const bad of [{ id: 2 }, { sent: 0 }, { session_id: "another" }]) {
+  test("late drain still rejects a contradictory " + Object.keys(bad)[0], t => {
+    const p = noteCall(t);
+    const drain = { type: "drain", id: 1, sent: 1440 };
+    msg({ type: "begin", id: 1 });
+    frame(0);
+    msg(drain);
+    sources[0].onended();
+    const receipts = events().filter(e => e.type === "receipt");
+    msg({ ...drain, ...bad });
+    assert.equal(p.data.calling, false);
+    assert.match(p.data.callNote, /传输异常/);
+    assert.deepEqual(events().filter(e => e.type === "receipt"), receipts);
+  });
+}
+
 test("wrong sequence, wrong session and socket loss release recording", () => {
   for (const mode of ["gap", "session", "disconnect", "hide"]) {
     const p = openCall();
