@@ -46,6 +46,7 @@ final class LiveClient: @unchecked Sendable {
     private var session: URLSession?, socket: URLSessionWebSocketTask?, audio: AudioPipeline?, encoder: OpusEncoder?
     private var closed = false, ready = false, sending = false
     private var active = false, sealed = false, identity = 0, accepted = 0, completed = 0
+    private var playbackTimeout: DispatchWorkItem?
     private var playbackOwnsNote = false
     private var draining = false, drainStarted = 0.0
     private var outgoing: [URLSessionWebSocketTask.Message] = [], input: [Int16] = []
@@ -148,6 +149,7 @@ final class LiveClient: @unchecked Sendable {
             guard let audio else { throw ClientFailure("missing_audio") }
             guard audio.engine.isRunning else { fail("音频播放已中断，请重新开始对话。"); return }
             try audio.enqueue(Data(data.dropFirst(4))); accepted += 1440
+            if playbackTimeout == nil { watchPlayback() }
             if accepted == 1440 && playbackOwnsNote { status?("正在播放小满的回复，可以插话。") }
         case .string(let text):
             guard let data = text.data(using: .utf8), data.count <= 16384,
@@ -211,7 +213,11 @@ final class LiveClient: @unchecked Sendable {
                     if self.completed == 0 && samples > 0 {
                         metadata("live.output_first_complete", ["id": token, "samples": samples])
                     }
-                    self.completed = samples; self.receipt()
+                    if samples > self.completed {
+                        self.completed = samples
+                        self.watchPlayback()
+                    }
+                    self.receipt()
                     if self.sealed && self.completed == self.accepted { self.played() }
                     else { self.fixture?.progress(samples: samples, outputIndex: self.outputIndex) }
                 }
@@ -268,6 +274,17 @@ final class LiveClient: @unchecked Sendable {
         @unknown default: throw ClientFailure("unknown_message")
         }
     }
+    // Only playback progress can extend the deadline while audio is pending.
+    private func watchPlayback() {
+        playbackTimeout?.cancel()
+        playbackTimeout = nil
+        guard completed < accepted else { return }
+        let item = DispatchWorkItem { [weak self] in
+            self?.fail("无法确认播放进度，请重新开始。")
+        }
+        playbackTimeout = item
+        queue.asyncAfter(deadline: .now() + 4, execute: item)
+    }
     private func receipt(terminal: String = "progress") {
         send(["type": "receipt", "id": identity, "completed": completed, "accepted": accepted,
               "basis": "CoreAudio_dataPlayedBack", "terminal": terminal])
@@ -299,6 +316,7 @@ final class LiveClient: @unchecked Sendable {
     private func fail(_ message: String) { guard !closed else { return }; status?(message); finish(false) }
     private func finish(_ success: Bool) {
         guard !closed else { return }; closed = true; ready = false; device = nil
+        playbackTimeout?.cancel(); playbackTimeout = nil
         speakerObservation = SpeakerObservationState()
         if speakerTest { speakerStatus?(""); speakerGuideEvent?(.disconnected, generation) }
         fixture?.stop(); audio?.stop(); outgoing.removeAll(); input.removeAll()

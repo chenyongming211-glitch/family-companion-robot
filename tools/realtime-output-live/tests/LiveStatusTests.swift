@@ -256,6 +256,83 @@ extension LiveClient {
             }
         }
 
+        // Advance only the serial queue's delayed work, never the audio callbacks.
+        for phase in ["stream", "end", "drain", "partial"] {
+            client = LiveClient(url: url, ownsIdentity: false)
+            result.removeAll()
+            client.ended = { result.append($0) }
+            var beforeCleanup: Int?
+            client.status = { [weak client] note in
+                notes.append(note)
+                beforeCleanup = client?.outgoing.count
+            }
+            try event("ready")
+            try event("begin", 1)
+            client.queue.advance(10)
+            precondition(!client.closed, "no timeout before the first packet")
+            try packet(1)
+            let audio = client.audio!
+            let done = audio.onCompleted!
+            let partial = phase == "partial"
+            client.queue.advance(2)
+            try packet(1)
+            if partial { done(1440) }
+            if phase == "drain" || phase == "end" { try event(phase, 1) }
+            client.queue.advance(1)
+            done(partial ? 1440 : 0) // A gap or repeated count is not progress.
+            if partial { client.queue.advance(2) }
+            precondition(!client.closed, "deadline must move with confirmed progress")
+            let count = client.outgoing.count
+            client.queue.advance(1)
+            let timedOut = client.closed && result == [false] && beforeCleanup == count
+            done(2880)
+            client.fail("连接已结束，可重新开始。")
+            if !timedOut || client.completed != (partial ? 1440 : 0) || audio.ends != 0 ||
+                audio.stops != 1 || result != [false] || notes.last?.contains("播放") != true ||
+                notes.last?.contains("重新开始") != true {
+                print("missing playback timeout or false credit for \(phase)")
+                failures += 1
+            }
+        }
+
+        client = LiveClient(url: url, ownsIdentity: false)
+        try event("ready")
+        try event("begin", 1)
+        try packet(1)
+        client.audio?.onCompleted?(1440)
+        precondition(!client.queue.hasTimer, "stop the timeout when caught up")
+        client.queue.advance(8)
+        precondition(!client.closed, "do not time out while waiting for the server")
+        try packet(1)
+        client.queue.advance(4)
+        if !client.closed || client.completed != 1440 {
+            print("missing timeout after an empty queue")
+            failures += 1
+        }
+
+        client = LiveClient(url: url, ownsIdentity: false)
+        try event("ready")
+        try event("begin", 1)
+        try packet(1)
+        client.audio?.onCompleted?(1440)
+        try packet(1)
+        client.queue.advance(2)
+        try event("end", 1)
+        client.audio?.onCompleted?(2880)
+        try event("begin", 2)
+        try packet(2)
+        client.queue.advance(3)
+        precondition(!client.closed, "old timer closed a later reply")
+        client.queue.advance(1)
+        if !client.closed { print("missing playback timeout on the next reply"); failures += 1 }
+
+        client = LiveClient(url: url, ownsIdentity: false)
+        try event("ready")
+        try event("begin", 1)
+        try packet(1)
+        client.finish(true)
+        if client.queue.hasTimer { print("stop left a playback timer"); failures += 1 }
+
         // Test the real status handler with synthetic microphone and reservation times.
         for code in ["listening", "thinking"] {
             for playing in [false, true] {
@@ -324,6 +401,34 @@ extension LiveClient {
         }
         guard failures == 0 else { exit(1) }
         print("LiveClient voice status passed")
+    }
+}
+
+// Linux test double for LiveClient's serial queue. Tests already drive events
+// synchronously. DispatchWorkItem cancellation and execution use libdispatch.
+final class DispatchQueue {
+    struct Deadline {
+        let delay: Double
+        static func now() -> Self { Self(delay: 0) }
+        static func + (lhs: Self, rhs: Double) -> Self { Self(delay: lhs.delay + rhs) }
+    }
+    private var clock = 0.0
+    private var timers: [(Double, DispatchWorkItem)] = []
+    var hasTimer: Bool { timers.contains { !$0.1.isCancelled } }
+    init(label: String) {}
+    func async(execute: () -> Void) { execute() }
+    func sync<T>(execute: () -> T) -> T { execute() }
+    func asyncAfter(deadline: Deadline, execute: @escaping () -> Void) {
+        asyncAfter(deadline: deadline, execute: DispatchWorkItem(block: execute))
+    }
+    func asyncAfter(deadline: Deadline, execute: DispatchWorkItem) {
+        timers.append((clock + deadline.delay, execute))
+    }
+    func advance(_ seconds: Double) {
+        clock += seconds
+        let due = timers.filter { $0.0 <= clock }
+        timers.removeAll { $0.0 <= clock }
+        for (_, item) in due where !item.isCancelled { item.perform() }
     }
 }
 
