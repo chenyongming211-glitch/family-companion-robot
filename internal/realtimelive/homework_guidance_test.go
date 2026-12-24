@@ -224,3 +224,76 @@ func TestHomeworkGuidanceMaterial(t *testing.T) {
 		}
 	}
 }
+
+// A second capture has a new input ID even if it contains the exact same
+// spoken work. An ambiguous provider outcome must not turn that into a retry.
+func TestHomeworkRepeatedAnswerAfterUnknown(t *testing.T) {
+	for _, terminal := range []string{"mac", "tablet"} {
+		const both = "private-题目是四组，我改成每组六支了"
+		for _, tc := range []struct{ kind, text, source, nextKind, nextText string }{
+			{homework.OralAnswer, oralSix, "你说的答案", homework.Recalculate, "private-请按刚才的材料再检查一次"},
+			{homework.OralAnswer, both, "你说的答案", homework.OralBoth, both},
+			{homework.OralBoth, both, "你说的条件和答案", homework.OralAnswer, "private-我又改成每组八支了"},
+		} {
+			t.Run(terminal+"/"+tc.kind+"/"+tc.nextKind, func(t *testing.T) {
+				h := guidanceClient(t, terminal)
+				var attempts atomic.Int32
+				analyze := h.service().analyze
+				h.service().analyze = func(ctx context.Context, s *homework.Store, scope homework.Scope, ref homework.Ref) (homework.Analysis, error) {
+					attempts.Add(1)
+					a, err := analyze(ctx, s, scope, ref)
+					if ref.Version == 2 {
+						return homework.Analysis{}, homework.ErrVisionUnknown
+					}
+					return a, err
+				}
+				first := h.submit(homeworkHint)
+				h.play(h.speech())
+				h.playback(homework.Played)
+				panel := h.revision("edit", tc.text, tc.kind)
+				call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+				call.result <- homework.Analysis{}
+				h.waitStatus(homework.Unknown)
+
+				h.ask("same-again", tc.text)
+				h.classify(tc.text, tc.kind)
+				h.waitInputRetired()
+				current, err := h.service().store.Current(h.scope)
+				if err != nil || current.Ref != call.ref || current.Status != homework.Unknown || attempts.Load() != 2 {
+					t.Fatal("repeated spoken work started another check after unknown result")
+				}
+				req, data := h.nextRequest()
+				prompt := req.settings["instructions"].(string)
+				if len(data) != 2 || data["intent"] != "progress" || data["status"] != homework.Unknown ||
+					!strings.Contains(prompt, "没有自动重试") || !strings.Contains(prompt, "检查的是「"+tc.source+"」") ||
+					strings.Contains(prompt, "private-") || req.settings["tools"] != nil {
+					t.Fatal("repeat must only report the unresolved status and material source")
+				}
+				h.play(req.upstream)
+				if h.waitStatus(homework.Unknown)["ref"] != panel["ref"] || len(h.calls) != 0 {
+					t.Fatal("status reply changed the worksheet")
+				}
+
+				next := h.revision("next", tc.nextText, tc.nextKind)
+				recheck := nextHomeworkCall(t, h.calls, next["request_id"].(string))
+				answer, condition := tc.text, current.OralCondition
+				if tc.nextKind != homework.Recalculate {
+					answer = tc.nextText
+				}
+				if tc.nextKind == homework.OralBoth {
+					condition = tc.nextText
+				}
+				updated, err := h.service().store.Current(h.scope)
+				if err != nil || updated.Ref != recheck.ref || updated.Version != 3 || updated.PhotoID != first.Token ||
+					updated.OralAnswer != answer || updated.OralCondition != condition || attempts.Load() != 3 {
+					t.Fatal("explicit retry or changed answer did not check the right material exactly once")
+				}
+				recheck.result <- homeworkHint
+				h.play(h.speech())
+				h.playback(homework.Played)
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
+	}
+}
