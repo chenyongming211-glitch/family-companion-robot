@@ -84,6 +84,15 @@ go test -race -count=1 -run '^Test(StoreMissingPhotoProgress|HomeworkMissingPhot
 - 点击“停止检查”后，回执的引用、题号、请求编号、版本应与点击时一致。照片标记可以省略，已知标记应保留。首次收到合法标记也可确认取消。此时再选“改后再拍”，重连后读到同一标记应允许点“再检查”。标记显式损坏或与已知标记冲突时，不能显示已停止，应提示刷新，不能自动重发取消请求。
 - 每次都检查网络请求。刷新只发查询，新照片必须等孩子再点“再检查”才可上传。已提交的照片预览、未提交的草稿和云端原图分别核对。
 
+### 新照片提交时核对作答来源
+
+新拍和改后再拍都使用新照片。只有后续的口述修改才会把口述答案或补充条件带入新版本。服务端在 `internal/homework/task.go` 的 `AcceptContext` 中区分这两种提交。
+
+- 云端隔离目录在 `tools/realtime-output-live` 编译 `swiftc -parse-as-library -swift-version 5 Homework.swift tests/HomeworkTests.swift -o ../../homework-check` 后运行 `../../homework-check`。小程序在 `web/miniprogram` 执行 `node --test --test-name-pattern='photo POST' tests/tablet.test.ts`。
+- 用匹配当前题号和请求编号的照片提交回执，分别在等待中和已判对时加入 `answer_source=oral`、`oral_condition=true` 或两者。两端都应按无法确认处理，不把该回执关联到预览，不展示口述判题结论，不自动重传。省略来源或明确给出 `oral_condition=false` 时应能正常提交。
+- 再模拟已有口述答案，改写后重拍，新请求仍沿用同一题号。回执若把新照片标为口述答案，旧照片和新预览都不应继续显示。刷新读到真实的后续口述版本时仍可显示口述结果。
+- 本组模拟只核对回执归属，不能推断正式服务曾返回这种矛盾数据，也不能衡量识别和判题准确率。
+
 ### 两端核对判题回执
 
 在云端隔离副本用合成回包检查照片判题和口述改答。以下命令不调用真实模型。小程序沿用云端已安装的项目依赖。
