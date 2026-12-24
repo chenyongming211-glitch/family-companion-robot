@@ -79,6 +79,17 @@ import FoundationNetworking
             check(!unknown.poll && unknown.message == "检查结果未确认（\(material)）。没有自动重试。", "unresolved \(material)")
             let failed = try HomeworkResult.parse(withFields(response("failed"), stored))
             check(!failed.poll && failed.message == "没能完成检查（\(material)）。题图还在，没有自动重试。", "failed \(material)")
+            stored["voice_retry"] = true
+            let retry = try HomeworkResult.parse(withFields(response("failed"), stored))
+            check(!retry.poll && retry.message == failed.message + "可以说“请按刚才的材料再检查一次”。",
+                  "offer voice retry on retained material \(material)")
+            let stillUnknown = try HomeworkResult.parse(withFields(response("unknown"), stored))
+            check(stillUnknown.message == unknown.message, "never prompt for an uncertain result")
+            for disabled: Any in [false, "true", 1, NSNull()] {
+                stored["voice_retry"] = disabled
+                let noRetry = try HomeworkResult.parse(withFields(response("failed"), stored))
+                check(noRetry.message == failed.message, "only an explicit boolean enables voice retry")
+            }
             let blank = try withFields(response("ready", verdict: "unanswered", hint: "先画几个圈？"), fields)
             if fields["answer_source"] == nil {
                 let result = try HomeworkResult.parse(blank)
@@ -183,6 +194,8 @@ import FoundationNetworking
             let unverified = try HomeworkResult.parse(withFields(response("failed"), ["photo_id": invalid]))
             check(unverified.message == failedRead.message, "bad marker cannot imply a stored photo")
         }
+        let lostRetry = try HomeworkResult.parse(withFields(response("failed"), ["voice_retry": true]))
+        check(lostRetry.message == failedRead.message, "missing photo cannot offer voice retry")
         check(failedRead.message.contains("无法确认题图") && failedRead.message.contains("重新选图"), "ask for missing photo")
         check(providerFailure.keepsPreview(from: submitted, action: .read), "failed analysis can still have an image")
         check(!pending.keepsPreview(from: submitted, action: .read), "missing marker outside cancellation")

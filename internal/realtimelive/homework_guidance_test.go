@@ -125,21 +125,26 @@ func TestHomeworkGuidanceRecovery(t *testing.T) {
 					return analyze(ctx, s, scope, ref)
 				}
 				first := h.do(h.request("POST", "/homework", ""), 200)
-				h.waitStatus(status)
+				got := h.waitStatus(status)
+				if first["voice_retry"] != nil || (status == homework.Failed && got["voice_retry"] != true) ||
+					(status == homework.Unknown && got["voice_retry"] != nil) {
+					t.Fatal("voice retry must be offered only for a confirmed failure")
+				}
 				for _, intent := range []string{"progress", "explain", "repeat"} {
 					prompt := h.guidance(intent, "private-再说一下结果", status)
 					if status == homework.Unknown {
 						if !strings.Contains(prompt, "无法确认") || !strings.Contains(prompt, "没有自动重试") || strings.Contains(prompt, "再提交") {
 							t.Fatal("unknown outcome suggested another submission or claimed a result")
 						}
-					} else if !strings.Contains(prompt, "没成功") || !strings.Contains(prompt, "原图") || strings.Contains(prompt, "再提交") {
+					} else if !strings.Contains(prompt, "没成功") || !strings.Contains(prompt, "原图") ||
+						!strings.Contains(prompt, "请按刚才的材料再检查一次") || strings.Contains(prompt, "再提交") {
 						t.Fatal("failed analysis did not explain how to request an explicit recheck")
 					}
 					if h.waitStatus(status)["ref"] != first["ref"] || attempts.Load() != 1 {
 						t.Fatal("question retried an unresolved check")
 					}
 				}
-				next := h.revision("retry", "private-请用原图再检查一次", homework.Recalculate)
+				next := h.revision("retry", "private-请按刚才的材料再检查一次", homework.Recalculate)
 				call := nextHomeworkCall(t, h.calls, next["request_id"].(string))
 				if attempts.Load() != 2 || next["photo_id"] != first["photo_id"] || next["ref"] == first["ref"] || call.ref.Version != 2 {
 					t.Fatal("explicit retry must create one new version on the same image")
@@ -147,6 +152,10 @@ func TestHomeworkGuidanceRecovery(t *testing.T) {
 				call.result <- homeworkHint
 				h.play(h.speech())
 				h.playback(homework.Played)
+				h.losePanelPhoto(call.ref, "missing")
+				if lost := h.waitStatus(homework.Failed); lost["voice_retry"] != nil || lost["photo_id"] != nil {
+					t.Fatal("missing original must not offer voice retry")
+				}
 				h.disconnect()
 				h.noPrivateRecords()
 			})
@@ -218,6 +227,25 @@ func TestHomeworkGuidanceMaterial(t *testing.T) {
 					h.waitStatus(tc.status)
 				}
 				check("progress", "private-查好了吗", tc.status)
+				if tc.status == homework.Failed {
+					if h.waitStatus(tc.status)["voice_retry"] != true {
+						t.Fatal("failed spoken revision did not offer a voice retry")
+					}
+					next := h.revision("retry", "private-请按刚才的材料再检查一次", homework.Recalculate)
+					retry := nextHomeworkCall(t, h.calls, next["request_id"].(string))
+					current, err := h.service().store.Current(h.scope)
+					if err != nil || current.Ref != retry.ref || current.Version != call.ref.Version+1 ||
+						current.PhotoID != panel["photo_id"] || current.OralAnswer != oralSix ||
+						current.OralCondition != tc.text || next["voice_retry"] != nil {
+						t.Fatal("explicit retry lost the retained photo, answer or condition")
+					}
+					retry.result <- homeworkHint
+					h.play(h.speech())
+					h.playback(homework.Played)
+					if h.waitStatus(homework.Ready)["voice_retry"] != nil || len(h.calls) != 0 {
+						t.Fatal("successful recheck offered or issued another retry")
+					}
+				}
 				h.disconnect()
 				h.noPrivateRecords()
 			})

@@ -2304,6 +2304,30 @@ test("failed checks distinguish a retained photo from missing material without r
   assert.equal(requests.length, 0);
 });
 
+test("voice retry is offered only for a failed check with a verified photo and explicit support", t => {
+  const { p, connect } = homeworkPage(t);
+  connect();
+  const failed = { ...task, status: "failed", voice_retry: true };
+  for (const fields of [{}, { answer_source: "oral" }, { oral_condition: true },
+    { answer_source: "oral", oral_condition: true }]) {
+    respond({ ...failed, ...fields });
+    assert.ok(p.data.homeworkNote.endsWith("可以说“请按刚才的材料再检查一次”。"), "offer voice retry on retained material");
+    t.mock.timers.tick(5000);
+    assert.equal(requests.length, 0);
+    p.refreshHomework();
+    assert.deepEqual(requests.map(r => r.method), ["GET"]);
+  }
+  for (const fields of [{ status: "unknown" }, { photo_id: undefined }, { photo_id: "bad" },
+    { voice_retry: false }, { voice_retry: "true" }, { voice_retry: 1 }, { voice_retry: null }]) {
+    respond({ ...failed, ...fields });
+    assert.doesNotMatch(p.data.homeworkNote, /再检查一次/);
+    assert.equal(p.data.homeworkStatus, fields.status ?? "failed");
+    p.refreshHomework();
+    assert.deepEqual(requests.map(r => r.method), ["GET"]);
+  }
+  respond(empty);
+});
+
 test("unresolved checks identify the current material and only refresh on request", t => {
   const { p, connect } = homeworkPage(t);
   connect();

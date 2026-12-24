@@ -233,7 +233,7 @@ func homeworkRef(ref homework.Ref) string {
 
 func (s *Server) serveHomework(w http.ResponseWriter, r *http.Request, h *homeworkService) {
 	w.Header().Set("Cache-Control", "no-store")
-	task, status := s.homeworkRequest(w, r, h)
+	out, status := s.homeworkRequest(w, r, h)
 	if status != http.StatusOK {
 		if r.ContentLength != 0 {
 			// Do not drain an unauthorized or busy upload for connection reuse.
@@ -243,9 +243,12 @@ func (s *Server) serveHomework(w http.ResponseWriter, r *http.Request, h *homewo
 		w.WriteHeader(status)
 		return
 	}
+	respond(w, status, out)
+}
+
+func homeworkReceipt(task homework.Task) map[string]any {
 	if task.Status == "" {
-		respond(w, 200, map[string]string{"status": "empty"})
-		return
+		return map[string]any{"status": "empty"}
 	}
 	out := map[string]any{"status": task.Status, "task_id": task.TaskID, "request_id": task.RequestID, "version": task.Version, "ref": homeworkRef(task.Ref)}
 	if task.PhotoID != "" {
@@ -266,11 +269,10 @@ func (s *Server) serveHomework(w http.ResponseWriter, r *http.Request, h *homewo
 			out["clarification"] = task.Analysis.Clarification
 		}
 	}
-	respond(w, 200, out)
+	return out
 }
 
-func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request, h *homeworkService) (homework.Task, int) {
-	var empty homework.Task
+func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request, h *homeworkService) (map[string]any, int) {
 	identify, path := s.homeworkSession, "/homework"
 	if h.resolve != nil {
 		identify, path = s.tabletHomeworkSession, "/tablet/homework"
@@ -278,23 +280,23 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request, h *home
 	stops := h.stops.Load()
 	session, scope := identify(r)
 	if session == nil {
-		return empty, 403
+		return nil, 403
 	}
 	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
-		return empty, 400
+		return nil, 400
 	}
 	upload := r.Method == "POST" && r.URL.Path == path
 	if r.Method != "POST" && (r.URL.Path != path || (r.Method != "GET" && r.Method != "DELETE")) {
-		return empty, 405
+		return nil, 405
 	}
 	if !upload && r.ContentLength != 0 {
-		return empty, 400
+		return nil, 400
 	}
 
 	var req homework.Submission
 	if bases := r.Header.Values("X-Homework-Base"); len(bases) > 0 {
 		if len(bases) != 1 || len(bases[0]) > 2048 {
-			return empty, 409
+			return nil, 409
 		}
 		// Cancellation keeps the stored ref for playback receipts. Uploads
 		// also bind the state observed when the child selected a photo.
@@ -304,7 +306,7 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request, h *home
 		}
 		raw, err := base64.RawURLEncoding.DecodeString(base)
 		if err != nil || json.Unmarshal(raw, &req.Base) != nil || req.Base.Token == "" || homeworkRef(req.Base) != base {
-			return empty, 409
+			return nil, 409
 		}
 	}
 	if upload {
@@ -312,16 +314,16 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request, h *home
 		req.RequestID = r.Header.Get("X-Homework-Request")
 		if len(r.Header.Values("X-Homework-Task")) != 1 || len(r.Header.Values("X-Homework-Request")) != 1 ||
 			!homeworkID.MatchString(req.TaskID) || !homeworkID.MatchString(req.RequestID) {
-			return empty, 400
+			return nil, 400
 		}
 		if !s.homeworkUpload.TryLock() {
-			return empty, 429
+			return nil, 429
 		}
 		defer s.homeworkUpload.Unlock()
 		var status int
 		req.Photo, status = readHomeworkPhoto(w, r)
 		if status != 200 {
-			return empty, status
+			return nil, status
 		}
 	}
 	// Re-check the original lease after slow input and any wait for another
@@ -329,38 +331,38 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request, h *home
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.resolve != nil && (!h.refreshTabletLocked() || *h.binding != scope) {
-		return empty, 403
+		return nil, 403
 	}
 	if current, _ := identify(r); current != session {
-		return empty, 403
+		return nil, 403
 	}
 	if upload {
 		// A retry with no base would look brand new after DELETE. Also
 		// reject a replacement still uploading when the user canceled.
 		if stops != h.stops.Load() {
-			return empty, 409
+			return nil, 409
 		}
 		task, err := h.accept(session.ctx, session, scope, req)
 		switch {
 		case errors.Is(err, homework.ErrStale), errors.Is(err, homework.ErrConflict):
-			return empty, 409
+			return nil, 409
 		case errors.Is(err, homework.ErrInvalidPhoto), errors.Is(err, homework.ErrInvalidTask):
-			return empty, 400
+			return nil, 400
 		case errors.Is(err, context.Canceled):
-			return empty, 403
+			return nil, 403
 		case err != nil:
-			return empty, 503
+			return nil, 503
 		}
-		return task, 200
+		return homeworkReceipt(task), 200
 	}
 	if r.Method == "GET" {
 		task, err := h.store.Progress(scope)
 		if err != nil && !errors.Is(err, homework.ErrNotFound) {
-			session.bindHomework(h, scope, empty)
-			return empty, 503
+			session.bindHomework(h, scope, homework.Task{})
+			return nil, 503
 		}
 		if h.resolve != nil && !session.homeworkActive() {
-			return empty, 403
+			return nil, 403
 		}
 		// The panel always starts with a read. Older clients share
 		// the device registration but never open this UI.
@@ -368,20 +370,25 @@ func (s *Server) homeworkRequest(w http.ResponseWriter, r *http.Request, h *home
 		// Progress keeps the ref of a missing photo for panel recovery.
 		// Only a real analysis failure still has an eligible snapshot.
 		current := task
+		out := homeworkReceipt(task)
 		if task.Status == homework.Failed {
-			current, _ = h.store.Current(scope)
+			current, err = h.store.Current(scope)
+			if err == nil && session.homeworkReady != nil && current.Status == homework.Failed &&
+				current.Ref == task.Ref && current.PhotoID != "" && current.PhotoID == task.PhotoID {
+				out["voice_retry"] = true
+			}
 		}
 		session.bindHomework(h, scope, current)
-		return task, 200
+		return out, 200
 	}
 	task, err := h.stopCurrent(session, scope, req.Base, r.Method == "DELETE")
 	if errors.Is(err, homework.ErrStale) || errors.Is(err, homework.ErrNotFound) {
-		return empty, 409
+		return nil, 409
 	}
 	if err != nil {
-		return empty, 503
+		return nil, 503
 	}
-	return task, 200
+	return homeworkReceipt(task), 200
 }
 
 // HTTP uploads and private spoken revisions share one durable admission and

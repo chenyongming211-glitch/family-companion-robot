@@ -85,10 +85,12 @@ struct HomeworkResult: Decodable {
     fileprivate var photoID: String?
     private let answerSource: AnswerSource?
     private let oralCondition: Bool
+    private let voiceRetry: Bool
     private enum CodingKeys: String, CodingKey {
         case status, ref, verdict, hint, clarification, version
         case taskID = "task_id", requestID = "request_id", photoID = "photo_id"
         case answerSource = "answer_source", oralCondition = "oral_condition"
+        case voiceRetry = "voice_retry"
     }
 
     init(from decoder: Decoder) throws {
@@ -106,6 +108,7 @@ struct HomeworkResult: Decodable {
         // Missing fields mean a photo-only check. Malformed fields must not silently change the source.
         answerSource = fields.contains(.answerSource) ? try fields.decode(AnswerSource.self, forKey: .answerSource) : nil
         oralCondition = fields.contains(.oralCondition) ? try fields.decode(Bool.self, forKey: .oralCondition) : false
+        voiceRetry = (try? fields.decode(Bool.self, forKey: .voiceRetry)) == true
 
         switch status {
         case .empty:
@@ -185,7 +188,9 @@ struct HomeworkResult: Decodable {
         case .retake: return "需要补充信息（\(source)）\n" + (clarification ?? "")
         case .unknown: return "检查结果未确认（\(source)）。没有自动重试。"
         case .failed:
-            return hasPhotoMarker ? "没能完成检查（\(source)）。题图还在，没有自动重试。" : "这次没能完成检查。无法确认题图，请重新选图。"
+            guard hasPhotoMarker else { return "这次没能完成检查。无法确认题图，请重新选图。" }
+            return "没能完成检查（\(source)）。题图还在，没有自动重试。" +
+                (voiceRetry ? "可以说“请按刚才的材料再检查一次”。" : "")
         case .canceled: return "检查已取消。可以换题或清除这道题。"
         }
     }

@@ -73,6 +73,7 @@ function progress(r: any, action: Action, current?: Progress): Progress | undefi
     case "unknown": message = "检查结果未知（" + source + "）。没有自动重试。"; break;
     case "failed":
       message = photo_id ? "没能完成检查（" + source + "）。题图还在，没有自动重试。" : "这次没能完成检查。无法确认题图，请重新拍题。";
+      if (photo_id && r.voice_retry === true) message += "可以说“请按刚才的材料再检查一次”。";
       break;
     case "canceled": message = "已停止检查。"; break;
     default: return;
