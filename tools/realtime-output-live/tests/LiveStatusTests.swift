@@ -288,8 +288,7 @@ extension LiveClient {
             done(2880)
             client.fail("连接已结束，可重新开始。")
             if !timedOut || client.completed != (partial ? 1440 : 0) || audio.ends != 0 ||
-                audio.stops != 1 || result != [false] || notes.last?.contains("播放") != true ||
-                notes.last?.contains("重新开始") != true {
+                audio.stops != 1 || result != [false] || notes.last != "无法确认播放进度，请重新开始。" {
                 print("missing playback timeout or false credit for \(phase)")
                 failures += 1
             }
