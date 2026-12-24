@@ -213,6 +213,30 @@ import FoundationNetworking
             check(!flow.receive(pending, for: incoming, action: action) && flow.current == nil, "wrong receipt")
         }
         let expected = HomeworkAction.submit(bytes, task: task, request: request, base: nil)
+        // A new upload has no oral material, even if its IDs match. Only a
+        // subsequent read can show a spoken revision of that photo.
+        for fields: [String: Any] in [["answer_source": "oral"], ["oral_condition": true], both] {
+            for body in [response("pending"), readyData] {
+                var panel = HomeworkFlow()
+                let uploadToken = panel.begin()
+                let reply = try HomeworkResult.parse(withFields(body, fields))
+                check(!panel.receive(reply, for: uploadToken, action: expected) &&
+                      panel.current == nil && !panel.hasPreview, "photo POST cannot claim \(fields)")
+                check(!panel.failed(.uncertain, action: expected) && panel.nextRead() == .none,
+                      "source mismatch must not retry the upload")
+                let next = try HomeworkResult.parse(withFields(body, fields.merging(
+                    ["version": 3, "ref": "oral", "request_id": UUID().uuidString.lowercased()]
+                ) { _, value in value }))
+                let readToken = panel.begin()
+                check(panel.receive(next, for: readToken) && panel.current?.ref == "oral",
+                      "a read can report an oral revision")
+            }
+        }
+        let photoOnly = try HomeworkResult.parse(withFields(readyData, ["oral_condition": false]))
+        var clean = HomeworkFlow()
+        let cleanToken = clean.begin()
+        check(clean.receive(photoOnly, for: cleanToken, action: expected) && clean.restorablePhoto == bytes,
+              "false oral flag still confirms the photo")
         check(flow.receive(pending, for: incoming, action: expected), "submission matched")
         let canceled = try HomeworkResult.parse(response("canceled"))
         check(!flow.receive(canceled, for: incoming, action: .cancel("old")), "old cancel receipt")
@@ -278,6 +302,22 @@ import FoundationNetworking
             check(panel.restorablePhoto == (update.ref == spokenResult.ref ? bytes : nil),
                   "check original identity even behind the draft")
         }
+
+        var afterSpeech = deferred
+        afterSpeech.prepareDraft(alternate, newQuestion: false)
+        guard let retakeAction = afterSpeech.confirmDraft(),
+              case let .submit(_, _, retakeID, base) = retakeAction, base == spokenResult.ref else {
+            throw HomeworkError.invalid
+        }
+        let staleSource = try HomeworkResult.parse(withFields(readyData, [
+            "request_id": retakeID, "version": 4, "ref": "v4",
+            "photo_id": String(repeating: "b", count: 32), "answer_source": "oral",
+        ]))
+        let sendingRetake = afterSpeech.begin()
+        check(!afterSpeech.receive(staleSource, for: sendingRetake, action: retakeAction),
+              "retake POST cannot carry an old oral answer")
+        check(!afterSpeech.failed(.uncertain, action: retakeAction) && afterSpeech.current == nil &&
+              !afterSpeech.hasPreview && afterSpeech.nextRead() == .none, "clear both photos after uncertain retake")
 
         var replacing = original
         replacing.prepareDraft(alternate, newQuestion: false)

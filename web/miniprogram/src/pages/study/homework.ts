@@ -27,7 +27,8 @@ function sameRevision(a: Revision, b: Revision) {
 function progress(r: any, action: Action, current?: Progress): Progress | undefined {
   if (!r || (action === "clear" && r.status !== "empty") ||
       (action === "cancel" && r.status !== "canceled") ||
-      (typeof action === "object" && (r.task_id !== action.task || r.request_id !== action.request))) return;
+      (typeof action === "object" && (r.task_id !== action.task || r.request_id !== action.request ||
+        r.answer_source === "oral" || r.oral_condition === true))) return;
   if (r.status === "empty")
     return Object.keys(r).length === 1 ? { status: "empty", message: "拍下题目和答案，确认后再检查。" } : undefined;
   if (typeof r.ref !== "string" || !/^[A-Za-z0-9_-]{1,2048}$/.test(r.ref) ||

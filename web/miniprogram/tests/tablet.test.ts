@@ -1845,6 +1845,72 @@ test("cancel receipt may supply the first valid marker but never exposes identif
   assert.equal(requests.length, 0);
 });
 
+for (const [source, fields] of [
+  ["answer", { answer_source: "oral" }], ["condition", { oral_condition: true }],
+  ["both", { answer_source: "oral", oral_condition: true }],
+] as const) {
+  for (const status of ["pending", "ready"]) {
+    test("photo POST cannot claim oral material: " + source + " " + status, async t => {
+      const { p, capture, connect, removed } = homeworkPage(t);
+      p.takeHomework();
+      await capture();
+      connect();
+      respond(empty);
+      const photo = p.data.homeworkPhoto;
+      await p.checkHomework();
+      const sent = uploaded(requests[0]);
+      assert.equal(requests[0].method, "POST");
+      respond({ ...(status === "ready" ? result : task), ...sent, status, ...fields });
+      assert.equal(p.data.homeworkStatus, "", "unexpected oral source on photo POST");
+      assert.match(p.data.homeworkNote, /刷新/);
+      assert.equal(p.data.homeworkPhoto, "");
+      assert.ok(removed.includes(photo));
+      await p.checkHomework();
+      t.mock.timers.tick(4000);
+      assert.equal(requests.length, 0);
+      p.refreshHomework();
+      assert.deepEqual(requests.map(r => r.method), ["GET"]);
+      respond({ ...result, task_id: sent.task_id, version: 2, ref: "spoken", ...fields });
+      assert.equal(p.data.homeworkStatus, "ready");
+      assert.match(p.data.homeworkNote, /你说的|你补充的/);
+      assert.equal(p.data.homeworkPhoto, "");
+    });
+  }
+}
+
+test("photo POST after a spoken change cannot carry the old oral answer", async t => {
+  const { p, capture, connect } = homeworkPage(t);
+  connect();
+  respond(spokenUpdate);
+  p.retakeHomework();
+  listeners.Stop({});
+  await capture();
+  connect();
+  respond(spokenUpdate);
+  await p.checkHomework();
+  const sent = uploaded(requests[0]);
+  assert.equal(sent.task_id, spokenUpdate.task_id);
+  assert.equal(requests[0].header["X-Homework-Base"], spokenUpdate.ref);
+  respond({ ...sent, status: "ready", ref: "v3", version: 3, photo_id: "d".repeat(32),
+    verdict: "correct", hint: "验算一下", answer_source: "oral" });
+  assert.equal(p.data.homeworkStatus, "", "retake POST cannot carry an old oral answer");
+  assert.doesNotMatch(p.data.homeworkNote, /说的答案|做对了|验算/);
+  assert.equal(p.data.homeworkPhoto, "");
+  assert.equal(requests.length, 0);
+});
+
+test("photo POST accepts an explicit false oral condition", async t => {
+  const { p, capture, connect } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  connect();
+  respond(empty);
+  await p.checkHomework();
+  respond({ ...uploaded(requests[0]), oral_condition: false });
+  assert.equal(p.data.homeworkStatus, "pending");
+  assert.ok(p.data.homeworkPhoto);
+});
+
 test("malformed provenance, invalid results and wrong cancellation or clear replies fail closed", (t) => {
   const { p, connect } = homeworkPage(t);
   connect();

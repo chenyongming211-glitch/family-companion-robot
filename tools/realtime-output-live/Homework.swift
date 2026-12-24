@@ -142,6 +142,7 @@ struct HomeworkResult: Decodable {
         ref == other.ref && taskID == other.taskID && requestID == other.requestID && version == other.version
     }
 
+    fileprivate var isPhotoOnly: Bool { answerSource == nil && !oralCondition }
     fileprivate var missingPhoto: Bool { status == .failed && photoID == nil }
 
     // Called only after the flow has matched the receipt. An oral revision
@@ -329,7 +330,7 @@ struct HomeworkFlow {
         switch action {
         case .read: break
         case let .submit(photo, task, id, _):
-            guard result.taskID == task, result.requestID == id else { return false }
+            guard result.taskID == task, result.requestID == id, result.isPhotoOnly else { return false }
             submittedPhoto = photo
             draft = nil
         case let .cancel(base):
