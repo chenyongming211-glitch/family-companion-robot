@@ -1967,6 +1967,17 @@ for (const stage of ["refresh", "invalid ref", "upload conflict"]) {
   });
 }
 
+test("removing a draft after a damaged graded receipt cannot restore an old judgment", async t => {
+  const { p } = await revisionDraft(t);
+  changed();
+  respond({ ...result, photo_id: null });
+  p.removeHomework();
+  assert.equal(p.data.homeworkPhoto, "");
+  assert.equal(p.data.homeworkStatus, "", "removing a draft restored an unverified judgment");
+  assert.doesNotMatch(p.data.homeworkNote, /验算|做对了/);
+  assert.equal(requests.length, 0);
+});
+
 test("photo POST accepts an explicit false oral condition", async t => {
   const { p, capture, connect } = homeworkPage(t);
   p.takeHomework();
