@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { photos, jpeg } from "./photo-fixture.ts";
+import { photos, jpeg, jpegWithExif } from "./photo-fixture.ts";
 import { preparePhoto } from "../src/pages/study/photo.ts";
 
 const raw = "wxfile://tmp.jpg";
@@ -35,6 +35,35 @@ test("strip APP1 before decode and export a bounded upright JPEG for all EXIF or
     };
     assert.equal([corner(0,0), corner(2560,0), corner(0,1920)].join(" "), corners[(n || 1)-1]);
   }
+});
+
+test("EXIF orientation survives empty directories and agreeing duplicates", async () => {
+  for (const dirs of [[[6], []], [[], [6]], [[6], [6]], [[6, 6]], [[], []]]) {
+    const { state, run, decodes, exports } = setup();
+    state.input = jpegWithExif(dirs);
+    await run();
+    assert.equal(decodes[0].includes(Buffer.from([255,225])), false);
+    const rotated = dirs.flat().length > 0;
+    assert.deepEqual(exports[0].canvas.drawing.matrix, rotated ? [0,1,-1,0,1920,0] : [1,0,0,1,0,0],
+      "use the explicit orientation exactly once");
+  }
+});
+
+for (const dirs of [[[1], [6]], [[6], [1]], [[8, 6]]]) {
+  test("EXIF orientation conflict is rejected: " + JSON.stringify(dirs), async () => {
+    const { state, run, decodes, exports } = setup();
+    state.input = jpegWithExif(dirs, false);
+    await assert.rejects(run(), /方向.*重拍/);
+    assert.equal(decodes.length, 0);
+    assert.equal(exports.length, 0);
+  });
+}
+
+test("EXIF orientation must be valid even after a valid first entry", async () => {
+  const { state, run, decodes } = setup();
+  state.input = jpegWithExif([[6, 9]]);
+  await assert.rejects(run(), /无法读取照片.*重拍/);
+  assert.equal(decodes.length, 0);
 });
 
 test("check file sizes before reading and before preview, and dimensions before decoding", async () => {

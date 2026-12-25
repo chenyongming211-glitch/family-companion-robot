@@ -13,7 +13,7 @@ export function localPhoto(path: unknown): path is string {
 
 // TIFF offsets are relative to the TIFF header inside this APP1 segment.
 // Only IFD0 describes the full photo. Do not follow thumbnail/GPS pointers.
-function exifOrientation(tiff: DataView): number {
+function exifOrientation(tiff: DataView, orientation: number | undefined): number | undefined {
   const little = tiff.getUint16(0) === 0x4949;
   const short = (i: number) => tiff.getUint16(i, little);
   const long = (i: number) => tiff.getUint32(i, little);
@@ -25,9 +25,10 @@ function exifOrientation(tiff: DataView): number {
     if (short(i) !== 0x112) continue;
     const value = short(i + 8);
     if (short(i + 2) !== 3 || long(i + 4) !== 1 || value < 1 || value > 8) throw new PhotoError(invalid);
-    return value;
+    if (orientation !== undefined && orientation !== value) throw new PhotoError("照片方向信息冲突，请重拍。");
+    orientation = value;
   }
-  return 1;
+  return orientation;
 }
 
 function jpegHeader(data: ArrayBuffer) {
@@ -40,7 +41,8 @@ function jpegHeader(data: ArrayBuffer) {
   // Strip every APP1 (EXIF and XMP) before decoding so the native decoder
   // cannot apply orientation a second time. Compact the input in place.
   const bytes = new Uint8Array(data);
-  let width = 0, height = 0, orientation = 1, write = 2;
+  let width = 0, height = 0, write = 2;
+  let orientation: number | undefined;
   for (let start = 2; start < bytes.length;) {
     let pos = start;
     if (bytes[pos++] !== 0xff) throw new PhotoError(invalid);
@@ -51,12 +53,12 @@ function jpegHeader(data: ArrayBuffer) {
     if (marker === 0xda) {
       if (!width || !height) throw new PhotoError(invalid);
       bytes.copyWithin(write, start);
-      return { width, height, orientation, stripped: data.slice(0, write + bytes.length - start) };
+      return { width, height, orientation: orientation ?? 1, stripped: data.slice(0, write + bytes.length - start) };
     }
     if (marker === 0xe1) {
       const app = pos + 2;
       if (end - app >= 6 && view.getUint32(app) === 0x45786966 && view.getUint16(app + 4) === 0)
-        orientation = exifOrientation(new DataView(data, app + 6, end - app - 6));
+        orientation = exifOrientation(new DataView(data, app + 6, end - app - 6), orientation);
     } else {
       if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
         if (width || end < pos + 8) throw new PhotoError(invalid);

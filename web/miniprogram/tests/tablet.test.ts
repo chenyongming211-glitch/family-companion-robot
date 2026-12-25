@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { photos, jpeg } from "./photo-fixture.ts";
+import { photos, jpeg, jpegWithExif } from "./photo-fixture.ts";
 import { readFileSync } from "node:fs";
 import { Api } from "../src/api.ts";
 import { familyPage } from "../src/family-page.ts";
@@ -1166,6 +1166,30 @@ test("retry the preview before calling, upload only the new upright image after 
   assert.equal(requests.length, 1);
   assert.equal(requests[0].method, "POST");
   assert.equal(reads.at(-1), next);
+});
+
+test("conflicting EXIF orientation asks for a retake before homework upload", async t => {
+  const { p, capture, state, removed, exports, connect } = homeworkPage(t);
+  state.input = jpegWithExif([[6], [8]]);
+  p.takeHomework();
+  await capture();
+  assert.match(p.data.homeworkNote, /方向.*重拍/);
+  assert.equal(p.data.homeworkPhoto, "");
+  assert.ok(removed.includes("wxfile://camera.jpg"));
+  assert.equal(exports.length, 0);
+  await p.checkHomework();
+  assert.equal(requests.length, 0);
+
+  state.input = jpegWithExif([[6], []]);
+  p.takeHomework();
+  await capture();
+  assert.deepEqual(exports[0].canvas.drawing.matrix, [0, 1, -1, 0, 1920, 0]);
+  connect();
+  respond(empty);
+  assert.equal(p.data.homeworkCheck, "检查");
+  assert.equal(requests.length, 0);
+  await p.checkHomework();
+  assert.deepEqual(requests.map(r => r.method), ["POST"]);
 });
 
 test("retry a revision preview across calls without turning it into another task", async (t) => {
