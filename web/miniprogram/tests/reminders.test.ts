@@ -5,7 +5,8 @@ import { VoiceCall } from "../src/pages/study/call.ts";
 
 let definition: any;
 (globalThis as any).Page = (d: any) => definition = d;
-await import("../src/pages/study/study.ts");
+const useDist = process.env.XIAOMAN_STUDY_DIST === "1";
+await import(useDist ? "../dist/pages/study/study.js" : "../src/pages/study/study.ts");
 
 const id = "b".repeat(32), delivery = "c".repeat(32), credential = "a".repeat(64);
 const row = (status: string) => ({ id, text: "喝水", zone: "Asia/Shanghai", recipient: "self", due: "2026-12-16T16:10:00.012345Z", status });

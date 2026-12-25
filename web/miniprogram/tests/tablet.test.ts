@@ -11,7 +11,8 @@ const id = "dev_" + "a".repeat(32),
   session = "d".repeat(32);
 let definition: any;
 (globalThis as any).Page = (d: any) => (definition = d);
-await import("../src/pages/study/study.ts");
+const useDist = process.env.XIAOMAN_STUDY_DIST === "1";
+await import(useDist ? "../dist/pages/study/study.js" : "../src/pages/study/study.ts");
 const state: any = {};
 let storage: any,
   requests: any[],
@@ -814,7 +815,8 @@ for (const stage of ["refresh", "retake", "upload"]) {
 }
 
 test("real homework controls are distinct from the offline camera and require the child view", () => {
-  const ui = readFileSync(new URL("../src/pages/study/study.wxml", import.meta.url), "utf8");
+  const root = new URL(useDist ? "../dist/" : "../src/", import.meta.url);
+  const ui = readFileSync(new URL("pages/study/study.wxml", root), "utf8");
   const [panel, local] = ui.split("平板自检");
   assert.match(panel, /bound && !parent/);
   assert.match(panel, /镜头正对纸面.*一道题.*避开姓名和人脸/);

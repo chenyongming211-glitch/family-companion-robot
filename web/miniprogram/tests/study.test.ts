@@ -3,7 +3,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const read = (path: string) => readFileSync(new URL("../src/" + path, import.meta.url), "utf8");
+const useDist = process.env.XIAOMAN_STUDY_DIST === "1";
+const root = new URL(useDist ? "../dist/" : "../src/", import.meta.url);
+const read = (path: string) => readFileSync(new URL(path, root), "utf8");
 
 test("the family home links directly to the local check before either login branch", () => {
   const { pages } = JSON.parse(read("app.json"));
@@ -23,7 +25,7 @@ test("the family home links directly to the local check before either login bran
 
 let definition: any;
 (globalThis as any).Page = (page: any) => { definition = page; };
-await import("../src/pages/study/study.ts");
+await import(useDist ? "../dist/pages/study/study.js" : "../src/pages/study/study.ts");
 
 function page() {
   const p = {
