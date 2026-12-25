@@ -24,6 +24,10 @@ function sameRevision(a: Revision, b: Revision) {
   return a.task_id === b.task_id && a.request_id === b.request_id && a.version === b.version;
 }
 
+function validPhotoID(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+}
+
 function progress(r: any, action: Action, current?: Progress): Progress | undefined {
   if (!r || (action === "clear" && r.status !== "empty") ||
       (action === "cancel" && r.status !== "canceled") ||
@@ -38,7 +42,7 @@ function progress(r: any, action: Action, current?: Progress): Progress | undefi
       (r.answer_source !== undefined && r.answer_source !== "oral") ||
       (r.oral_condition !== undefined && typeof r.oral_condition !== "boolean")) return;
 
-  let photo_id = typeof r.photo_id === "string" && /^[0-9a-f]{32}$/.test(r.photo_id) ? r.photo_id : undefined;
+  let photo_id = validPhotoID(r.photo_id) ? r.photo_id : undefined;
   if (action === "cancel") {
     if (!current?.ref || r.ref !== current.ref || !sameRevision(current, r)) return;
     // Only an omitted marker can inherit the photo from the pending check.
@@ -336,12 +340,12 @@ export class Homework {
         return this.end(status === 401 ? "授权已失效，请联系家长。" : "本次连接已失效，请重新开始。");
       }
       const data = response?.data;
-      const next = status === 200 && progress(data, action, current);
       // Older results can omit the marker. A damaged one also breaks the
-      // draft's link to the original photo, even after a later voice change.
-      const damagedMarker = next && (next.status === "ready" || next.status === "retake") &&
-        data.photo_id !== undefined && !next.photo_id;
-      if (!next || damagedMarker) {
+      // draft's link to the original photo, even if other fields are invalid.
+      const damagedMarker = status === 200 && (data?.status === "ready" || data?.status === "retake") &&
+        data.photo_id !== undefined && !validPhotoID(data.photo_id);
+      const next = status === 200 && !damagedMarker && progress(data, action, current);
+      if (!next) {
         // A rejected revision can race a spoken correction. Only a GET
         // may follow, never a retry of the upload or an uncertain write.
         if (status === 409 && typeof action === "object" && this.draft?.revision && this.current?.photo_id) {
@@ -351,7 +355,10 @@ export class Homework {
         }
         this.current = undefined;
         if (action !== "read" || !this.draft) this.discardPhoto();
-        else if (damagedMarker && this.draft.revision) this.draft.verified = null;
+        else if (damagedMarker && this.draft.revision) {
+          this.draft.verified = null;
+          this.draft.conflict = undefined;
+        }
         if (action === "read") this.render("没查到最新进度，请先刷新，再问作业。");
         else this.render(status === 409 ? "题目已更新，请刷新后再操作。" : status === 413 ? "照片太大，请刷新后重拍。" : uncertain);
       } else {

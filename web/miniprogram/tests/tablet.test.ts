@@ -1944,21 +1944,28 @@ for (const outcome of [
   }
 }
 
-test("graded receipt with damaged photo marker cannot revive a revision draft", async t => {
-  const { p } = await revisionDraft(t);
-  const photo = p.data.homeworkPhoto;
-  changed();
-  respond({ ...result, photo_id: "bad" });
-  assert.equal(p.data.homeworkPhoto, photo, "do not discard an unsent photo");
-  assert.equal(p.data.homeworkDraft, true);
-  assert.equal(p.data.homeworkRetry, false, "do not reuse a conflicting draft");
-  assert.equal(p.data.homeworkStatus, "", "damaged marker confirmed the original");
-  changed();
-  respond(spokenUpdate);
-  await p.checkHomework();
-  assert.equal(p.data.homeworkCheck, "");
-  assert.equal(requests.length, 0);
-});
+for (const stage of ["refresh", "invalid ref", "upload conflict"]) {
+  test("graded receipt with damaged photo marker cannot revive a revision draft: " + stage, async t => {
+    const { p } = await revisionDraft(t);
+    const photo = p.data.homeworkPhoto;
+    if (stage === "upload conflict") {
+      await p.checkHomework();
+      respond({}, 409);
+    } else changed();
+    assert.deepEqual(requests.map(r => r.method), ["GET"]);
+    respond({ ...result, ref: stage === "invalid ref" ? "!" : result.ref, photo_id: "bad" });
+    assert.equal(p.data.homeworkPhoto, photo, "do not discard an unsent photo");
+    assert.equal(p.data.homeworkDraft, true);
+    assert.equal(p.data.homeworkRetry, false, "do not reuse a conflicting draft");
+    assert.equal(p.data.homeworkStatus, "", "damaged marker confirmed the original");
+    changed();
+    respond(spokenUpdate);
+    await p.checkHomework();
+    assert.equal(p.data.homeworkPhoto, photo, "voice change discarded a blocked draft");
+    assert.equal(p.data.homeworkCheck, "");
+    assert.equal(requests.length, 0);
+  });
+}
 
 test("photo POST accepts an explicit false oral condition", async t => {
   const { p, capture, connect } = homeworkPage(t);
