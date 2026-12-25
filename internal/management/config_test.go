@@ -1,9 +1,74 @@
 package management
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestLoadConfigAtomicReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		checks  int
+		wantErr error
+	}{
+		{"private", 2, nil},
+		{"continuous", 2, ErrInvalid},
+		{"symlink", 1, ErrInvalid},
+		{"public", 1, ErrInvalid},
+		{"oversized", 1, ErrInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			cfg := Config{SchemaVersion: 1}
+			if err := WritePrivateConfig(path, cfg); err != nil {
+				t.Fatal(err)
+			}
+			cfg.Families = []FamilyConfig{{ID: "new", Name: "新家庭"}}
+			checks := 0
+			got, err := loadConfig(path, func(path string) (os.FileInfo, error) {
+				st, err := os.Lstat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checks++
+				if checks > tc.checks {
+					t.Fatal("unexpected extra config check")
+				}
+				if checks == 1 || tc.name == "continuous" {
+					if err := WritePrivateConfig(path, cfg); err != nil {
+						t.Fatal(err)
+					}
+					switch tc.name {
+					case "symlink":
+						if err := os.Rename(path, path+".target"); err != nil {
+							t.Fatal(err)
+						}
+						err = os.Symlink(path+".target", path)
+					case "public":
+						err = os.Chmod(path, 0644)
+					case "oversized":
+						err = os.Truncate(path, (2<<20)+1)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				return st, nil
+			})
+			if err != tc.wantErr || checks != tc.checks {
+				t.Fatalf("got (%v, %d checks), want (%v, %d checks)", err, checks, tc.wantErr, tc.checks)
+			}
+			if err == nil && (len(got.Families) != 1 || got.Families[0].ID != "new") {
+				t.Fatal("did not read replacement config")
+			}
+			if err != nil && got.SchemaVersion != 0 {
+				t.Fatal("returned config on error")
+			}
+		})
+	}
+}
 
 func TestAuthorizationBinding(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

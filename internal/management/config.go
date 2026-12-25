@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -148,20 +149,36 @@ func ValidateConfig(c Config) error {
 	return validateOnboarding(c)
 }
 func LoadConfig(path string) (Config, error) {
+	return loadConfig(path, os.Lstat)
+}
+
+func loadConfig(path string, lstat func(string) (os.FileInfo, error)) (Config, error) {
 	var c Config
-	st, e := os.Lstat(path)
-	if e != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Size() > 2<<20 {
-		return c, ErrInvalid
-	}
-	f, e := os.Open(path)
-	if e != nil {
-		return c, ErrInvalid
+	var f *os.File
+	for attempt := 0; ; attempt++ {
+		st, e := lstat(path)
+		if e != nil || !validConfigFile(st) {
+			return c, ErrInvalid
+		}
+		f, e = os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if e != nil {
+			return c, ErrInvalid
+		}
+		opened, e := f.Stat()
+		if e != nil || !validConfigFile(opened) {
+			f.Close()
+			return c, ErrInvalid
+		}
+		if os.SameFile(st, opened) {
+			break
+		}
+		// WritePrivateConfig may have atomically replaced the file after Lstat.
+		f.Close()
+		if attempt != 0 {
+			return c, ErrInvalid
+		}
 	}
 	defer f.Close()
-	opened, e := f.Stat()
-	if e != nil || !os.SameFile(st, opened) || !opened.Mode().IsRegular() || opened.Mode().Perm() != 0600 {
-		return c, ErrInvalid
-	}
 	raw, e := io.ReadAll(io.LimitReader(f, (2<<20)+1))
 	if e != nil || len(raw) > 2<<20 {
 		return c, ErrInvalid
@@ -176,6 +193,10 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, ErrInvalid
 	}
 	return c, nil
+}
+
+func validConfigFile(st os.FileInfo) bool {
+	return st.Mode().IsRegular() && st.Mode().Perm() == 0600 && st.Size() <= 2<<20
 }
 
 func uniqueConfigKeys(dec *json.Decoder, depth int) error {
