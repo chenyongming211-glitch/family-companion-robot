@@ -39,7 +39,7 @@ func TestStoryInterruptionResume(t *testing.T) {
 	const question = "等一下，为什么天会黑"
 	const answer = "因为地球在自转。"
 	for _, client := range []string{"mac_native", tabletClient} {
-		for _, scene := range []string{"partial", "unknown", "background", "echo", "long"} {
+		for _, scene := range []string{"partial", "unknown", "background", "echo", "long", "extended"} {
 			t.Run(client+"/"+scene, func(t *testing.T) {
 				server := memoryServer(t, t.TempDir())
 				basis := "CoreAudio_dataPlayedBack"
@@ -89,7 +89,9 @@ func TestStoryInterruptionResume(t *testing.T) {
 				// Without words the position must stay unknown despite the draft.
 				spoken := opening
 				const last = "小熊走到了河对岸。"
-				if scene == "long" {
+				if scene == "extended" {
+					spoken += strings.Repeat("森林里飘起了雪花。", 150) + last
+				} else if scene == "long" {
 					spoken += strings.Repeat("森林里飘起了雪花。", 70) + last
 				}
 				story := echoOutput(t, r, spoken+unplayed, 4)
@@ -149,7 +151,7 @@ func TestStoryInterruptionResume(t *testing.T) {
 						if strings.Contains(prompt, unplayed) || strings.Contains(prompt, "电视里说打折了") || strings.Contains(prompt, opening) != (scene != "unknown") {
 							t.Errorf("wrong played story at %s", step)
 						}
-						if scene == "long" && !strings.Contains(prompt, last) {
+						if (scene == "long" || scene == "extended") && !strings.Contains(prompt, last) {
 							t.Errorf("lost the end of the played story at %s", step)
 						}
 						if step == "resume" && (!strings.Contains(prompt, question) || !strings.Contains(prompt, answer)) {
@@ -169,6 +171,9 @@ func TestStoryInterruptionResume(t *testing.T) {
 					t.Fatal(err)
 				}
 				got := memoryContext(t, memorySession(t, server, memoryDeviceA))
+				if (scene == "long" || scene == "extended") && !strings.Contains(got, last) {
+					t.Error("lost last played words after reconnect")
+				}
 				if strings.Contains(got, unplayed) || strings.Contains(got, "电视里说打折了") || strings.Contains(got, opening) != (scene != "unknown") || !strings.Contains(got, answer) {
 					t.Error("incorrect cross-session playback evidence")
 				}
@@ -273,4 +278,65 @@ func TestStoryAfterPrivateTurns(t *testing.T) {
 			t.Errorf("expected only the ordinary story in playback history, got IDs %v", ids)
 		}
 	})
+}
+
+func TestStoryReconnectedSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		size, limit int
+		turnsAfter  int
+	}{
+		{"recentExact", 1024, 1024, 0},
+		{"recentOver", 1025, 1024, 0},
+		{"olderExact", 180, 180, 8},
+		{"olderOver", 181, 180, 8},
+		{"olderTwice", 1300, 180, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := memoryServer(t, t.TempDir())
+			old := memorySession(t, server, memoryDeviceA)
+			const start, end = "小熊推门", "到达河岸"
+			middle := tc.size - len([]rune(start+end))
+			story := start + strings.Repeat("雪", middle/2) + strings.Repeat("河", middle-middle/2) + end
+			rememberedTurn(old, "讲个故事", story, true)
+			for range tc.turnsAfter {
+				rememberedTurn(old, "没选中的插问", "插问回复", true)
+			}
+			if err := old.checkpointMemory(); err != nil {
+				t.Fatal(err)
+			}
+
+			s := memorySession(t, server, memoryDeviceA)
+			provider := memorySelectionProvider(t, `{"intent":"continue","indices":[0]}`, "", nil, nil)
+			defer provider.Close()
+			s.cfg.URL = "ws" + strings.TrimPrefix(provider.URL, "http")
+			rt := rememberedTurn(s, "继续上次的故事", "", false)
+			raw, err := s.selectMemoryContext(rt, "{}", rt.turn.User)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct {
+				Prior struct {
+					Selected []memoryTurn `json:"selected_excerpts"`
+				} `json:"prior_session_memory"`
+			}
+			if err := json.Unmarshal([]byte(raw), &result); err != nil || len(result.Prior.Selected) != 1 {
+				t.Fatalf("expected just the selected story, err=%v", err)
+			}
+			got := result.Prior.Selected[0].Assistant
+			if len([]rune(got)) != tc.limit || !strings.HasPrefix(got, start) || !strings.HasSuffix(got, end) {
+				t.Fatalf("story lost its opening, ending or size after selection (%d runes)", len([]rune(got)))
+			}
+			if tc.size == tc.limit && got != story {
+				t.Error("story changed at the exact limit")
+			}
+			if tc.size > tc.limit {
+				head, tail, ok := strings.Cut(got, "…")
+				if !ok || !strings.HasPrefix(story, head) || !strings.HasSuffix(story, tail) ||
+					min(len([]rune(head)), len([]rune(tail))) < tc.limit/2-1 {
+					t.Error("expected balanced excerpts of the played story separated by one omission marker")
+				}
+			}
+		})
+	}
 }

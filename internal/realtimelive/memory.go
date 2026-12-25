@@ -50,13 +50,24 @@ func clipMemory(text string, limit int) string {
 	return text
 }
 
+// Keep both the opening and the last confirmed words when resuming a story.
+func clipSpokenMemory(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	head := (limit - 1) / 2
+	tail := limit - 1 - head
+	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
+}
+
 func boundedMemory(turns []memoryTurn, now time.Time) []memoryTurn {
 	result := []memoryTurn{}
 	for _, turn := range turns {
 		if turn.At.IsZero() || !turn.At.After(now.Add(-memoryRetention)) || turn.At.After(now) || len(turn.SessionID) != 32 || turn.TurnID < 1 {
 			continue
 		}
-		turn.User, turn.Assistant = clipMemory(turn.User, 512), clipMemory(turn.Assistant, 1024)
+		turn.User, turn.Assistant = clipMemory(turn.User, 512), clipSpokenMemory(turn.Assistant, 1024)
 		if strings.TrimSpace(turn.User) == "" && strings.TrimSpace(turn.Assistant) == "" {
 			continue
 		}
@@ -382,7 +393,7 @@ func (s *Session) projectedMemoryLocked() (excerpts, recent []memoryTurn) {
 		recent = append([]memoryTurn{turns[i]}, recent...)
 	}
 	for _, turn := range turns[max(0, start-6):start] {
-		turn.User, turn.Assistant = clipMemory(turn.User, 100), clipMemory(turn.Assistant, 180)
+		turn.User, turn.Assistant = clipMemory(turn.User, 100), clipSpokenMemory(turn.Assistant, 180)
 		excerpts = append(excerpts, turn)
 	}
 	return
