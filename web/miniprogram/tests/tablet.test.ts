@@ -1174,14 +1174,19 @@ test("conflicting EXIF orientation asks for a retake before homework upload", as
   p.takeHomework();
   await capture();
   assert.match(p.data.homeworkNote, /方向.*重拍/);
-  assert.equal(p.data.homeworkPhoto, "");
   assert.ok(removed.includes("wxfile://camera.jpg"));
   assert.equal(exports.length, 0);
+  connect();
+  respond(empty);
   await p.checkHomework();
-  assert.equal(requests.length, 0);
+  assert.equal(requests.length, 0, "conflicting photo uploaded after connection");
+  assert.equal(p.data.homeworkPhoto, "");
+  assert.equal(p.data.homeworkDraft, false);
+  assert.equal(p.data.homeworkCheck, "");
 
   state.input = jpegWithExif([[6], []]);
   p.takeHomework();
+  listeners.Stop({});
   await capture();
   assert.deepEqual(exports[0].canvas.drawing.matrix, [0, 1, -1, 0, 1920, 0]);
   connect();
