@@ -337,7 +337,11 @@ export class Homework {
       }
       const data = response?.data;
       const next = status === 200 && progress(data, action, current);
-      if (!next) {
+      // Older results can omit the marker. A damaged one also breaks the
+      // draft's link to the original photo, even after a later voice change.
+      const damagedMarker = next && (next.status === "ready" || next.status === "retake") &&
+        data.photo_id !== undefined && !next.photo_id;
+      if (!next || damagedMarker) {
         // A rejected revision can race a spoken correction. Only a GET
         // may follow, never a retry of the upload or an uncertain write.
         if (status === 409 && typeof action === "object" && this.draft?.revision && this.current?.photo_id) {
@@ -347,6 +351,7 @@ export class Homework {
         }
         this.current = undefined;
         if (action !== "read" || !this.draft) this.discardPhoto();
+        else if (damagedMarker && this.draft.revision) this.draft.verified = null;
         if (action === "read") this.render("没查到最新进度，请先刷新，再问作业。");
         else this.render(status === 409 ? "题目已更新，请刷新后再操作。" : status === 413 ? "照片太大，请刷新后重拍。" : uncertain);
       } else {

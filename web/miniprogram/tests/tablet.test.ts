@@ -1899,6 +1899,67 @@ test("photo POST after a spoken change cannot carry the old oral answer", async 
   assert.equal(requests.length, 0);
 });
 
+for (const outcome of [
+  { status: "ready", verdict: "correct", hint: "验算一下" },
+  { status: "retake", verdict: "insufficient", clarification: "请补充数量" },
+]) {
+  for (const stage of ["upload", "read"]) {
+    test("graded receipt rejects damaged photo marker: " + stage + " " + outcome.status, async t => {
+      const { p, capture, connect, removed } = homeworkPage(t);
+      p.takeHomework();
+      await capture();
+      connect();
+      respond(empty);
+      const photo = p.data.homeworkPhoto;
+      await p.checkHomework();
+      const sent = uploaded(requests[0]);
+      if (stage === "read") {
+        respond(sent);
+        p.refreshHomework();
+        assert.equal(requests[0].method, "GET");
+      }
+      respond({ ...sent, ...outcome, photo_id: null });
+      assert.equal(p.data.homeworkStatus, "", "damaged marker accepted a judgment");
+      assert.doesNotMatch(p.data.homeworkNote, /做对了|验算|补充数量/);
+      assert.match(p.data.homeworkNote, /刷新/);
+      assert.equal(p.data.homeworkPhoto, "");
+      assert.ok(removed.includes(photo));
+      t.mock.timers.tick(5000);
+      await p.checkHomework();
+      assert.equal(requests.length, 0, "no automatic retry");
+      for (const photo_id of ["", 123, "c".repeat(31), "C".repeat(32), "x".repeat(32)]) {
+        p.refreshHomework();
+        assert.deepEqual(requests.map(r => r.method), ["GET"]);
+        respond({ ...sent, ...outcome, photo_id });
+        assert.equal(p.data.homeworkStatus, "", "malformed marker accepted a judgment");
+      }
+      for (const photo_id of [sent.photo_id, undefined]) {
+        p.refreshHomework();
+        assert.deepEqual(requests.map(r => r.method), ["GET"]);
+        respond({ ...sent, ...outcome, photo_id });
+        assert.equal(p.data.homeworkStatus, outcome.status, "valid or legacy receipt rejected");
+        assert.equal(p.data.homeworkPhoto, "");
+      }
+    });
+  }
+}
+
+test("graded receipt with damaged photo marker cannot revive a revision draft", async t => {
+  const { p } = await revisionDraft(t);
+  const photo = p.data.homeworkPhoto;
+  changed();
+  respond({ ...result, photo_id: "bad" });
+  assert.equal(p.data.homeworkPhoto, photo, "do not discard an unsent photo");
+  assert.equal(p.data.homeworkDraft, true);
+  assert.equal(p.data.homeworkRetry, false, "do not reuse a conflicting draft");
+  assert.equal(p.data.homeworkStatus, "", "damaged marker confirmed the original");
+  changed();
+  respond(spokenUpdate);
+  await p.checkHomework();
+  assert.equal(p.data.homeworkCheck, "");
+  assert.equal(requests.length, 0);
+});
+
 test("photo POST accepts an explicit false oral condition", async t => {
   const { p, capture, connect } = homeworkPage(t);
   p.takeHomework();
