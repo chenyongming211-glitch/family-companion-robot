@@ -260,9 +260,17 @@ func TestHomeworkGuidanceMaterial(t *testing.T) {
 	}
 }
 
-// A second capture has a new input ID even if it contains the exact same
-// spoken work. An ambiguous provider outcome must not turn that into a retry.
+// A new capture ID does not make an unchanged answer a retry request.
 func TestHomeworkRepeatedAnswerAfterUnknown(t *testing.T) {
+	checkRepeatedAnswer(t, homework.Unknown, homework.ErrVisionUnknown, "没有自动重试")
+}
+
+func TestHomeworkRepeatedAnswerAfterFailure(t *testing.T) {
+	checkRepeatedAnswer(t, homework.Failed, homework.ErrVisionFailed, "请按刚才的材料再检查一次")
+}
+
+func checkRepeatedAnswer(t *testing.T, status string, failure error, guidance string) {
+	t.Helper()
 	for _, terminal := range []string{"mac", "tablet"} {
 		const both = "private-题目是四组，我改成每组六支了"
 		for _, tc := range []struct{ kind, text, source, nextKind, nextText string }{
@@ -278,7 +286,7 @@ func TestHomeworkRepeatedAnswerAfterUnknown(t *testing.T) {
 					attempts.Add(1)
 					a, err := analyze(ctx, s, scope, ref)
 					if ref.Version == 2 {
-						return homework.Analysis{}, homework.ErrVisionUnknown
+						return homework.Analysis{}, failure
 					}
 					return a, err
 				}
@@ -288,24 +296,25 @@ func TestHomeworkRepeatedAnswerAfterUnknown(t *testing.T) {
 				panel := h.revision("edit", tc.text, tc.kind)
 				call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
 				call.result <- homework.Analysis{}
-				h.waitStatus(homework.Unknown)
+				h.waitStatus(status)
 
 				h.ask("same-again", tc.text)
 				h.classify(tc.text, tc.kind)
 				h.waitInputRetired()
 				current, err := h.service().store.Current(h.scope)
-				if err != nil || current.Ref != call.ref || current.Status != homework.Unknown || attempts.Load() != 2 {
-					t.Fatal("repeated spoken work started another check after unknown result")
+				if err != nil || current.Ref != call.ref || current.Status != status || attempts.Load() != 2 {
+					t.Fatalf("repeated spoken work started another check after %s result", status)
 				}
 				req, data := h.nextRequest()
 				prompt := req.settings["instructions"].(string)
-				if len(data) != 2 || data["intent"] != "progress" || data["status"] != homework.Unknown ||
-					!strings.Contains(prompt, "没有自动重试") || !strings.Contains(prompt, "检查的是「"+tc.source+"」") ||
+				if len(data) != 2 || data["intent"] != "progress" || data["status"] != status ||
+					!strings.Contains(prompt, guidance) || !strings.Contains(prompt, "检查的是「"+tc.source+"」") ||
 					strings.Contains(prompt, "private-") || req.settings["tools"] != nil {
 					t.Fatal("repeat must only report the unresolved status and material source")
 				}
 				h.play(req.upstream)
-				if h.waitStatus(homework.Unknown)["ref"] != panel["ref"] || len(h.calls) != 0 {
+				after := h.waitStatus(status)
+				if after["ref"] != panel["ref"] || len(h.calls) != 0 || (after["voice_retry"] == true) != (status == homework.Failed) {
 					t.Fatal("status reply changed the worksheet")
 				}
 

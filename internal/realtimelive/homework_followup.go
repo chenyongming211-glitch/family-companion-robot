@@ -278,7 +278,7 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 	// A late transcript must not replace the first hint with a repeat.
 	if current.OralAnswer != "" && text == current.OralAnswer &&
 		(intent == homework.OralAnswer || (intent == homework.OralBoth && text == current.OralCondition)) {
-		if current.Status == homework.Unknown {
+		if current.Status == homework.Unknown || current.Status == homework.Failed {
 			intent = "progress"
 		} else if !p.homeworkPending && (current.Status == homework.Ready || current.Status == homework.Retake) {
 			intent = "repeat"
