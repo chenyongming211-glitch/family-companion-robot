@@ -94,6 +94,18 @@ go test -race -count=3 -run '^TestMacFeatureRollback$' ./internal/realtimelive
 | 清除后重连不恢复已删内容，撤权后旧绑定和其他家庭都无法访问，重新授权后普通聊天可用 | 家庭授权与记忆 | 未测 | 暂缓 |
 | 前台联网播报一次，取消后不播，重启不重复，离线不可标成功。另记锁屏、退出后的表现 | 提醒与客户端 | 未测 | 暂缓 |
 
+### 合成题图包
+
+本机目录 `artifacts/xiaoman-worksheets-20261226/` 存放 15 张合成 PNG 和 `SHA256SUMS`，均未入库。图像取自 `2e3f7b1` 的判题测试，在云端临时导出后逐张核对过摘要。可在题图目录运行 `shasum -a 256 -c SHA256SUMS` 复核。
+
+| 文件 | 张数 | 用途 |
+| --- | --- | --- |
+| `carry`、`borrow`、`double` 各配 `-clear.png`、`-wrong.png`、`-obscured.png` | 9 | 依次为下表三道算式。分别对照正答、错答、遮住第二个数。口述改答沿用错答图 |
+| `carry-upright.png`、`carry-tilted.png`、`carry-perspective.png`、`carry-masked.png` | 4 | 同一错答图的[角度与遮挡对照](2026-12-17-xiaoman-grading-check.md#同题不同拍摄角度) |
+| `carry-covered.png`、`carry-blank.png` | 2 | [先遮住作答框，再露出空框](2026-12-17-xiaoman-grading-check.md#空白作答区和遮挡对照)。只在空框图上口述 53，再改成 63 |
+
+Mac 从「一起看题」选取 PNG。平板实测恢复后，小程序用后置摄像头拍摄同一张图的打印件。分别记录文件名、取图方式、画面是否清楚和判题结果。拍摄会引入角度、光照等差异，两端只对照题目内容。合成图不计入真实手写、模糊和孩子独立使用的样本数。
+
 ### 同题对照
 
 按[判题复核步骤](2026-12-17-xiaoman-grading-check.md)使用相同非敏感题图，先正拍，再拍斜角作对照。两端均按照片方向标记扶正，尚无透视矫正。当前使用已有视觉模型，未接入专用教育批改接口。遮住第二个数时必须追问，不得猜答案。
