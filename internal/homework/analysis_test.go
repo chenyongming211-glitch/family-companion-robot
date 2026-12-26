@@ -37,18 +37,32 @@ func TestAnalysisVerdicts(t *testing.T) {
 	}
 }
 
+func TestAnalysisPreservesReadableText(t *testing.T) {
+	content := strings.NewReplacer(
+		"24 ÷ 4 = 6", `  \ud835\udfd4  `,
+		"总数 24 支，4 组，各 6 支", "≤",
+		"答对了！能说说 4 代表什么吗？", `e\u0301\n再看\u200b一遍`,
+	).Replace(correctPaper)
+	got, err := parseAnalysis(content)
+	if err != nil || got.Answer != "𝟔" || got.KeyFacts != "≤" || got.Hint != "e\u0301\n再看\u200b一遍" {
+		t.Fatalf("readable text changed: %+v, %v", got, err)
+	}
+}
+
 func TestAnalysisKeyFactsList(t *testing.T) {
 	withFacts := func(jsonFacts string) string {
 		return strings.Replace(correctPaper, `"总数 24 支，4 组，各 6 支"`, jsonFacts, 1)
 	}
-	content := withFacts(`["总铅笔数为24支"," 平均分给4组 ","学生写出算式24÷4=6并标注单位‘支’"]`)
+	content := withFacts(`["总铅笔数为24支"," 平均\u200b分给4组 ","学生写出算式24÷4=6并标注单位‘支’"]`)
 	got, err := parseAnalysis(content)
-	if err != nil || got.KeyFacts != "总铅笔数为24支；平均分给4组；学生写出算式24÷4=6并标注单位‘支’" {
+	if err != nil || got.KeyFacts != "总铅笔数为24支；平均\u200b分给4组；学生写出算式24÷4=6并标注单位‘支’" {
 		t.Fatalf("expected key facts in order, got %q, %v", got.KeyFacts, err)
 	}
 	for name, content := range map[string]string{
 		"empty":           withFacts("[]"),
 		"blank":           withFacts(`["24 支", "　"]`),
+		"invisible":       withFacts(`["\u200b", "\u200e"]`),
+		"invisible_item":  withFacts(`["24 支", "\u200b"]`),
 		"null":            withFacts(`["24 支", null]`),
 		"number":          withFacts(`["24 支", 4]`),
 		"nested":          withFacts(`["24 支", ["4 组"]]`),
@@ -82,6 +96,14 @@ func TestAnalysisRejectsIncompleteOrConflictingJudgment(t *testing.T) {
 		"null_field":                     replace(`"clarification":""`, `"clarification":null`),
 		"excessive":                      replace("答对了", strings.Repeat("字", 1025)),
 		"invalid_utf8":                   replace("答对了", "\xff"),
+		"invisible_problem":              replace("24 支铅笔平均分给 4 组，每组几支？", "\u200e"),
+		"invisible_answer":               replace("24 ÷ 4 = 6", "\u200b"),
+		"invisible_key_facts":            replace("总数 24 支，4 组，各 6 支", "\ufeff"),
+		"control_reason":                 replace("6 × 4 = 24，符合平均分。", `\u0000`),
+		"invisible_hint":                 replace("答对了！能说说 4 代表什么吗？", "\u200b　\u2060"),
+		"invisible_question":             strings.Replace(insufficient, `"clarification":""`, `"clarification":"\u200b"`, 1),
+		"replacement_in_answer":          replace("24 ÷ 4 = 6", "2\ufffd4"),
+		"unpaired_surrogate":             replace("24 ÷ 4 = 6", `2\ud8004`),
 		"no_problem":                     replace("24 支铅笔平均分给 4 组，每组几支？", "　"),
 		"no_answer":                      replace("24 ÷ 4 = 6", ""),
 		"no_key_facts":                   replace("总数 24 支，4 组，各 6 支", ""),

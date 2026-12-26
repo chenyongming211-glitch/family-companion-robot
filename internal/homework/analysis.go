@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -89,7 +90,7 @@ func analysisField(dec *json.Decoder, name string) (string, bool) {
 	var facts []string
 	for dec.More() {
 		var fact string
-		if len(facts) >= 32 || dec.Decode(&fact) != nil || strings.TrimSpace(fact) == "" {
+		if len(facts) >= 32 || dec.Decode(&fact) != nil || !readableAnalysisText(fact) {
 			return "", false
 		}
 		facts = append(facts, strings.TrimSpace(fact))
@@ -98,7 +99,26 @@ func analysisField(dec *json.Decoder, name string) (string, bool) {
 	return strings.Join(facts, "；"), err == nil && end == json.Delim(']') && len(facts) != 0
 }
 
+func readableAnalysisText(text string) bool {
+	visible := false
+	for _, r := range text {
+		// Both malformed UTF-8 and unpaired JSON surrogates yield RuneError.
+		if r == utf8.RuneError {
+			return false
+		}
+		if !unicode.IsSpace(r) && !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) {
+			visible = true
+		}
+	}
+	return visible
+}
+
 func (a Analysis) valid() bool {
+	for _, text := range []string{a.Problem, a.Answer, a.KeyFacts, a.Reason, a.Hint, a.Clarification} {
+		if text != "" && !readableAnalysisText(text) {
+			return false
+		}
+	}
 	if a.Reason == "" {
 		return false
 	}

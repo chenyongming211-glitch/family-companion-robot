@@ -219,6 +219,8 @@ func TestVisionFailureNoRetry(t *testing.T) {
 		{"no_choices", 200, "{}", ErrInvalidAnalysis},
 		{"malformed", 200, "private", ErrInvalidAnalysis},
 		{"bad_content", 200, visionBody("private"), ErrInvalidAnalysis},
+		{"invisible_answer", 200, visionBody(strings.Replace(correctPaper, "24 ÷ 4 = 6", "\u200b", 1)), ErrInvalidAnalysis},
+		{"unpaired_surrogate", 200, visionBody(strings.Replace(correctPaper, "24 ÷ 4 = 6", `2\udc004`, 1)), ErrInvalidAnalysis},
 		{"trailing", 200, valid + "{}", ErrInvalidAnalysis},
 		{"excessive", 200, valid + strings.Repeat(" ", 64<<10), ErrInvalidAnalysis},
 		{"truncated", 200, strings.Replace(valid, `"stop"`, `"length"`, 1), ErrInvalidAnalysis},
