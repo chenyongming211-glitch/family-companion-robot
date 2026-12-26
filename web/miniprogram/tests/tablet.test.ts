@@ -769,6 +769,52 @@ function homeworkPage(t: any) {
   return { p, shots, removed, capture, connect, ...files };
 }
 
+const receiptPath = process.env.XIAOMAN_TABLET_RECEIPTS;
+if (receiptPath) test("Go tablet homework receipts", async t => {
+  assert.ok(useDist);
+  const receipts = JSON.parse(readFileSync(receiptPath, "utf8"));
+  assert.ok(Array.isArray(receipts) && receipts.length === 7);
+  const { p, capture, connect, removed } = homeworkPage(t);
+  p.takeHomework();
+  await capture();
+  const photo = p.data.homeworkPhoto;
+  assert.ok(photo);
+  const reply = (method: string, status: string) => {
+    assert.deepEqual(requests.map(r => [r.method, r.url]), [[method, homeworkUrl]]);
+    respond(receipts.shift());
+    assert.equal(requests.length, 0);
+    assert.equal(p.data.homeworkStatus, status);
+    assert.equal(p.data.homeworkPhoto, photo);
+    assert.ok(!removed.includes(photo));
+  };
+  connect();
+  reply("GET", "empty");
+  // Match hwTask and hwFirst independently of the server's receipts.
+  const taskID = "c3bd0b43-e6ff-4b11-9b88-000000000001";
+  const requestID = "c3bd0b43-e6ff-4b11-9b88-000000000002";
+  t.mock.method(platform, "getRandomValues", ({ success }: any) => {
+    const bytes = Buffer.from((taskID + requestID).replaceAll("-", ""), "hex");
+    success({ randomValues: Uint8Array.from(bytes).buffer });
+  });
+  await p.checkHomework();
+  assert.equal(requests[0].header["X-Homework-Task"], taskID);
+  assert.equal(requests[0].header["X-Homework-Request"], requestID);
+  for (const [index, note] of [
+    "再检查一下（照片上的答案）\n想想总数",
+    "做对了（你说的答案）\n结果正确",
+    "再检查一下（你说的答案）\n再看一看组数",
+  ].entries()) {
+    if (index) changed();
+    reply(index ? "GET" : "POST", "pending");
+    assert.match(p.data.homeworkNote, index ? /^正在检查你说的答案/ : /^正在检查题图/);
+    t.mock.timers.tick(3000);
+    reply("GET", "ready");
+    assert.equal(p.data.homeworkNote, note);
+  }
+  t.mock.timers.tick(6000);
+  assert.equal(requests.length, 0);
+});
+
 for (const stage of ["refresh", "retake", "upload"]) {
   test("invalidated homework reply never displays an obsolete result during " + stage, async t => {
     const { p, connect, capture } = homeworkPage(t);
