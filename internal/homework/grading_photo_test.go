@@ -29,7 +29,12 @@ func (e exercise) photo(t *testing.T, answer, view string) []byte {
 	t.Helper()
 	const unit = 12
 	line := e.problem + "=" + answer
-	sheet := image.NewRGBA(image.Rect(0, 0, (7*len(line)+6)*unit, 15*unit))
+	width := (7*len(line) + 6) * unit
+	boxed := view == "covered" || view == "blank"
+	if boxed {
+		width += 14 * unit // Reserve two digits without printing an answer.
+	}
+	sheet := image.NewRGBA(image.Rect(0, 0, width, 15*unit))
 	draw.Draw(sheet, sheet.Bounds(), image.White, image.Point{}, draw.Src)
 	ink := image.Black
 	for i, ch := range line {
@@ -49,6 +54,15 @@ func (e exercise) photo(t *testing.T, answer, view string) []byte {
 		if ch == '=' {
 			ink = image.NewUniform(color.RGBA{20, 58, 170, 255})
 		}
+	}
+	if boxed {
+		box := image.Rect(544, 32, 704, 144)
+		fill := image.White
+		if view == "covered" {
+			fill = image.NewUniform(color.Gray{145})
+		}
+		draw.Draw(sheet, box, image.Black, image.Point{}, draw.Src)
+		draw.Draw(sheet, box.Inset(8), fill, image.Point{}, draw.Src)
 	}
 	if view == "obscured" || view == "masked" {
 		// Problem format is NN+NN or NN-NN.
@@ -90,6 +104,54 @@ func angleFrame(sheet *image.RGBA, view string) *image.RGBA {
 		}
 	}
 	return frame
+}
+
+// Read the actual request, checking the printed 36+27= independently of
+// worksheetGlyphs and every pixel in the outlined answer box.
+func checkBlankPhoto(t *testing.T, view, url string) {
+	t.Helper()
+	img, err := jpeg.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(strings.TrimPrefix(url, "data:image/jpeg;base64,"))))
+	if err != nil || img.Bounds() != image.Rect(0, 0, 744, 180) {
+		t.Fatalf("%s: invalid worksheet frame", view)
+	}
+	check := func(x, y, want int) {
+		r, g, b, _ := img.At(x, y).RGBA()
+		for _, channel := range []uint32{r, g, b} {
+			if d := int(channel>>8) - want; d < -25 || d > 25 {
+				t.Fatalf("%s: unexpected color at (%d,%d), want gray %d", view, x, y, want)
+			}
+		}
+	}
+	for row, line := range []string{
+		"####... .###... ....... .###... #####.. .....",
+		"....#.. #...... ..#.... #...#.. ....#.. .....",
+		"....#.. #...... ..#.... ....#.. ...#... #####",
+		".###... ####... #####.. ...#... ..#.... .....",
+		"....#.. #...#.. ..#.... ..#.... .#..... #####",
+		"....#.. #...#.. ..#.... .#..... .#..... .....",
+		"####... .###... ....... #####.. .#..... .....",
+	} {
+		for col, cell := range strings.ReplaceAll(line, " ", "") {
+			want := 255
+			if cell == '#' {
+				want = 0
+			}
+			check(54+12*col, 54+12*row, want)
+		}
+	}
+	fill := 255
+	if view == "covered" {
+		fill = 145
+	}
+	for y := 32; y < 144; y++ {
+		for x := 544; x < 704; x++ {
+			if image.Pt(x, y).In(image.Rect(552, 40, 696, 136)) {
+				check(x, y, fill)
+			} else {
+				check(x, y, 0)
+			}
+		}
+	}
 }
 
 // Check the outbound JPEG independently of the renderer. Project all cell

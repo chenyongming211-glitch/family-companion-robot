@@ -16,7 +16,7 @@ import (
 var liveWorksheet string
 
 func init() {
-	flag.Func("xiaoman-live-worksheet", "billable synthetic check: carry, borrow or double, optionally suffixed with -revise, or carry-angle", func(name string) error {
+	flag.Func("xiaoman-live-worksheet", "billable synthetic check: carry, borrow or double, optionally suffixed with -revise, or carry-angle or carry-blank", func(name string) error {
 		if name == "" || liveWorksheet != "" {
 			return errors.New("select one worksheet exactly once")
 		}

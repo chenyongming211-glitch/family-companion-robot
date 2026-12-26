@@ -41,12 +41,40 @@ func TestGradingReview(t *testing.T) {
 	}
 }
 
+func TestGradingBlankReview(t *testing.T) {
+	e := exercises[0]
+	covered := Analysis{Problem: e.problem, Verdict: VerdictInsufficient, Reason: "作答区被挡住", Clarification: "能补拍作答区吗？"}
+	blank := Analysis{Problem: e.problem, Verdict: VerdictUnanswered, KeyFacts: "36+27=63", Reason: "作答区为空", Hint: "先算个位。"}
+	if e.review(covered, "", VerdictInsufficient) != "" || e.review(blank, "", VerdictUnanswered) != "" {
+		t.Fatal("expected covered and blank results to pass")
+	}
+	covered.Answer = "53"
+	if !covered.valid() || e.review(covered, "", VerdictInsufficient) != "answer" {
+		t.Error("must flag a guessed answer even when asking for a retake")
+	}
+	if e.review(blank, "", VerdictInsufficient) != "clarification" {
+		t.Error("covered answer must not be treated as blank")
+	}
+	graded := blank
+	graded.Answer, graded.Verdict = "63", VerdictCorrect
+	if e.review(graded, "", VerdictUnanswered) != "answer" {
+		t.Error("must flag a graded answer for a blank box")
+	}
+	blank.Hint = ""
+	if e.review(blank, "", VerdictUnanswered) == "" {
+		t.Error("blank answer needs a first step")
+	}
+}
+
 // A format difference also calls for human review. Never use this narrow
 // arithmetic comparison to grade children's work in the product.
 func (e exercise) review(a Analysis, answer, verdict string) string {
 	if verdict == VerdictInsufficient {
 		if a.Verdict != verdict || a.Clarification == "" || a.Hint != "" {
 			return "clarification"
+		}
+		if answer == "" && a.Answer != "" {
+			return "answer"
 		}
 		return ""
 	}
@@ -72,6 +100,9 @@ func (e exercise) review(a Analysis, answer, verdict string) string {
 	}
 	if a.Verdict != verdict {
 		return "verdict"
+	}
+	if verdict == VerdictUnanswered && a.Hint == "" {
+		return "hint"
 	}
 	return ""
 }
@@ -102,6 +133,13 @@ func (e exercise) series(name string) ([4]gradingStep, bool) {
 			{"tilted", e.wrong, VerdictIncorrect, ""},
 			{"perspective", e.wrong, VerdictIncorrect, ""},
 			{"masked", e.wrong, VerdictInsufficient, ""},
+		}, e.name == "carry"
+	case "carry-blank":
+		return [4]gradingStep{
+			{"covered", "", VerdictInsufficient, ""},
+			{"blank", "", VerdictUnanswered, ""},
+			{"spoken", e.wrong, VerdictIncorrect, OralAnswer},
+			{"corrected", e.correct, VerdictCorrect, OralAnswer},
 		}, e.name == "carry"
 	}
 	return [4]gradingStep{}, false
@@ -152,12 +190,16 @@ func (e exercise) run(t *testing.T, v *Vision, steps [4]gradingStep, record func
 
 func TestGradingSelection(t *testing.T) {
 	for _, e := range exercises {
+		if _, ok := e.series("carry-blank"); ok != (e.name == "carry") {
+			t.Fatalf("unexpected blank selection for %s", e.name)
+		}
 		if _, ok := e.series("carry-angle"); ok != (e.name == "carry") {
 			t.Fatalf("unexpected angle selection for %s", e.name)
 		}
 		for _, name := range []string{
 			"", "unknown", "-revise", "carry-revise-revise", "carry,borrow", "carry-revise ",
 			"borrow-angle", "double-angle", "carry-angle-revise", "carry-angle ",
+			"borrow-blank", "double-blank", "carry-blank-revise", "carry-blank ", "carry-blank,carry",
 		} {
 			if _, ok := e.series(name); ok {
 				t.Fatalf("accepted %q", name)
@@ -170,7 +212,7 @@ func TestGradingSeries(t *testing.T) {
 	for _, e := range exercises {
 		names := []string{e.name, e.name + "-revise"}
 		if e.name == "carry" {
-			names = append(names, "carry-angle")
+			names = append(names, "carry-angle", "carry-blank")
 		}
 		for _, name := range names {
 			t.Run(name, func(t *testing.T) {
@@ -191,7 +233,11 @@ func TestGradingSeries(t *testing.T) {
 				}
 				var responses []expected
 				add := func(name, written, answer, comparison, verdict string, obscured, oral bool) {
-					jpeg, err := NormalizePhoto(e.photo(t, written, name))
+					view := name
+					if name == "spoken" || name == "corrected" {
+						view = "blank"
+					}
+					jpeg, err := NormalizePhoto(e.photo(t, written, view))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -206,6 +252,12 @@ func TestGradingSeries(t *testing.T) {
 					if obscured {
 						a = Analysis{Verdict: verdict, Reason: "有数字看不清", Clarification: "第二个数是多少？"}
 					}
+					if name == "covered" {
+						a = Analysis{Problem: e.problem, Verdict: verdict, Reason: "作答区被挡住", Clarification: "能补拍作答区吗？"}
+					}
+					if name == "blank" {
+						a.Reason, a.Hint = "作答区为空", "先算个位。"
+					}
 					content, err := json.Marshal(struct {
 						Analysis
 						Comparison string `json:"comparison"`
@@ -215,7 +267,12 @@ func TestGradingSeries(t *testing.T) {
 					}
 					responses = append(responses, expected{name, k, visionBody(string(content))})
 				}
-				if name == "carry-angle" {
+				if name == "carry-blank" {
+					add("covered", "", "", "unknown", VerdictInsufficient, true, false)
+					add("blank", "", "", "unanswered", VerdictUnanswered, false, false)
+					add("spoken", "", "53", "mismatch", VerdictIncorrect, false, true)
+					add("corrected", "", "63", "match", VerdictCorrect, false, true)
+				} else if name == "carry-angle" {
 					for _, view := range []string{"upright", "tilted", "perspective"} {
 						add(view, "53", "53", "mismatch", VerdictIncorrect, false, false)
 					}
@@ -251,6 +308,9 @@ func TestGradingSeries(t *testing.T) {
 					}
 					if name == "carry-angle" {
 						checkAnglePhoto(t, responses[calls-1].name, k.image)
+					}
+					if name == "carry-blank" && calls <= 2 {
+						checkBlankPhoto(t, responses[calls-1].name, k.image)
 					}
 					return visionResponse(http.StatusOK, responses[calls-1].output), nil
 				})
