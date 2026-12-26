@@ -270,8 +270,15 @@ func sameOralTranscript(a, b string) bool {
 	if len(a) > len(b) {
 		a, b = b, a
 	}
-	last, _ := utf8.DecodeLastRuneInString(a)
-	return a != "" && !unicode.IsPunct(last) && b == a+"。"
+	if a == "" || b != a+"。" {
+		return false
+	}
+	last, size := utf8.DecodeLastRuneInString(a)
+	if last == '%' || last == '％' { // A numeric percentage ends in Unicode punctuation.
+		prev, _ := utf8.DecodeLastRuneInString(a[:len(a)-size])
+		return unicode.IsDigit(prev)
+	}
+	return !unicode.IsPunct(last)
 }
 
 // Serialize only the durable decision with panel mutations. A capture that

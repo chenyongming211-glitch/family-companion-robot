@@ -719,6 +719,19 @@ func TestHomeworkRepeatedAnswerDuringGrading(t *testing.T) {
 	}
 }
 
+func TestHomeworkRepeatedAnswerPercent(t *testing.T) {
+	for _, sign := range []string{"%", "％"} {
+		text := "50" + sign
+		if !sameOralTranscript(text, text+"。") || !sameOralTranscript(text+"。", text) {
+			t.Errorf("final full stop changed percentage %q", text)
+		}
+		if sameOralTranscript(text, "50。") || sameOralTranscript(text, "51"+sign+"。") ||
+			sameOralTranscript(sign, sign+"。") || sameOralTranscript("字"+sign, "字"+sign+"。") {
+			t.Errorf("ignored percentage change or punctuation after %q", sign)
+		}
+	}
+}
+
 // Each step differs from the previous one. Exercise the decision directly
 // so punctuation-only input isn't filtered out before reaching it.
 func TestHomeworkRepeatedAnswerBoundaries(t *testing.T) {
