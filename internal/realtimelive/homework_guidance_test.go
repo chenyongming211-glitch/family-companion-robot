@@ -278,7 +278,7 @@ func checkRepeatedAnswer(t *testing.T, status string, failure error, guidance st
 			{homework.OralAnswer, both, "你说的答案", homework.OralBoth, both},
 			{homework.OralBoth, both, "你说的条件和答案", homework.OralAnswer, "private-我又改成每组八支了"},
 		} {
-			t.Run(terminal+"/"+tc.kind+"/"+tc.nextKind, func(t *testing.T) {
+			runRepeatedAnswer(t, terminal+"/"+tc.kind+"/"+tc.nextKind, tc.text, func(t *testing.T, original, repeat string) {
 				h := guidanceClient(t, terminal)
 				var attempts atomic.Int32
 				analyze := h.service().analyze
@@ -293,16 +293,18 @@ func checkRepeatedAnswer(t *testing.T, status string, failure error, guidance st
 				first := h.submit(homeworkHint)
 				h.play(h.speech())
 				h.playback(homework.Played)
-				panel := h.revision("edit", tc.text, tc.kind)
+				panel := h.revision("edit", original, tc.kind)
 				call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
 				call.result <- homework.Analysis{}
 				h.waitStatus(status)
 
-				h.ask("same-again", tc.text)
-				h.classify(tc.text, tc.kind)
+				h.ask("same-again", repeat)
+				h.classify(repeat, tc.kind)
 				h.waitInputRetired()
 				current, err := h.service().store.Current(h.scope)
-				if err != nil || current.Ref != call.ref || current.Status != status || attempts.Load() != 2 {
+				if err != nil || current.Ref != call.ref || current.Status != status || attempts.Load() != 2 ||
+					current.OralAnswer != original || (tc.kind == homework.OralBoth && current.OralCondition != original) ||
+					len(current.FollowUps) != 1 || current.FollowUps[0] != repeat {
 					t.Fatalf("repeated spoken work started another check after %s result", status)
 				}
 				req, data := h.nextRequest()
@@ -320,7 +322,7 @@ func checkRepeatedAnswer(t *testing.T, status string, failure error, guidance st
 
 				next := h.revision("next", tc.nextText, tc.nextKind)
 				recheck := nextHomeworkCall(t, h.calls, next["request_id"].(string))
-				answer, condition := tc.text, current.OralCondition
+				answer, condition := original, current.OralCondition
 				if tc.nextKind != homework.Recalculate {
 					answer = tc.nextText
 				}

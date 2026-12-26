@@ -594,6 +594,17 @@ func TestHomeworkRevisionFailedAdmission(t *testing.T) {
 
 // A new input ID alone does not make the child's answer new. Once a
 // check has finished, its hint or clarification is enough for a repeat.
+func runRepeatedAnswer(t *testing.T, name, text string, check func(*testing.T, string, string)) {
+	t.Helper()
+	for _, tc := range []struct{ suffix, original, repeat string }{
+		{"exact", text, text},
+		{"add-period", text, text + "。"},
+		{"drop-period", text + "。", text},
+	} {
+		t.Run(name+"/"+tc.suffix, func(t *testing.T) { check(t, tc.original, tc.repeat) })
+	}
+}
+
 func TestHomeworkRepeatedAnswerAfterGrading(t *testing.T) {
 	const both = "private-是四组，我改成每组六支"
 	ready := homeworkHint
@@ -609,22 +620,24 @@ func TestHomeworkRepeatedAnswerAfterGrading(t *testing.T) {
 			{homework.OralAnswer, oralSix, homework.Retake, retake},
 			{homework.OralBoth, both, homework.Retake, retake},
 		} {
-			t.Run(terminal+"/"+tc.kind+"/"+tc.status, func(t *testing.T) {
+			runRepeatedAnswer(t, terminal+"/"+tc.kind+"/"+tc.status, tc.text, func(t *testing.T, original, repeat string) {
 				h := guidanceClient(t, terminal)
 				first := h.submit(homeworkHint)
 				h.play(h.speech())
 				h.playback(homework.Played)
-				panel := h.revision("answer", tc.text, tc.kind)
+				panel := h.revision("answer", original, tc.kind)
 				call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
 				call.result <- tc.answer
 				h.play(h.expectSpeech(tc.answer.Clarification))
 				h.playback(homework.Played)
 
-				h.ask("same", tc.text)
-				h.classify(tc.text, tc.kind)
+				h.ask("same", repeat)
+				h.classify(repeat, tc.kind)
 				h.waitInputRetired()
 				task, err := h.service().store.Current(h.scope)
-				if err != nil || task.Ref != call.ref || task.Analysis != tc.answer || task.Playback != homework.Played {
+				if err != nil || task.Ref != call.ref || task.Analysis != tc.answer || task.Playback != homework.Played ||
+					task.OralAnswer != original || (tc.kind == homework.OralBoth && task.OralCondition != original) ||
+					len(task.FollowUps) != 1 || task.FollowUps[0] != repeat {
 					t.Fatal("same spoken answer replaced a completed check")
 				}
 				ws, data := h.privateReply()
@@ -657,31 +670,98 @@ func TestHomeworkRepeatedAnswerAfterGrading(t *testing.T) {
 	}
 }
 
-// Capture began before grading finished. A late transcript must leave the
-// one automatic hint in charge, even when it repeats the same answer.
+// Capture began before grading finished. Even if the result wins the race
+// with transcription, the one automatic hint must stay in charge.
 func TestHomeworkRepeatedAnswerDuringGrading(t *testing.T) {
+	const both = "private-是四组，我改成每组六支"
 	for _, terminal := range []string{"mac", "tablet"} {
-		t.Run(terminal, func(t *testing.T) {
-			h := guidanceClient(t, terminal)
-			h.submit(homeworkHint)
-			h.play(h.speech())
-			h.playback(homework.Played)
-			panel := h.revision("answer", oralSix, homework.OralAnswer)
-			call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
-			h.capture("during")
-			call.result <- homeworkHint
-			h.waitStatus(homework.Ready)
-			h.final("during", oralSix)
-			h.classify(oralSix, homework.OralAnswer)
-			if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,homework_idle" {
-				t.Fatal("late transcript took over the first hint")
-			}
-			h.play(h.speech())
-			if task := h.playback(homework.Played); task.Ref != call.ref || len(task.FollowUps) != 0 || len(h.calls) != 0 {
-				t.Fatal("late transcript added a follow-up or another check")
-			}
-			h.disconnect()
-			h.noPrivateRecords()
-		})
+		for _, tc := range []struct {
+			kind, text, timing string
+		}{
+			{homework.OralAnswer, oralSix, "pending"},
+			{homework.OralBoth, both, "pending"},
+			{homework.OralAnswer, oralSix, "late"},
+			{homework.OralBoth, both, "late"},
+		} {
+			runRepeatedAnswer(t, terminal+"/"+tc.kind+"/"+tc.timing, tc.text, func(t *testing.T, original, repeat string) {
+				h := guidanceClient(t, terminal)
+				h.submit(homeworkHint)
+				h.play(h.speech())
+				h.playback(homework.Played)
+				panel := h.revision("answer", original, tc.kind)
+				call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+				h.capture("during")
+				if tc.timing == "late" {
+					call.result <- homeworkHint
+					h.waitStatus(homework.Ready)
+				}
+				h.final("during", repeat)
+				h.classify(repeat, tc.kind)
+				if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,homework_idle" {
+					t.Fatal("repeat took over the first hint")
+				}
+				if tc.timing == "pending" {
+					if call.ctx.Err() != nil {
+						t.Fatal("repeat cancelled the ongoing check")
+					}
+					call.result <- homeworkHint
+				}
+				h.play(h.speech())
+				task := h.playback(homework.Played)
+				if task.Ref != call.ref || len(task.FollowUps) != 0 || len(h.calls) != 0 ||
+					task.OralAnswer != original || (tc.kind == homework.OralBoth && task.OralCondition != original) {
+					t.Fatal("repeat changed material, added a follow-up or started another check")
+				}
+				h.disconnect()
+				h.noPrivateRecords()
+			})
+		}
 	}
+}
+
+// Each step differs from the previous one. Exercise the decision directly
+// so punctuation-only input isn't filtered out before reaching it.
+func TestHomeworkRepeatedAnswerBoundaries(t *testing.T) {
+	h := guidanceClient(t, "mac")
+	h.do(h.request("POST", "/homework", ""), 200)
+	call := nextHomeworkCall(t, h.calls, hwFirst)
+	for _, tc := range []struct{ kind, text string }{
+		{homework.OralAnswer, "。"},
+		{homework.OralBoth, "。"}, // Previously no condition.
+		{homework.OralAnswer, "6"},
+		{homework.OralAnswer, "6."},
+		{homework.OralAnswer, "6.5"},
+		{homework.OralAnswer, "65"},
+		{homework.OralAnswer, "65支"},
+		{homework.OralAnswer, "66支"},
+		{homework.OralAnswer, "66支？"},
+		{homework.OralAnswer, "66支？。"},
+		{homework.OralAnswer, "66支。"},
+		{homework.OralAnswer, "66支。。"},
+		{homework.OralAnswer, "66。支。"},
+		{homework.OralAnswer, "66支。"},
+		{homework.OralBoth, "66支"}, // Same answer, different condition.
+		{homework.OralCondition, "66支。"},
+	} {
+		p := &pendingInput{homework: h.session.homeworkTopic.Load()}
+		p.homeworkPending = true
+		reply, err := h.session.resolveHomework(t.Context(), p, tc.kind, tc.text)
+		if err != nil || reply == nil || !reply.changed || call.ctx.Err() == nil {
+			t.Fatalf("lost a distinct revision %s %q: %v", tc.kind, tc.text, err)
+		}
+		call.result <- homeworkHint
+		call = nextHomeworkCall(t, h.calls, reply.topic.ref.RequestID)
+	}
+	// The answer and condition can have different original punctuation.
+	p := &pendingInput{homework: h.session.homeworkTopic.Load()}
+	reply, err := h.session.resolveHomework(t.Context(), p, homework.OralBoth, "66支。")
+	if err != nil || reply == nil || reply.changed || !reply.silent || call.ctx.Err() != nil {
+		t.Fatal("combined repeat replaced separately stored material")
+	}
+	call.result <- homeworkHint
+	h.play(h.speech())
+	if task := h.playback(homework.Played); task.OralAnswer != "66支" || task.OralCondition != "66支。" {
+		t.Fatal("repeat rewrote the original punctuation")
+	}
+	h.disconnect()
 }

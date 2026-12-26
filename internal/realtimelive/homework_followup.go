@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"familyrobot/internal/homework"
@@ -261,6 +262,18 @@ func (s *Session) failedHomeworkMutationLocked(ctx context.Context, t *homeworkT
 	return nil, cause
 }
 
+// Transcription may add one Chinese full stop after the spoken material.
+func sameOralTranscript(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	last, _ := utf8.DecodeLastRuneInString(a)
+	return a != "" && !unicode.IsPunct(last) && b == a+"。"
+}
+
 // Serialize only the durable decision with panel mutations. A capture that
 // started on another version can neither cancel this one nor ask it a question.
 func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, text string) (*homeworkReply, error) {
@@ -276,8 +289,9 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 		intent = "repeat" // No new material to resolve a known ambiguity.
 	}
 	// A late transcript must not replace the first hint with a repeat.
-	if current.OralAnswer != "" && text == current.OralAnswer &&
-		(intent == homework.OralAnswer || (intent == homework.OralBoth && text == current.OralCondition)) {
+	repeated := current.OralAnswer != "" && sameOralTranscript(text, current.OralAnswer) &&
+		(intent == homework.OralAnswer || (intent == homework.OralBoth && sameOralTranscript(text, current.OralCondition)))
+	if repeated {
 		if current.Status == homework.Unknown || current.Status == homework.Failed {
 			intent = "progress"
 		} else if !p.homeworkPending && (current.Status == homework.Ready || current.Status == homework.Retake) {
@@ -307,7 +321,11 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 		return r, nil
 	case homework.OralAnswer, homework.OralCondition, homework.OralBoth, homework.Recalculate:
 		req := homework.Submission{TaskID: t.ref.TaskID, RequestID: homeworkRequestID(), Base: t.ref, Revision: intent, WasPending: p.homeworkPending}
-		if intent != homework.Recalculate {
+		if repeated && (current.Status == homework.Pending || p.homeworkPending) {
+			// Reuse both originals. The store coalesces unchanged pending
+			// material even if grading finishes between the read and admission.
+			req.Revision, req.WasPending = homework.Recalculate, true
+		} else if intent != homework.Recalculate {
 			req.Question = text
 		}
 		next, err := h.accept(ctx, s, t.scope, req)
