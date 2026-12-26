@@ -641,8 +641,11 @@ func TestHomeworkRepeatedAnswerAfterGrading(t *testing.T) {
 					task.OralAnswer != original || (tc.kind == homework.OralBoth && task.OralCondition != original) {
 					t.Fatalf("could not verify the original completed check after a repeat: %v", err)
 				}
-				if len(task.FollowUps) != 1 || task.FollowUps[0] != recorded {
-					t.Fatalf("expected one matching follow-up after %s, got %d entries", tc.status, len(task.FollowUps))
+				if len(task.FollowUps) != 1 {
+					t.Fatalf("expected one follow-up after %s, got %d entries", tc.status, len(task.FollowUps))
+				}
+				if task.FollowUps[0] != recorded {
+					t.Fatalf("saved follow-up content mismatch after %s", tc.status)
 				}
 				ws, data := h.privateReply()
 				if len(data) != 2 || data["verdict"] != tc.answer.Verdict ||

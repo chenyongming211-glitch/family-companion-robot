@@ -306,8 +306,11 @@ func checkRepeatedAnswer(t *testing.T, status string, failure error, guidance st
 					current.OralAnswer != original || (tc.kind == homework.OralBoth && current.OralCondition != original) {
 					t.Fatalf("could not verify the original %s check after a repeat: %v", status, err)
 				}
-				if len(current.FollowUps) != 1 || current.FollowUps[0] != recorded {
-					t.Fatalf("expected one matching follow-up after %s, got %d entries", status, len(current.FollowUps))
+				if len(current.FollowUps) != 1 {
+					t.Fatalf("expected one follow-up after %s, got %d entries", status, len(current.FollowUps))
+				}
+				if current.FollowUps[0] != recorded {
+					t.Fatalf("saved follow-up content mismatch after %s", status)
 				}
 				req, data := h.nextRequest()
 				prompt := req.settings["instructions"].(string)
