@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -149,6 +150,96 @@ func TestStoreRestore(t *testing.T) {
 	got, err := s.Current(b)
 	if err != nil || got.Analysis.Answer != "6" {
 		t.Fatal("lost saved result")
+	}
+}
+
+func TestStoreRestoreAnalysis(t *testing.T) {
+	blank := result("")
+	blank.Verdict = VerdictUnanswered
+	retake := Analysis{Verdict: VerdictInsufficient, Reason: "看不清", Clarification: "请补拍"}
+	broken := retake
+	broken.Clarification = "请补\ufffd拍"
+	for _, tc := range []struct {
+		name, status, playback, revision string
+		analysis                         Analysis
+		want                             string
+	}{
+		{"invisible answer", Ready, waiting, OralCondition, result("\u200b"), Failed},
+		{"broken clarification", Retake, claimed, OralCondition, broken, Failed},
+		{"ready needs photo", Ready, Started, OralCondition, retake, Failed},
+		{"retake has answer", Retake, Played, OralCondition, result("6"), Failed},
+		{"ignored oral answer", Ready, waiting, OralBoth, blank, Failed},
+		{"blank", Ready, Played, OralCondition, blank, Ready},
+		{"retake", Retake, Started, OralBoth, retake, Retake},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTasks(t, dir)
+			base := acceptTask(t, s, family, submission(t))
+			req := revision(base.Ref, "补充", tc.revision, "分成四组")
+			if tc.revision == OralBoth {
+				req.Question = "分成四组，我答每组六支"
+			}
+			task, photo, err := s.Accept(family, req)
+			if err != nil || len(photo) == 0 {
+				t.Fatal("missing revision photo", err)
+			}
+			key, _ := family.key()
+			r, err := s.snapshot(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Simulate an older writer without using today's completion checks.
+			r.Status, r.Playback, r.Analysis = tc.status, tc.playback, tc.analysis
+			if err := s.save(r); err != nil {
+				t.Fatal(err)
+			}
+			want := r.Task
+			if tc.want == Failed {
+				want.Status, want.Analysis = Failed, Analysis{}
+				if tc.playback == waiting || tc.playback == claimed {
+					want.Playback = Unknown
+				}
+			}
+			check := func(label string, got Task, err error) {
+				t.Helper()
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: status=%q playback=%q verdict=%q err=%v", label, got.Status, got.Playback, got.Analysis.Verdict, err)
+				}
+			}
+			got, err := s.Current(family)
+			check("before close", got, err)
+			if _, err := s.Claim(family, task.Ref); !errors.Is(err, ErrStale) {
+				t.Error("claimed old explanation", err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = openTasks(t, dir)
+			got, err = s.Current(family)
+			check("reopened", got, err)
+			got, err = s.Progress(family)
+			check("progress", got, err)
+			got, job, err := s.Accept(family, req)
+			check("duplicate", got, err)
+			if job != nil {
+				t.Fatal("duplicate triggered a new analysis")
+			}
+			if tc.want != Failed {
+				return
+			}
+			next, jpeg, err := s.Accept(family, revision(task.Ref, "重算", Recalculate, ""))
+			if err != nil || next.Status != Pending || next.Version != task.Version+1 || next.PhotoID != task.PhotoID ||
+				!bytes.Equal(jpeg, photo) || next.OralCondition != task.OralCondition || next.OralAnswer != task.OralAnswer {
+				t.Fatal("recheck lost original material", err)
+			}
+			if err := s.Complete(family, next.Ref, result("6"), nil); err != nil {
+				t.Fatal(err)
+			}
+			if fresh, err := s.Claim(family, next.Ref); err != nil || fresh.Status != Ready || fresh.Analysis != result("6") {
+				t.Fatal("fresh result unavailable", err)
+			}
+		})
 	}
 }
 

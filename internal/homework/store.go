@@ -112,9 +112,18 @@ func (s *Store) snapshot(key string) (record, error) {
 		return record{}, recordstore.ErrCorrupt
 	}
 	r.at = v.UpdatedAt
+	// Older snapshots may contain explanations that no longer pass validation.
+	// Keep the original material available for an explicit recheck.
+	if r.Status == Ready || r.Status == Retake {
+		a := r.Analysis
+		if !a.valid() || (r.Status == Retake) != (a.Verdict == VerdictInsufficient) ||
+			(r.OralAnswer != "" && a.Verdict == VerdictUnanswered) {
+			r.Status, r.Analysis = Failed, Analysis{}
+		}
+	}
 	// Never infer a live job or automatic delivery from disk alone. This
 	// also covers late-restored photos and ambiguous admission failures.
-	if s.issued[key] != r.Token {
+	if s.issued[key] != r.Token || r.Status == Failed {
 		if r.Status == Pending {
 			r.Status = Unknown
 		}
