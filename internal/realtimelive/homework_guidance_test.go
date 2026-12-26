@@ -278,7 +278,7 @@ func checkRepeatedAnswer(t *testing.T, status string, failure error, guidance st
 			{homework.OralAnswer, both, "你说的答案", homework.OralBoth, both},
 			{homework.OralBoth, both, "你说的条件和答案", homework.OralAnswer, "private-我又改成每组八支了"},
 		} {
-			runRepeatedAnswer(t, terminal+"/"+tc.kind+"/"+tc.nextKind, tc.text, func(t *testing.T, original, repeat string) {
+			runRepeatedAnswer(t, terminal+"/"+tc.kind+"/"+tc.nextKind, tc.text, func(t *testing.T, original, repeat, recorded string) {
 				h := guidanceClient(t, terminal)
 				var attempts atomic.Int32
 				analyze := h.service().analyze
@@ -302,10 +302,12 @@ func checkRepeatedAnswer(t *testing.T, status string, failure error, guidance st
 				h.classify(repeat, tc.kind)
 				h.waitInputRetired()
 				current, err := h.service().store.Current(h.scope)
-				if err != nil || current.Ref != call.ref || current.Status != status || attempts.Load() != 2 ||
-					current.OralAnswer != original || (tc.kind == homework.OralBoth && current.OralCondition != original) ||
-					len(current.FollowUps) != 1 || current.FollowUps[0] != repeat {
-					t.Fatalf("repeated spoken work started another check after %s result", status)
+				if err != nil || current.Ref != call.ref || current.PhotoID != first.Token || current.Status != status || attempts.Load() != 2 ||
+					current.OralAnswer != original || (tc.kind == homework.OralBoth && current.OralCondition != original) {
+					t.Fatalf("could not verify the original %s check after a repeat: %v", status, err)
+				}
+				if len(current.FollowUps) != 1 || current.FollowUps[0] != recorded {
+					t.Fatalf("expected one matching follow-up after %s, got %d entries", status, len(current.FollowUps))
 				}
 				req, data := h.nextRequest()
 				prompt := req.settings["instructions"].(string)

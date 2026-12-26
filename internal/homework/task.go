@@ -15,13 +15,15 @@ import (
 )
 
 const (
-	MaxPhotoBytes = maxPhotoBytes
-	Pending       = "pending"
-	Ready         = "ready"
-	Retake        = "retake"
-	Failed        = "failed"
-	Unknown       = "unknown"
-	Canceled      = "canceled"
+	MaxPhotoBytes    = maxPhotoBytes
+	MaxQuestionRunes = 1024
+
+	Pending  = "pending"
+	Ready    = "ready"
+	Retake   = "retake"
+	Failed   = "failed"
+	Unknown  = "unknown"
+	Canceled = "canceled"
 
 	OralAnswer    = "oral_answer"
 	OralCondition = "oral_condition"
@@ -107,7 +109,7 @@ func (s *Store) AcceptContext(ctx context.Context, scope Scope, req Submission) 
 	if err != nil || !validID(req.TaskID) || !validID(req.RequestID) {
 		return Task{}, nil, ErrInvalidTask
 	}
-	if !utf8.ValidString(req.Question) || utf8.RuneCountInString(req.Question) > 1024 {
+	if !utf8.ValidString(req.Question) || utf8.RuneCountInString(req.Question) > MaxQuestionRunes {
 		return Task{}, nil, ErrInvalidQuestion
 	}
 	source := req.Revision
@@ -271,7 +273,7 @@ func (s *Store) Cancel(scope Scope, ref Ref) error {
 }
 
 func (s *Store) FollowUp(scope Scope, ref Ref, question string) error {
-	if !utf8.ValidString(question) || strings.TrimSpace(question) == "" || utf8.RuneCountInString(question) > 1024 {
+	if !utf8.ValidString(question) || strings.TrimSpace(question) == "" || utf8.RuneCountInString(question) > MaxQuestionRunes {
 		return ErrInvalidQuestion
 	}
 	_, err := s.change(scope, ref, func(task *Task) error {

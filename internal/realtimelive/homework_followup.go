@@ -347,7 +347,13 @@ func (s *Session) resolveHomework(ctx context.Context, p *pendingInput, intent, 
 		r.silent = true // The panel follows progress. Only the first hint owns speech.
 		return r, nil
 	}
-	writeErr := h.store.FollowUp(t.scope, t.ref, text)
+	followUp := text
+	if repeated && utf8.RuneCountInString(text) > homework.MaxQuestionRunes {
+		// A final 。 can push a verified repeat over the storage limit.
+		// Keep the actual transcript for the reply.
+		followUp = current.OralAnswer
+	}
+	writeErr := h.store.FollowUp(t.scope, t.ref, followUp)
 	// A failed write can mean that the snapshot disappeared. Retire any
 	// invalid hint even when there is no follow-up to speak.
 	task, checked, err := s.currentHomeworkLocked(ctx, t)

@@ -87,7 +87,7 @@ func (v *Vision) Analyze(ctx context.Context, photo []byte, question string) (An
 	if err := ctx.Err(); err != nil {
 		return Analysis{}, err
 	}
-	if !utf8.ValidString(question) || utf8.RuneCountInString(question) > 1024 {
+	if !utf8.ValidString(question) || utf8.RuneCountInString(question) > MaxQuestionRunes {
 		return Analysis{}, ErrInvalidQuestion
 	}
 	jpeg, err := NormalizePhoto(photo)

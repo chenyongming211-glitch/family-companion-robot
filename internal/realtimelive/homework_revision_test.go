@@ -579,7 +579,7 @@ func TestHomeworkRevisionFailedAdmission(t *testing.T) {
 	ref := h.submit(homeworkHint)
 	_ = h.speech()
 	topic := h.session.homeworkTopic.Load()
-	tooLong := "private-" + strings.Repeat("六", 1025)
+	tooLong := "private-" + strings.Repeat("六", 1025-len("private-"))
 	h.ask("failed", tooLong)
 	h.classify(tooLong, "oral_answer")
 	if codes := strings.Join(h.statusFrames(), ","); codes != "listening,thinking,turn_failed" {
@@ -594,14 +594,16 @@ func TestHomeworkRevisionFailedAdmission(t *testing.T) {
 
 // A new input ID alone does not make the child's answer new. Once a
 // check has finished, its hint or clarification is enough for a repeat.
-func runRepeatedAnswer(t *testing.T, name, text string, check func(*testing.T, string, string)) {
+func runRepeatedAnswer(t *testing.T, name, text string, check func(*testing.T, string, string, string)) {
 	t.Helper()
-	for _, tc := range []struct{ suffix, original, repeat string }{
-		{"exact", text, text},
-		{"add-period", text, text + "。"},
-		{"drop-period", text + "。", text},
+	full := text + strings.Repeat("六", 1024-len([]rune(text)))
+	for _, tc := range []struct{ suffix, original, repeat, recorded string }{
+		{"exact", text, text, text},
+		{"add-period", text, text + "。", text + "。"},
+		{"drop-period", text + "。", text, text},
+		{"over-limit", full, full + "。", full},
 	} {
-		t.Run(name+"/"+tc.suffix, func(t *testing.T) { check(t, tc.original, tc.repeat) })
+		t.Run(name+"/"+tc.suffix, func(t *testing.T) { check(t, tc.original, tc.repeat, tc.recorded) })
 	}
 }
 
@@ -620,7 +622,7 @@ func TestHomeworkRepeatedAnswerAfterGrading(t *testing.T) {
 			{homework.OralAnswer, oralSix, homework.Retake, retake},
 			{homework.OralBoth, both, homework.Retake, retake},
 		} {
-			runRepeatedAnswer(t, terminal+"/"+tc.kind+"/"+tc.status, tc.text, func(t *testing.T, original, repeat string) {
+			runRepeatedAnswer(t, terminal+"/"+tc.kind+"/"+tc.status, tc.text, func(t *testing.T, original, repeat, recorded string) {
 				h := guidanceClient(t, terminal)
 				first := h.submit(homeworkHint)
 				h.play(h.speech())
@@ -635,10 +637,12 @@ func TestHomeworkRepeatedAnswerAfterGrading(t *testing.T) {
 				h.classify(repeat, tc.kind)
 				h.waitInputRetired()
 				task, err := h.service().store.Current(h.scope)
-				if err != nil || task.Ref != call.ref || task.Analysis != tc.answer || task.Playback != homework.Played ||
-					task.OralAnswer != original || (tc.kind == homework.OralBoth && task.OralCondition != original) ||
-					len(task.FollowUps) != 1 || task.FollowUps[0] != repeat {
-					t.Fatal("same spoken answer replaced a completed check")
+				if err != nil || task.Ref != call.ref || task.PhotoID != first.Token || task.Analysis != tc.answer || task.Playback != homework.Played ||
+					task.OralAnswer != original || (tc.kind == homework.OralBoth && task.OralCondition != original) {
+					t.Fatalf("could not verify the original completed check after a repeat: %v", err)
+				}
+				if len(task.FollowUps) != 1 || task.FollowUps[0] != recorded {
+					t.Fatalf("expected one matching follow-up after %s, got %d entries", tc.status, len(task.FollowUps))
 				}
 				ws, data := h.privateReply()
 				if len(data) != 2 || data["verdict"] != tc.answer.Verdict ||
@@ -683,7 +687,7 @@ func TestHomeworkRepeatedAnswerDuringGrading(t *testing.T) {
 			{homework.OralAnswer, oralSix, "late"},
 			{homework.OralBoth, both, "late"},
 		} {
-			runRepeatedAnswer(t, terminal+"/"+tc.kind+"/"+tc.timing, tc.text, func(t *testing.T, original, repeat string) {
+			runRepeatedAnswer(t, terminal+"/"+tc.kind+"/"+tc.timing, tc.text, func(t *testing.T, original, repeat, _ string) {
 				h := guidanceClient(t, terminal)
 				h.submit(homeworkHint)
 				h.play(h.speech())
@@ -730,6 +734,41 @@ func TestHomeworkRepeatedAnswerPercent(t *testing.T) {
 			t.Errorf("ignored percentage change or punctuation after %q", sign)
 		}
 	}
+}
+
+func TestHomeworkRepeatedAnswerFollowUpLimit(t *testing.T) {
+	h := guidanceClient(t, "mac")
+	h.submit(homeworkHint)
+	h.play(h.speech())
+	h.playback(homework.Played)
+	for _, size := range []int{1023, 1024} {
+		original := strings.Repeat("六", size)
+		panel := h.revision(homeworkRequestID(), original, homework.OralAnswer)
+		call := nextHomeworkCall(t, h.calls, panel["request_id"].(string))
+		call.result <- homeworkHint
+		h.play(h.speech())
+		h.playback(homework.Played)
+
+		p := &pendingInput{homework: h.session.homeworkTopic.Load()}
+		repeat := original + "。"
+		want := repeat
+		if size == 1024 {
+			want = original
+			// An ordinary follow-up has no verified oral-answer match.
+			if _, err := h.session.resolveHomework(t.Context(), p, "repeat", repeat); err != homework.ErrInvalidQuestion {
+				t.Fatalf("expected an overlong follow-up to fail, got %v", err)
+			}
+		}
+		reply, err := h.session.resolveHomework(t.Context(), p, homework.OralAnswer, repeat)
+		if err != nil || reply == nil || reply.question != repeat {
+			t.Fatalf("lost the actual transcript for a %d-character answer: %v", size, err)
+		}
+		task, err := h.service().store.Current(h.scope)
+		if err != nil || task.Ref != call.ref || len(task.FollowUps) != 1 || task.FollowUps[0] != want {
+			t.Fatalf("wrong saved follow-up for a %d-character answer", size)
+		}
+	}
+	h.disconnect()
 }
 
 // Each step differs from the previous one. Exercise the decision directly
