@@ -28,6 +28,11 @@ function validPhotoID(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 }
 
+function readableAnalysisText(value: unknown): value is string {
+  return typeof value === "string" && !/[\uFFFD\p{Cs}]/u.test(value) &&
+    /[^\p{White_Space}\p{Cc}\p{Cf}]/u.test(value);
+}
+
 function progress(r: any, action: Action, current?: Progress): Progress | undefined {
   if (!r || (action === "clear" && r.status !== "empty") ||
       (action === "cancel" && r.status !== "canceled") ||
@@ -64,13 +69,13 @@ function progress(r: any, action: Action, current?: Progress): Progress | undefi
         correct: "做对了", incorrect: "再检查一下", partial: "部分做对了", unanswered: "作答区是空白，先想一想",
       };
       if (typeof r.verdict !== "string" || !Object.prototype.hasOwnProperty.call(titles, r.verdict) ||
-          typeof r.hint !== "string" || !r.hint.trim() ||
+          !readableAnalysisText(r.hint) ||
           (r.clarification !== undefined && r.clarification !== "")) return;
       message = titles[r.verdict] + "（" + source + "）\n" + r.hint;
       break;
     }
     case "retake":
-      if (r.verdict !== "insufficient" || typeof r.clarification !== "string" || !r.clarification.trim() ||
+      if (r.verdict !== "insufficient" || !readableAnalysisText(r.clarification) ||
           (r.hint !== undefined && r.hint !== "")) return;
       message = "需要补充信息（" + source + "）\n" + r.clarification;
       break;

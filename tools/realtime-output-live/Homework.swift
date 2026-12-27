@@ -118,13 +118,21 @@ struct HomeworkResult: Decodable {
         case .ready:
             guard ["correct", "incorrect", "partial", "unanswered"].contains(verdict ?? ""),
                   !(verdict == "unanswered" && answerSource == .oral),
-                  hint?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                  Self.readableAnalysisText(hint),
                   !fields.contains(.clarification) || clarification == "" else { throw HomeworkError.invalid }
         case .retake:
             guard verdict == "insufficient",
-                  clarification?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                  Self.readableAnalysisText(clarification),
                   !fields.contains(.hint) || hint == "" else { throw HomeworkError.invalid }
         default: break
+        }
+    }
+
+    private static func readableAnalysisText(_ text: String?) -> Bool {
+        guard let scalars = text?.unicodeScalars, !scalars.contains("\u{FFFD}") else { return false }
+        return scalars.contains { scalar in
+            let properties = scalar.properties
+            return !properties.isWhitespace && properties.generalCategory != .control && properties.generalCategory != .format
         }
     }
 

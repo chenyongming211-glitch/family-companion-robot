@@ -1905,6 +1905,41 @@ test("a failed, conflicted or mismatched write never reports success or silently
   }
 });
 
+for (const [status, verdict, field] of [["ready", "correct", "hint"], ["retake", "insufficient", "clarification"]]) {
+  for (const stage of ["upload", "read"]) {
+    test("graded receipt text: " + stage + " " + field, async t => {
+      const { p, connect, capture } = homeworkPage(t);
+      let base = task;
+      if (stage === "upload") {
+        p.takeHomework();
+        await capture();
+        connect();
+        respond(empty);
+        await p.checkHomework();
+        base = uploaded(requests[0]);
+      } else {
+        connect();
+        respond(result);
+        p.refreshHomework();
+      }
+      for (const text of ["检查\uFFFD个位", " \u0000\n", "　\u200B\u2060", "检查\uD835", "\uDC65个位"]) {
+        respond({ ...base, status, verdict, [field]: text });
+        assert.equal(p.data.homeworkStatus, "", JSON.stringify(text));
+        assert.doesNotMatch(p.data.homeworkNote, /做对了|需要补充信息|验算一下|检查|个位/);
+        assert.match(p.data.homeworkNote, /刷新/);
+        t.mock.timers.tick(5000);
+        assert.equal(requests.length, 0, "no automatic retry");
+        p.refreshHomework();
+        assert.deepEqual(requests.map(r => r.method), ["GET"]);
+      }
+      const original = " 先看第一行\n𝑥² ≥ 3 × 4　";
+      respond({ ...base, status, verdict, [field]: original });
+      assert.equal(p.data.homeworkStatus, status);
+      assert.ok(p.data.homeworkNote.endsWith("\n" + original));
+    });
+  }
+}
+
 for (const [mode, fields] of Object.entries({
   photo: { clarification: "请补拍右侧" },
   oral: { answer_source: "oral", clarification: "请确认数字" },

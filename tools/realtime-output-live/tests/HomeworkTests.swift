@@ -143,6 +143,20 @@ import FoundationNetworking
             (try? HomeworkResult.parse(data)) == nil ? nil : name
         }
         check(wronglyAccepted.isEmpty, "contradictory homework receipts: \(wronglyAccepted)")
+        var unreadable: [String] = []
+        for (body, field) in [(readyData, "hint"), (retakeData, "clarification")] {
+            let text = " 先看第一行\n𝑥² ≥ 3 × 4　"
+            let valid = try HomeworkResult.parse(withFields(body, [field: text]))
+            check(valid.message.hasSuffix("\n" + text), "preserve graded receipt text \(field)")
+            // Inject JSON escapes directly because Swift strings cannot hold lone surrogates.
+            let template = try withFields(body, [field: "TEXT"])
+            for (kind, raw) in [("replacement", "检查\u{FFFD}个位"), ("control", #" \u0000\n"#),
+                                ("format", "　\u{200B}\u{2060}"), ("high", #"检查\uD835"#), ("low", #"\uDC65个位"#)] {
+                let json = String(decoding: template, as: UTF8.self).replacingOccurrences(of: "TEXT", with: raw)
+                if (try? HomeworkResult.parse(Data(json.utf8))) != nil { unreadable.append("\(field) \(kind)") }
+            }
+        }
+        check(unreadable.isEmpty, "unreadable graded receipt text: \(unreadable)")
         let marker = String(repeating: "a3", count: 16)
         let submitted = try HomeworkResult.parse(withFields(readyData, ["photo_id": marker]))
         let previewUpload = HomeworkAction.submit(bytes, task: task, request: request, base: nil)
