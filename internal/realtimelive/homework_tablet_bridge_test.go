@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,8 +75,8 @@ func TestTabletHomeworkBridge(t *testing.T) {
 	runTabletHomeworkPage(t, "Go tablet homework receipts", "XIAOMAN_TABLET_RECEIPTS", panels)
 }
 
-// Keep one synthetic tablet lease while the page simulates leaving for the
-// camera and reconnecting. Only the page can submit and clear the two photos.
+// Each camera trip starts a new tablet session. Replay the first session's
+// requests against the second lease before the page replaces the photo.
 func TestTabletHomeworkUpload(t *testing.T) {
 	_, c, authority := tabletClients(t)
 	scope, err := authority.resolve()
@@ -128,24 +129,36 @@ func TestTabletHomeworkUpload(t *testing.T) {
 		}
 		return answer, nil
 	}
-	c.connectTablet(true)
+	live := c.app.TabletHandler(func(id string) bool { return id == c.id })
 	handler := c.app.TabletHomeworkHandler()
+	var calls sync.Mutex
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values("X-Tablet-ID")) != 0 {
+			t.Error("unexpected tablet identity from page")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		r.Header.Set("X-Tablet-ID", c.id)
+		if r.RequestURI == "/tablet/live" {
+			// The first socket may close before TabletHandler releases its lease.
+			calls.Lock()
+			defer calls.Unlock()
+			live.ServeHTTP(w, r)
+			return
+		}
 		if r.RequestURI != "/api/tablet/homework" || len(r.Header.Values("Authorization")) != 1 ||
-			r.Header.Get("Authorization") != "Bearer "+strings.Repeat("a", 64) ||
-			r.Header.Get("X-Session-ID") != c.sessionID || len(r.Header.Values("X-Tablet-ID")) != 0 {
+			r.Header.Get("Authorization") != "Bearer "+strings.Repeat("a", 64) {
 			t.Error("unexpected tablet upload path or authorization")
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		r.URL.Path = "/tablet/homework"
 		r.Header.Del("Authorization")
-		r.Header.Set("X-Tablet-ID", c.id)
 		handler.ServeHTTP(w, r)
 	}))
 	defer server.Close()
 	runTabletHomeworkPage(t, "Go tablet homework upload", "XIAOMAN_TABLET_UPLOAD", map[string]any{
-		"origin": server.URL, "session": c.sessionID, "photos": photos,
+		"origin": server.URL, "photos": photos,
 	})
 	if len(checks) != 2 {
 		t.Fatalf("got %d tablet analyses, want 2", len(checks))

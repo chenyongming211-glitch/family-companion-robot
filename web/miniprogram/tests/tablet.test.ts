@@ -749,25 +749,27 @@ function homeworkPage(t: any) {
     await p.onShow();
     if (loaded && p.data.homeworkPhoto) previewLoaded(p, p.data.homeworkPhoto);
   };
-  const connect = (homework: any = true, sid = session) => {
+  const connectReady = (data: string) => {
     p.startCall();
     assert.match(requests[0].url, /tablet\/ticket$/);
     respond({ ticket: token });
     auth = null;
-    msg({ type: "ready", input_rate: 16000, output_rate: 24000, packet_samples: 1440,
-      session_id: sid, homework });
+    socket.msg({ data });
     auth?.success();
     if (auth) {
       listeners.Start();
       listeners.FrameRecorded({ frameBuffer: new ArrayBuffer(640) });
     }
   };
+  const connect = (homework: any = true, sid = session) => connectReady(JSON.stringify({
+    type: "ready", input_rate: 16000, output_rate: 24000, packet_samples: 1440, session_id: sid, homework,
+  }));
   t.after(() => {
     p.onUnload();
     listeners.Stop?.({});
     platform.request = (opts: any) => requests.push(opts);
   });
-  return { p, shots, removed, capture, connect, ...files };
+  return { p, shots, removed, capture, connect, connectReady, ...files };
 }
 
 const receiptPath = process.env.XIAOMAN_TABLET_RECEIPTS;
@@ -819,27 +821,34 @@ if (receiptPath) test("Go tablet homework receipts", async t => {
 const uploadPath = process.env.XIAOMAN_TABLET_UPLOAD;
 if (uploadPath) test("Go tablet homework upload", async t => {
   assert.ok(useDist);
-  const { origin, session, photos } = JSON.parse(readFileSync(uploadPath, "utf8"));
+  const { origin, photos } = JSON.parse(readFileSync(uploadPath, "utf8"));
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(photos.length, 2);
-  const { p, capture, connect, removed, reads, state } = homeworkPage(t);
+  const { p, capture, connectReady, removed, reads, state } = homeworkPage(t);
+  let live: WebSocket, sessionID: string, first: any, firstHeaders: Record<string, string>;
+  const send = async (method: string, headers: Record<string, string>, data?: ArrayBuffer) => {
+    // Change only the destination. node:http never follows redirects.
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const outgoing = request(origin + "/api/tablet/homework", { method, headers, agent: false }, resolve);
+      outgoing.on("error", reject);
+      outgoing.end(data && Buffer.from(data));
+    });
+    let body = "";
+    for await (const chunk of response.setEncoding("utf8")) body += chunk;
+    return { status: response.statusCode, body };
+  };
   const forward = async (method: string) => {
     assert.deepEqual(requests.map(r => [r.method, r.url]), [[method, homeworkUrl]]);
     const req = requests[0];
+    assert.ok(req.header["X-Session-ID"] === sessionID, "page used the wrong tablet session");
     if (method === "POST") assert.ok(req.data instanceof ArrayBuffer);
     else assert.equal(req.data, undefined);
-    // Change only the destination. node:http never follows redirects.
-    const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      const outgoing = request(origin + "/api/tablet/homework",
-        { method: req.method, headers: req.header, agent: false }, resolve);
-      outgoing.on("error", reject);
-      outgoing.end(req.data && Buffer.from(req.data));
-    });
-    assert.equal(response.statusCode, 200);
-    let body = "";
-    for await (const chunk of response.setEncoding("utf8")) body += chunk;
-    respond(JSON.parse(body));
+    const { status, body } = await send(req.method, req.header, req.data);
+    assert.equal(status, 200);
+    const panel = JSON.parse(body);
+    respond(panel);
     assert.equal(requests.length, 0);
+    return panel;
   };
   for (const [index, note] of [
     "再检查一下（照片上的答案）\n想想总数",
@@ -853,19 +862,50 @@ if (uploadPath) test("Go tablet homework upload", async t => {
     await capture();
     const preview = "wxfile://preview" + (index + 1) + ".jpg";
     assert.equal(p.data.homeworkPhoto, preview);
-    connect(true, session);
-    await forward("GET");
+    if (index) {
+      assert.ok(socket.done, "camera trip did not close the first call");
+      live.close();
+    }
+    const ws = live = new WebSocket(origin.replace(/^http:/, "ws:") + "/tablet/live");
+    t.after(() => ws.close());
+    const data = await new Promise<string>((resolve, reject) => {
+      ws.onmessage = event => resolve(event.data);
+      ws.onerror = ws.onclose = () => reject(Error("tablet WebSocket closed before ready"));
+    });
+    const ready = JSON.parse(data);
+    assert.equal(ready.type, "ready");
+    assert.equal(ready.homework, true);
+    assert.match(ready.session_id, /^[0-9a-f]{32}$/);
+    assert.ok(ready.session_id !== sessionID, "tablet reused a session");
+    sessionID = ready.session_id;
+    connectReady(data);
+    if (!index) firstHeaders = { ...requests[0].header };
+    const current = await forward("GET");
+    if (index) {
+      assert.deepEqual(current, first);
+      assert.equal((await send("GET", firstHeaders)).status, 403);
+      assert.equal((await send("DELETE", { ...firstHeaders, "X-Homework-Base": first.ref })).status, 403);
+      p.refreshHomework();
+      assert.deepEqual(await forward("GET"), first);
+      assert.equal(p.data.homeworkPhoto, preview);
+    }
     assert.equal(p.data.homeworkStatus, index ? "ready" : "empty");
     assert.equal(p.data.homeworkCheck, index ? "再检查" : "检查");
     // Supply only the exported file. The built page creates the actual POST.
     state.input = Uint8Array.from(Buffer.from(photos[index], "base64")).buffer;
     await p.checkHomework();
     assert.equal(reads.at(-1), preview);
-    await forward("POST");
+    if (index) assert.ok(requests[0].header["X-Homework-Base"] === first.ref);
+    let panel = await forward("POST");
     while (p.data.homeworkStatus === "pending") {
       assert.match(p.data.homeworkNote, /^正在检查题图/);
       t.mock.timers.tick(3000);
-      await forward("GET");
+      panel = await forward("GET");
+    }
+    if (!index) {
+      first = panel;
+      assert.equal(first.version, 1);
+      assert.ok(first.ref && first.photo_id);
     }
     assert.equal(p.data.homeworkStatus, "ready");
     assert.equal(p.data.homeworkNote, note);
