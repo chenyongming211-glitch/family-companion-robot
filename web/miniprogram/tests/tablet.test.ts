@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { photos, jpeg, jpegWithExif } from "./photo-fixture.ts";
 import { readFileSync } from "node:fs";
+import { request, type IncomingMessage } from "node:http";
 import { Api } from "../src/api.ts";
 import { familyPage } from "../src/family-page.ts";
 
@@ -811,6 +812,74 @@ if (receiptPath) test("Go tablet homework receipts", async t => {
     reply("GET", "ready");
     assert.equal(p.data.homeworkNote, note);
   }
+  t.mock.timers.tick(6000);
+  assert.equal(requests.length, 0);
+});
+
+const uploadPath = process.env.XIAOMAN_TABLET_UPLOAD;
+if (uploadPath) test("Go tablet homework upload", async t => {
+  assert.ok(useDist);
+  const { origin, session, photos } = JSON.parse(readFileSync(uploadPath, "utf8"));
+  assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(photos.length, 2);
+  const { p, capture, connect, removed, reads, state } = homeworkPage(t);
+  const forward = async (method: string) => {
+    assert.deepEqual(requests.map(r => [r.method, r.url]), [[method, homeworkUrl]]);
+    const req = requests[0];
+    if (method === "POST") assert.ok(req.data instanceof ArrayBuffer);
+    else assert.equal(req.data, undefined);
+    // Change only the destination. node:http never follows redirects.
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const outgoing = request(origin + "/api/tablet/homework",
+        { method: req.method, headers: req.header, agent: false }, resolve);
+      outgoing.on("error", reject);
+      outgoing.end(req.data && Buffer.from(req.data));
+    });
+    assert.equal(response.statusCode, 200);
+    let body = "";
+    for await (const chunk of response.setEncoding("utf8")) body += chunk;
+    respond(JSON.parse(body));
+    assert.equal(requests.length, 0);
+  };
+  for (const [index, note] of [
+    "再检查一下（照片上的答案）\n想想总数",
+    "做对了（照片上的答案）\n结果正确",
+  ].entries()) {
+    if (index) {
+      p.retakeHomework();
+      listeners.Stop({});
+    } else p.takeHomework();
+    state.input = jpeg();
+    await capture();
+    const preview = "wxfile://preview" + (index + 1) + ".jpg";
+    assert.equal(p.data.homeworkPhoto, preview);
+    connect(true, session);
+    await forward("GET");
+    assert.equal(p.data.homeworkStatus, index ? "ready" : "empty");
+    assert.equal(p.data.homeworkCheck, index ? "再检查" : "检查");
+    // Supply only the exported file. The built page creates the actual POST.
+    state.input = Uint8Array.from(Buffer.from(photos[index], "base64")).buffer;
+    await p.checkHomework();
+    assert.equal(reads.at(-1), preview);
+    await forward("POST");
+    while (p.data.homeworkStatus === "pending") {
+      assert.match(p.data.homeworkNote, /^正在检查题图/);
+      t.mock.timers.tick(3000);
+      await forward("GET");
+    }
+    assert.equal(p.data.homeworkStatus, "ready");
+    assert.equal(p.data.homeworkNote, note);
+    assert.equal(p.data.homeworkPhoto, preview);
+    assert.ok(!removed.includes(preview));
+  }
+  p.clearHomework();
+  assert.equal(requests.length, 0);
+  assert.equal(modal.confirmText, "清除");
+  modal.success({ confirm: true });
+  await forward("DELETE");
+  assert.equal(p.data.homeworkStatus, "empty");
+  assert.equal(p.data.homeworkPhoto, "");
+  assert.ok(removed.includes("wxfile://preview2.jpg"));
   t.mock.timers.tick(6000);
   assert.equal(requests.length, 0);
 });

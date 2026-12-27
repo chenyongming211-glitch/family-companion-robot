@@ -6,9 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"image"
+	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,25 +71,114 @@ func TestTabletHomeworkBridge(t *testing.T) {
 		t.Fatal("follow-up rechecked the photo or used stale material")
 	}
 	h.disconnect()
+	runTabletHomeworkPage(t, "Go tablet homework receipts", "XIAOMAN_TABLET_RECEIPTS", panels)
+}
 
-	path, err := filepath.Abs(filepath.Join(t.TempDir(), "receipts.json"))
+// Keep one synthetic tablet lease while the page simulates leaving for the
+// camera and reconnecting. Only the page can submit and clear the two photos.
+func TestTabletHomeworkUpload(t *testing.T) {
+	_, c, authority := tabletClients(t)
+	scope, err := authority.resolve()
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(panels)
+	photos := make([][]byte, 2)
+	for i, gray := range []byte{0, 255} {
+		img := image.NewGray(image.Rect(0, 0, 64, 64))
+		for j := range img.Pix {
+			img.Pix[j] = gray
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, nil); err != nil {
+			t.Fatal(err)
+		}
+		photos[i] = buf.Bytes()
+	}
+	checks := make(chan homework.Task, 2)
+	c.service().analyze = func(_ context.Context, store *homework.Store, owner homework.Scope, ref homework.Ref) (homework.Analysis, error) {
+		task, err := store.Current(owner)
+		if err != nil || owner != scope || task.Ref != ref || task.Status != homework.Pending ||
+			task.OralAnswer != "" || task.OralCondition != "" {
+			t.Error("analysis did not use the tablet's pending photo")
+			return homework.Analysis{}, homework.ErrInvalidTask
+		}
+		select {
+		case checks <- task:
+		default:
+			t.Error("unexpected extra tablet analysis")
+			return homework.Analysis{}, homework.ErrInvalidTask
+		}
+		raw, err := store.Photo(owner, ref)
+		if err != nil {
+			return homework.Analysis{}, err
+		}
+		img, err := jpeg.Decode(bytes.NewReader(raw))
+		if err != nil {
+			return homework.Analysis{}, err
+		}
+		// Grade the stored image independently of request order and version.
+		answer := homeworkHint
+		switch red, _, _, _ := img.At(32, 32).RGBA(); red {
+		case 0:
+			answer.Hint = "想想总数"
+		case 0xffff:
+			answer.Answer, answer.Verdict, answer.Hint = "6", "correct", "结果正确"
+		default:
+			return homework.Analysis{}, homework.ErrInvalidPhoto
+		}
+		return answer, nil
+	}
+	c.connectTablet(true)
+	handler := c.app.TabletHomeworkHandler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.RequestURI != "/api/tablet/homework" || len(r.Header.Values("Authorization")) != 1 ||
+			r.Header.Get("Authorization") != "Bearer "+strings.Repeat("a", 64) ||
+			r.Header.Get("X-Session-ID") != c.sessionID || len(r.Header.Values("X-Tablet-ID")) != 0 {
+			t.Error("unexpected tablet upload path or authorization")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		r.URL.Path = "/tablet/homework"
+		r.Header.Del("Authorization")
+		r.Header.Set("X-Tablet-ID", c.id)
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	runTabletHomeworkPage(t, "Go tablet homework upload", "XIAOMAN_TABLET_UPLOAD", map[string]any{
+		"origin": server.URL, "session": c.sessionID, "photos": photos,
+	})
+	if len(checks) != 2 {
+		t.Fatalf("got %d tablet analyses, want 2", len(checks))
+	}
+	first, revised := <-checks, <-checks
+	if first.TaskID == "" || revised.TaskID != first.TaskID || first.Version != 1 || revised.Version != 2 ||
+		first.PhotoID == "" || revised.PhotoID == "" || revised.PhotoID == first.PhotoID || revised.RequestID == first.RequestID {
+		t.Fatal("retake did not replace the photo on the same task with a new request")
+	}
+	if _, err := c.service().store.Current(scope); !errors.Is(err, homework.ErrNotFound) {
+		t.Fatal("tablet homework still present after clear")
+	}
+}
+
+func runTabletHomeworkPage(t *testing.T, target, env string, fixture any) {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join(t.TempDir(), "fixture.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(fixture)
 	if err != nil || bytes.Contains(data, []byte("private-")) {
-		t.Fatal("invalid or private tablet receipts")
+		t.Fatal("invalid or private tablet fixture")
 	}
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	const target = "Go tablet homework receipts"
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "--test", "--test-reporter=tap",
 		"--test-name-pattern=^"+target+"$", "tests/tablet.test.ts")
 	cmd.Dir = "../../web/miniprogram"
-	cmd.Env = append(cmd.Environ(), "XIAOMAN_TABLET_RECEIPTS="+path, "XIAOMAN_STUDY_DIST=1")
+	cmd.Env = append(cmd.Environ(), env+"="+path, "XIAOMAN_STUDY_DIST=1")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("tablet page test failed: %v", err)
