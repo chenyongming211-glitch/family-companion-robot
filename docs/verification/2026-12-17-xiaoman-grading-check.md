@@ -138,6 +138,23 @@ go test -race -count=3 -run '^TestHomework(RepeatedAnswerAfterUnknown|RevisionIn
 | borrow-revise | 45 | 我改成35了 | 我改成34了 | 34 |
 | double-revise | 95 | 我改成105了 | 我改成104了 | 104 |
 
+### 小程序首次上传与改后重拍
+
+在云端隔离副本根目录用 Node.js 22.18.0 和项目依赖构建学习页，然后运行两项联调。使用 `-count=1` 保证 Go 重新运行页面测试。
+
+```sh
+(cd web/miniprogram && npm run build) &&
+go test -race -count=1 -tags tabletintegration -run '^TestTabletHomework(Upload|Bridge)$' ./internal/realtimelive
+```
+
+`TestTabletHomeworkUpload` 将构建后的学习页交给 Node 执行。测试模拟微信的相机、文件和网络回调，把页面生成的请求方法、请求头和照片数据发到本机回环地址。测试入口检查模拟凭据和会话后转给实际的 Go 平板作业接口。服务端保持同一测试会话。
+
+1. 第一次提交黑色 JPEG，测试判题器从已保存的照片读取中心像素，返回“再检查一下”和“想想总数”。
+2. 点“改后再拍”，提交白色 JPEG。题号保持一致，版本从 1 变为 2，请求编号和照片标记均须变化，页面显示“做对了”和“结果正确”。两次都应显示对应预览及照片作答来源。
+3. 确认清除后预览和当前记录消失。模拟时钟再推进 6 秒，不应有新请求。整个流程只分析两次。
+
+黑白图片用于发现传错照片、误用旧图或重复分析。此项未覆盖真实相机导出、管理服务转发、跨会话重连、手写识别和实际判题能力。下节的 `TestTabletHomeworkBridge` 另测连续口述改答。
+
 ### 小程序构建后回放连续改答回执
 
 在云端隔离副本根目录运行。先准备 Node.js 22.18.0 和小程序项目依赖，再重建页面。Go 测试使用 `-count=1`，避免页面变了却复用上次的测试结果。
