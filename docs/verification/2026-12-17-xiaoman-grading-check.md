@@ -258,11 +258,13 @@ out=$(mktemp -d)
 swiftc -swift-version 5 -parse-as-library tools/realtime-output-live/Homework.swift \
   tools/realtime-output-live/tests/HomeworkTests.swift -o "$out/check-homework"
 "$out/check-homework"
-(cd web/miniprogram && node --test --test-name-pattern="contradictory homework receipt" tests/tablet.test.ts)
+(cd web/miniprogram && node --test --test-name-pattern="contradictory homework receipt|graded receipt text" tests/tablet.test.ts)
+(cd web/miniprogram && npm run build && XIAOMAN_STUDY_DIST=1 node --test --test-name-pattern="graded receipt text" tests/tablet.test.ts)
 go test -tags swiftintegration -race -count=3 -run '^Test(SwiftHomework|TabletHomework|GradingSeries|GradingReview|Analysis|Vision)' ./internal/realtimelive ./internal/homework
 ```
 
-- `ready` 必须有判题提示，`retake` 必须有明确的补充问题。只含空格或换行不算有效内容。另一项可以省略或是空字符串。两项同时有内容时，不能只取其中一项告诉孩子。
+- `ready` 必须有判题提示，`retake` 必须有明确的补充问题。两端均拒绝含替换字符 U+FFFD、未配对的代理项或仅含 Unicode 空白、控制和格式字符的文字。另一项可以省略或是空字符串。两项同时有内容时，不能只取其中一项告诉孩子。
+- 用含有替换字符的提示或补充问题分别模拟提交和查询。出现异常时不展示“做对了”或补拍问题，不自动重传。手动刷新后，只有控制或格式字符的文本、单独的高位或低位代理项也必须被拒绝。正常的多行中文、数学符号和成对代理项应原样显示。Mac 自动检查覆盖解析及消息文字，窗口操作另验。
 - 小程序模拟上传、刷新和口述改答。收到矛盾回执后，不展示错误判定或旧提示，不重传题图。手动刷新只发查询，再收到正常判定或补拍问题时按新回执展示。
 - 清题成功回执应为 `{"status":"empty"}`。Mac 和小程序都不能把夹带题图标识、请求编号或判定等信息的回包当成已清题。真实清除仍以服务端实际状态为准。
 
