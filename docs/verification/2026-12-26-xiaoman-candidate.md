@@ -111,6 +111,58 @@ go test -race -count=3 -run '^TestMacFeatureRollback$' ./internal/realtimelive
 
 改用候选程序代替旧程序时，预期拒绝的断言失败。恢复真实旧程序副本后复测通过。仅检查合成配置事务兼容性，未启动管理服务副本，未读取或修改真实绑定。**保留平板绑定时不能直接回退旧管理程序**，应保留兼容的管理程序并按上文优先关闭相关功能。切换前重新核对现场，不能把空闲快照当作发布时仍空闲的保证。
 
+## 12 月 29 日候选程序隔离启动
+
+在云端私有网络运行上方两个候选程序。使用[独立测试脚本](../../tools/tests/xiaoman_candidate_smoke.py)、临时管理配置、合成身份和空记录目录。管理程序只加载占位首页。语音程序使用合成密钥，不启动设备监听，不发起模型会话。各阶段停止语音进程并核对私有套接字已移除，再沿用同一临时目录重启。
+
+| 检查 | 首次关闭 | 为指定终端和家庭启用 | 再次关闭 |
+| --- | --- | --- | --- |
+| 语音版本、就绪、记忆就绪及零活跃会话 | 通过 | 通过 | 通过 |
+| 两台模拟 Mac 各自换票 | 成功 | 成功 | 成功 |
+| 第一台 Mac 查提醒 | 404 | 200，空列表 | 404 |
+| 第二台 Mac 查提醒 | 未测 | 403 | 未测 |
+| 第一台 Mac 未建立语音会话时查题 | 404 | 403 | 404 |
+| 私有套接字没有平板身份时查题、查提醒 | 404 | 403 | 404 |
+
+管理端未登录的家庭会话查询返回 401。403 只说明缺少相应身份或会话时无法使用入口。有效会话下的读题、改答、清除和重连见[Mac 联调](2026-12-17-xiaoman-grading-check.md#mac-断线后继续改题)。未在这里验证真实家庭绑定、管理页面、微信、线上模型或收音外放。
+
+### 复跑候选启动检查
+
+在云端隔离源码目录用 Bash 执行。先核对本节上方记录的候选摘要和 `config/product-identity.json` 来源。使用支持 `systemd-run` 的 Linux 主机。本次环境的私有控制套接字要求目录由 UID 0 持有。以下临时单元清空进程能力，仅允许回环网络，把输入只读挂载到单元中，工作文件放在私有临时目录。不要传入真实凭据或业务配置。
+
+```bash
+set -euo pipefail
+umask 077
+pkg=/home/ubuntu/xiaoman-dec-20261214.NpatHP/candidate-5829af1-KWwL7j
+parent=$(mktemp -d)
+stage="$parent/inputs"
+mkdir "$stage"
+trap 'rm -f "$stage"/{management,realtime-output-live,SHA256SUMS,identity.json,smoke.py}; rmdir "$stage" "$parent"' EXIT
+cp "$pkg"/{management,realtime-output-live,SHA256SUMS} "$stage/"
+cp config/product-identity.json "$stage/identity.json"
+cp tools/tests/xiaoman_candidate_smoke.py "$stage/smoke.py"
+(cd "$stage" && sha256sum -c SHA256SUMS)
+chmod 755 "$stage" "$stage"/{management,realtime-output-live}
+chmod 644 "$stage"/{identity.json,smoke.py}
+sudo -n systemd-run --quiet --pipe --collect --wait \
+  --setenv=HOST_NETNS_INODE="$(stat -Lc '%i' /proc/self/ns/net)" \
+  -p RuntimeMaxSec=90s -p IPAddressDeny=any -p IPAddressAllow=localhost \
+  -p PrivateNetwork=yes -p PrivateTmp=yes -p PrivateDevices=yes \
+  -p ProtectHome=tmpfs -p "BindReadOnlyPaths=$stage:/opt/rehearsal" \
+  -p ProtectSystem=strict -p ProtectKernelTunables=yes -p ProtectKernelModules=yes \
+  -p ProtectControlGroups=yes -p NoNewPrivileges=yes -p CapabilityBoundingSet= \
+  -p UMask=0077 -p WorkingDirectory=/tmp \
+  -p 'InaccessiblePaths=-/etc/family-robot -/var/lib/family-robot-realtime-test -/var/lib/family-robot-management -/root' \
+  /usr/bin/python3 -I -B /opt/rehearsal/smoke.py /opt/rehearsal/realtime-output-live \
+  /opt/rehearsal/management /opt/rehearsal/identity.json xiaoman-20261229-5829af1
+```
+
+### 切换前的只读核对
+
+12 月 29 日清晨，管理和语音服务使用相同的管理配置路径及控制套接字。记录根目录权限为 0700，设备登记、管理配置和控制套接字为 0600，均由 root 持有，无末端符号链接。现有目录中未发现候选版单题与提醒存储。家庭侧有添加设备权限，未发现平板绑定。默认 Mac 本地设备号摘要匹配一条原生登记，尚未用该凭据换票。正式服务没有启用这四个试用开关。
+
+切换时仍需重查活跃会话、待办事项和实际授权。按[上线与回退要求](../superpowers/specs/2026-12-14-xiaoman-tablet-mac-design.md#5-上线与回退)，公开入口扩权、新费用、覆盖数据或现场设备不可逆操作须另行确认。平板暂停实测期间不要求绑定。
+
 ## 现场验收表
 
 每端独立记录客户端和服务版本、场景编号、成功数/尝试数、家长介入次数、复现条件、责任端和结论。只记去标识化结果。小程序等待恢复真机测试，未执行项不计入通过率。
