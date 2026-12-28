@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/jpeg"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -86,14 +87,23 @@ func TestSwiftHomeworkBridge(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("building Swift client: %v %s", err, out)
 	}
+	t.Run("same-session", func(t *testing.T) { runSwiftHomeworkBridge(t, bin, false) })
+	t.Run("reconnect", func(t *testing.T) { runSwiftHomeworkBridge(t, bin, true) })
+}
+
+func runSwiftHomeworkBridge(t *testing.T, bin string, reconnect bool) {
 	c := newHomeworkClient(t)
 	var calls atomic.Int32
+	var first atomic.Pointer[homework.Ref]
 	c.app.homework.analyze = func(ctx context.Context, store *homework.Store, scope homework.Scope, ref homework.Ref) (homework.Analysis, error) {
 		if ref.Version > 2 {
 			<-ctx.Done()
 			return homework.Analysis{}, ctx.Err()
 		}
 		calls.Add(1)
+		if ref.Version == 1 {
+			first.Store(&ref)
+		}
 		// Base the test verdict on the submitted pixels. A new revision
 		// number alone must not make a replay of the first image pass.
 		data, err := store.Photo(scope, ref)
@@ -111,31 +121,73 @@ func TestSwiftHomeworkBridge(t *testing.T) {
 		}
 		return homework.Analysis{Problem: "test", Answer: "test", KeyFacts: "test", Reason: "test", Verdict: verdict, Hint: "想一想"}, nil
 	}
-	c.connect(true)
-	var input strings.Builder
-	for _, line := range []string{"ws" + strings.TrimPrefix(c.server.URL, "http") + "/live", c.id, c.key, c.sessionID} {
-		input.WriteString(line + "\n")
-	}
+	var photos strings.Builder
 	for _, shade := range []byte{0, 255} {
 		img := image.NewGray(image.Rect(0, 0, 64, 64))
 		for i := range img.Pix {
 			img.Pix[i] = shade
 		}
-		enc := base64.NewEncoder(base64.StdEncoding, &input)
+		enc := base64.NewEncoder(base64.StdEncoding, &photos)
 		if err := jpeg.Encode(enc, img, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := enc.Close(); err != nil {
 			t.Fatal(err)
 		}
-		input.WriteByte('\n')
+		photos.WriteByte('\n')
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin)
-	cmd.Stdin = strings.NewReader(input.String())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("Swift contract: %v %.160s", err, out)
+	run := func(phase, expectedRef string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin)
+		endpoint := "ws" + strings.TrimPrefix(c.server.URL, "http") + "/live"
+		connection := strings.Join([]string{endpoint, c.id, c.key, c.sessionID}, "\n")
+		cmd.Stdin = strings.NewReader(connection + "\n" + photos.String() + phase + "\n" + expectedRef + "\n")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("Swift %s: %v", phase, err)
+		}
+		if string(out) != "OK "+phase+"\n" {
+			t.Errorf("Swift did not confirm completion of %s", phase)
+		}
+	}
+	reopen := func() {
+		t.Helper()
+		previous := c.sessionID
+		c.disconnect()
+		c.connect(true)
+		if c.sessionID == previous {
+			t.Fatal("reconnected with the previous session ID")
+		}
+	}
+	read := func() map[string]any { return c.do(c.request("GET", "/homework", ""), 200) }
+	c.connect(true)
+	if !reconnect {
+		run("full", "")
+	} else {
+		run("submit", "")
+		panel := read()
+		ref := first.Load()
+		if ref == nil || calls.Load() != 1 || ref.Token == "" || !maps.Equal(panel, map[string]any{
+			"status": homework.Ready, "task_id": ref.TaskID, "request_id": ref.RequestID, "version": float64(1),
+			"ref": homeworkRef(*ref), "photo_id": ref.Token, "verdict": homework.VerdictIncorrect, "hint": "想一想",
+		}) {
+			t.Fatal("expected the original graded photo and one analysis before disconnect")
+		}
+		oldRead := c.request("GET", "/homework", "")
+		oldClear := c.request("DELETE", "/homework", homeworkRef(*ref))
+		reopen()
+		c.do(oldRead, 403)
+		c.do(oldClear, 403)
+		if !maps.Equal(read(), panel) {
+			t.Fatal("original receipt changed across reconnect")
+		}
+		run("resume", homeworkRef(*ref))
+		reopen()
+		if got := read(); len(got) != 1 || got["status"] != "empty" {
+			t.Fatal("expected only empty status after clearing and reconnecting")
+		}
 	}
 	c.disconnect()
 	if n := calls.Load(); n != 2 {

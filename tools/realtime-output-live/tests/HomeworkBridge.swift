@@ -10,6 +10,8 @@ import FoundationNetworking
                                         credential: readLine()!, session: readLine()!)!
         let original = Data(base64Encoded: readLine()!)!
         let revision = Data(base64Encoded: readLine()!)!
+        let phase = readLine()!
+        let expectedRef = readLine()!
         let network = HomeworkTransport.open()
         defer { network.invalidateAndCancel() }
         var flow = HomeworkFlow()
@@ -33,21 +35,37 @@ import FoundationNetworking
 
         var step = "read"
         do {
-            guard try await run(.read).status == .empty else { throw HomeworkError.invalid }
-            step = "submit and retry"
-            let upload = try flow.submit(original, newQuestion: true)
-            let accepted = try await run(upload)
-            let replay = try await run(upload)
-            let first = try await checked()
-            guard accepted.ref == replay.ref, replay.ref == first.ref, first.version == 1,
-                  first.verdict == "incorrect", first.message.contains("想一想") else { throw HomeworkError.invalid }
+            let opening = try await run(.read)
+            let first: HomeworkResult
+            if phase == "resume" {
+                step = "restore receipt without local photo"
+                guard opening.ref == expectedRef, !flow.hasPreview, flow.restorablePhoto == nil,
+                      flow.draft == nil else { throw HomeworkError.invalid }
+                first = opening
+            } else {
+                guard phase == "full" || phase == "submit", opening.status == .empty else { throw HomeworkError.invalid }
+                step = "submit and retry"
+                let upload = try flow.submit(original, newQuestion: true)
+                let accepted = try await run(upload)
+                let replay = try await run(upload)
+                first = try await checked()
+                guard accepted.ref == replay.ref, replay.ref == first.ref else { throw HomeworkError.invalid }
+            }
+            guard first.status == .ready, first.version == 1, first.verdict == "incorrect",
+                  first.message.contains("想一想") else { throw HomeworkError.invalid }
 
-            step = "discard before revising"
-            for change in [false, true] {
-                flow.prepareDraft(revision, newQuestion: change)
-                guard flow.restorablePhoto == nil, flow.draft?.photo == revision else { throw HomeworkError.invalid }
-                flow.discardDraft()
-                guard flow.restorablePhoto == original, flow.confirmDraft() == nil else { throw HomeworkError.invalid }
+            if phase != "resume" {
+                step = "discard before revising"
+                for change in [false, true] {
+                    flow.prepareDraft(revision, newQuestion: change)
+                    guard flow.restorablePhoto == nil, flow.draft?.photo == revision else { throw HomeworkError.invalid }
+                    flow.discardDraft()
+                    guard flow.restorablePhoto == original, flow.confirmDraft() == nil else { throw HomeworkError.invalid }
+                }
+                if phase == "submit" {
+                    print("OK submit")
+                    return
+                }
             }
             step = "revise"
             flow.prepareDraft(revision, newQuestion: false)
@@ -73,6 +91,7 @@ import FoundationNetworking
             step = "clear"
             _ = try await run(.clear(stopped.ref!))
             guard !flow.hasPreview, try await run(.read).status == .empty else { throw HomeworkError.invalid }
+            print("OK \(phase)")
         } catch {
             print("FAIL \(step)")
             exit(1)
