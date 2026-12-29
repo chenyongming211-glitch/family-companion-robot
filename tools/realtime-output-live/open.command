@@ -91,4 +91,21 @@ elif sys.argv[1] == "18032" and h.get("experiment") == "output-asr-live" and not
 else:
     print("unknown")
 ' "$remote_port" "$trial" 2>/dev/null) || fail '请检查语音服务版本和就绪状态。'
+
+# An enabled route rejects anonymous requests. This does not verify the user's access.
+check_trial_route() {
+  local path=$1 feature=$2 status
+  status=$(curl -q --noproxy '*' --silent --max-time 5 --output /dev/null \
+    --write-out '%{http_code}' "http://127.0.0.1:$port/$path") ||
+    fail "${feature}接口检查失败，请检查连接后重试。"
+  case "$status" in
+    403) return 0;;
+    404) fail "${feature}功能未启用，请联系管理员确认试用开关。";;
+    *) fail "${feature}接口检查失败，请联系管理员核对服务配置和访问限制。";;
+  esac
+}
+if [[ $trial == true ]]; then
+  check_trial_route homework 作业
+  check_trial_route reminders 提醒
+fi
 "$binary" --port "$port" --remote-port "$remote_port" --backend "$backend" "$@" 9>&-

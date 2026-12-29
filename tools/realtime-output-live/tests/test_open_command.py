@@ -64,6 +64,15 @@ case " $* " in
 esac
 ''')
         stub(bin_dir / "curl", "curl", r'''
+case "${!#}" in
+  */homework) status=${HOMEWORK_HTTP:-403}; result=${HOMEWORK_EXIT:-0};;
+  */reminders) status=${REMINDERS_HTTP:-403}; result=${REMINDERS_EXIT:-0};;
+esac
+if [[ -n $status ]]; then
+  [[ " $* " == *" --output /dev/null "* ]] || printf 'private-body'
+  printf '%s' "$status"
+  exit "$result"
+fi
 printf '%s' "$HEALTH"
 case " $* " in
   *"%{http_code}"*) printf '\n%s' "${HTTP_STATUS:-200}";;
@@ -80,8 +89,15 @@ exit "${CURL_STATUS:-0}"
         self.assertNotIn("private-body", output)
         self.assertEqual(result.returncode == 0, success, output)
         self.calls = [line.rstrip() for line in self.log.read_text().splitlines()]
-        self.events = [line.split()[4] if line.startswith("ssh ") and " -O " in line
-                       else line.split()[0] for line in self.calls]
+        self.events = []
+        for line in self.calls:
+            if line.startswith("ssh ") and " -O " in line:
+                self.events.append(line.split()[4])
+            elif line.startswith("curl "):
+                self.events.append(line.rsplit("/", 1)[-1])
+            else:
+                self.events.append(line.split()[0])
+        return output
 
     def existing_master(self):
         sock = socket.socket(socket.AF_UNIX)
@@ -119,7 +135,7 @@ exit "${CURL_STATUS:-0}"
         self.assertEqual(first.returncode, 0)
         self.assertEqual(first_log.read_text().count("-O cancel"), 1)
         self.launch("--trial", success=True)
-        self.assertEqual(self.events, ["sign", "hash", "forward", "curl", "archive", "cancel"])
+        self.assertEqual(self.events, ["sign", "hash", "forward", "healthz", "homework", "reminders", "archive", "cancel"])
 
     def test_leave_existing_file_alone(self):
         self.master.write_text("unrelated")
@@ -130,22 +146,39 @@ exit "${CURL_STATUS:-0}"
     def test_trial_default_profile_existing_master(self):
         self.existing_master()
         self.launch("--trial", success=True)
-        self.assertEqual(self.events, ["sign", "hash", "forward", "curl", "archive", "cancel"])
+        self.assertEqual(self.events, ["sign", "hash", "forward", "healthz", "homework", "reminders", "archive", "cancel"])
         self.assertEqual(self.calls[0], f"sign --verify --strict {self.archive}")
         self.assertEqual(self.calls[1], f"hash -a 256 {self.binary}")
-        self.assertEqual(self.calls[4], f"archive --port {self.port} --remote-port 18040 --backend go")
+        self.assertEqual(self.calls[-2], f"archive --port {self.port} --remote-port 18040 --backend go")
 
     def test_trial_custom_ports_and_profile(self):
         self.launch("--trial", *PROFILE, success=True,
                     OUTPUT_LIVE_REMOTE_PORT="19102")
-        self.assertEqual(self.events, ["sign", "hash", "ssh", "forward", "curl", "archive", "cancel"])
+        self.assertEqual(self.events, ["sign", "hash", "ssh", "forward", "healthz", "homework", "reminders", "archive", "cancel"])
         self.assertIn(f"-S {self.master} -M", self.calls[2])
         for call in (self.calls[3], self.calls[-1]):
             self.assertIn(f"-L 127.0.0.1:{self.port}:127.0.0.1:19102", call)
         self.assertIn(f"http://127.0.0.1:{self.port}/healthz", self.calls[4])
         self.assertTrue(self.calls[4].startswith("curl -q "))
         self.assertIn("--noproxy *", self.calls[4])
-        self.assertEqual(self.calls[5], f"archive --port {self.port} --remote-port 19102 --backend go " + " ".join(PROFILE))
+        for call, path in zip(self.calls[5:7], ("homework", "reminders")):
+            self.assertEqual(call, "curl -q --noproxy * --silent --max-time 5 --output /dev/null "
+                             f"--write-out %{{http_code}} http://127.0.0.1:{self.port}/{path}")
+        self.assertEqual(self.calls[-2], f"archive --port {self.port} --remote-port 19102 --backend go " + " ".join(PROFILE))
+
+    def test_trial_requires_both_routes_to_reject_anonymous_requests(self):
+        self.existing_master()
+        probes = ["sign", "hash", "forward", "healthz"]
+        for path, label in (("homework", "作业"), ("reminders", "提醒")):
+            probes.append(path)
+            for status, code in (("404", "0"), ("200", "0"), ("302", "0"), ("401", "0"), ("403", "28")):
+                with self.subTest(path=path, status=status, code=code):
+                    output = self.launch("--trial", *PROFILE, **{
+                        path.upper() + "_HTTP": status, path.upper() + "_EXIT": code,
+                    })
+                    self.assertEqual(self.events, [*probes, "cancel"])
+                    self.assertIn(label, output)
+                    self.assertIn("未启用" if status == "404" else "检查失败", output)
 
     def test_invalid_archive_stops_before_connecting(self):
         self.launch("--trial", SIGN_STATUS="1")
@@ -159,21 +192,21 @@ exit "${CURL_STATUS:-0}"
                        dict(ready=1), dict(memory_ready=False), dict(memory_ready="true")):
             with self.subTest(change=change):
                 self.launch("--trial", *PROFILE, HEALTH=json.dumps(dict(READY, **change, data="private-body")))
-                self.assertEqual(self.events, ["sign", "hash", "forward", "curl", "cancel"])
+                self.assertEqual(self.events, ["sign", "hash", "forward", "healthz", "cancel"])
 
     def test_health_request_failure_and_redirect(self):
         self.existing_master()
         for env in (dict(CURL_STATUS="7"), dict(HTTP_STATUS="302"), dict(HEALTH="private-body")):
             with self.subTest(env=env):
                 self.launch("--trial", **env)
-                self.assertEqual(self.events, ["sign", "hash", "forward", "curl", "cancel"])
+                self.assertEqual(self.events, ["sign", "hash", "forward", "healthz", "cancel"])
                 self.assertNotIn("-L", self.calls[3].split())
                 self.assertNotIn("--location", self.calls[3].split())
 
     def test_client_error_still_cancels_once(self):
         self.existing_master()
         self.launch("--trial", APP_STATUS="1")
-        self.assertEqual(self.events, ["sign", "hash", "forward", "curl", "archive", "cancel"])
+        self.assertEqual(self.events, ["sign", "hash", "forward", "healthz", "homework", "reminders", "archive", "cancel"])
 
     def test_bad_ports(self):
         for key in ("OUTPUT_LIVE_LOCAL_PORT", "OUTPUT_LIVE_REMOTE_PORT"):
@@ -193,11 +226,11 @@ exit "${CURL_STATUS:-0}"
     def test_development_build_and_args(self):
         self.existing_master()
         self.launch("--fixtures", "file", success=True)
-        self.assertEqual(self.events, ["build", "forward", "curl", "dev", "cancel"])
+        self.assertEqual(self.events, ["build", "forward", "healthz", "dev", "cancel"])
         self.assertEqual(self.calls[3], f"dev --port {self.port} --remote-port 18040 --backend go --fixtures file")
         self.launch(success=True, OUTPUT_LIVE_REMOTE_PORT="18032",
                     HEALTH='{"experiment":"output-asr-live"}')
-        self.assertEqual(self.events, ["build", "forward", "curl", "dev", "cancel"])
+        self.assertEqual(self.events, ["build", "forward", "healthz", "dev", "cancel"])
         self.assertEqual(self.calls[3], f"dev --port {self.port} --remote-port 18032 --backend python")
 
 
