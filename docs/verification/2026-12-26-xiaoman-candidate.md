@@ -13,13 +13,25 @@
 
 ### 验收 Mac 归档包
 
-`open.command` 适合源码联调，会重新编译工作区。验收本次归档版时，先按 Mac 指南核对授权，在独立回环转发已建立且确认对应隔离 Go 实例、健康检查就绪后，从候选包目录直接启动下列程序。三个变量分别填入已核实的本地端口、云端隔离转发端口和已有的测试配置名。不得连接使用中的家庭设备。
+本机仓库保留了签名后的 `5829af1` 归档。先核对 Mac 已获授权，目标端口确实指向这次家庭试用实例。云端旧版 `speaker-phase1-20261202-r12` 会被试用入口拒绝。以下命令从仓库根目录执行。
 
 ```sh
-./mac/OutputLive.app/Contents/MacOS/OutputLive \
-  --port "${OUTPUT_LIVE_LOCAL_PORT:?}" --remote-port "${OUTPUT_LIVE_REMOTE_PORT:?}" \
-  --backend go --device-profile "${OUTPUT_LIVE_DEVICE_PROFILE:?}"
+./tools/realtime-output-live/open.command --trial
 ```
+
+默认使用本机已有的 `default` 配置，本地和云端回环端口均为 18040。若使用独立测试配置或不同转发端口，先核实目标，再按下列方式传入。不要预先占用本地端口。
+
+```sh
+OUTPUT_LIVE_LOCAL_PORT="${OUTPUT_LIVE_LOCAL_PORT:?}" \
+OUTPUT_LIVE_REMOTE_PORT="${OUTPUT_LIVE_REMOTE_PORT:?}" \
+  ./tools/realtime-output-live/open.command --trial --device-profile "${OUTPUT_LIVE_DEVICE_PROFILE:?}"
+```
+
+`--trial` 只使用上方本机归档。先校验应用签名和可执行文件摘要，再建立回环转发。只有健康接口返回 HTTP 200、Go 后端、`xiaoman-20261229-5829af1`、服务和记忆均就绪才启动窗口。健康检查无法代替设备凭据验证。启动后还需确认「一起看题」和提醒的实际权限。普通 `open.command` 会重新编译开发版。
+
+同一用户的启动器按本地端口互斥。端口被占用、转发失败或版本不符时会停止。关窗后启动器会尝试撤销本次建立的转发。端口锁文件留在 `~/Library/Application Support/FamilyCompanion/ForwardLocks/`，进程退出即释放锁，无需手动删除。其他程序或手动 SSH 不受这个锁约束。
+
+云端用 `python3 tools/realtime-output-live/tests/test_open_command.py` 验证启动脚本。替身模拟编译、签名和摘要工具、SSH、HTTP 与应用进程。另将隔离候选程序和现用服务的健康结果交给脚本，验证版本判断。实际启动时的 Mac 签名校验、SSH、窗口和收音外放需在现场完整走一次。
 
 本机归档的 Mac 签名后可执行文件按版本核对 SHA-256。12 月 28 日 `5829af1` 为 `9e336bf93d21a251ef6420a1c759bf96865f2e0b38c17ab3a71e4a91cdce13c3`。12 月 26 日 `25a2aed` 为 `607846ac0d53565512b1afc9d4de0f54689a189f1fe27881515c0c9d86e6e790`。验收时记录实际文件摘要和服务版本。重新构建的程序单独登记。
 
