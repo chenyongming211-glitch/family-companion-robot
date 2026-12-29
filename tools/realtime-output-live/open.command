@@ -35,9 +35,20 @@ else
   binary="$repo_root/.superpowers/realtime-output-live/OutputLive.app/Contents/MacOS/OutputLive"
 fi
 
-# SSH can report success when the master already has this exact forward.
+# SSH can accept a duplicate forward. Keep the per-user lock from probe to cancel.
+lock_dir="$HOME/Library/Application Support/FamilyCompanion/ForwardLocks"
+lock="$lock_dir/$port.lock"
+saved_umask=$(umask)
+umask 077
+mkdir -p "$lock_dir" 2>/dev/null || fail '无法创建端口锁目录。'
+[[ -O "$lock_dir" && ! -L "$lock_dir" && ! -L "$lock" && ( ! -e "$lock" || -f "$lock" ) ]] ||
+  fail '端口锁路径不可用。'
+{ exec 9>>"$lock"; } 2>/dev/null || fail '无法打开端口锁。'
+umask "$saved_umask"
+# flock applies to the open file description shared with this shell through fd 9.
 python3 -c '
-import socket, sys
+import fcntl, socket, sys
+fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 with socket.socket() as probe:
     probe.bind(("127.0.0.1", int(sys.argv[1])))
 ' "$port" 2>/dev/null || fail '本地端口不可用，请换一个空闲端口。'
@@ -51,12 +62,12 @@ if [[ ! -S "$control" ]]; then
   fi
   [[ ! -e "$master" && ! -L "$master" ]] || fail 'SSH 控制路径已被占用。'
   mkdir -p "$(dirname "$master")" 2>/dev/null || fail '无法创建 SSH 控制目录。'
-  ssh -S "$master" -M -f -N "$host" 2>/dev/null || fail '无法建立 SSH 连接。'
+  ssh -S "$master" -M -f -N "$host" 9>&- 2>/dev/null || fail '无法建立 SSH 连接。'
 fi
-ssh -S "$control" -O forward -L "$forward" "$host" >/dev/null 2>&1 ||
+ssh -S "$control" -O forward -L "$forward" "$host" 9>&- >/dev/null 2>&1 ||
   fail 'SSH 端口转发失败，请检查连接或换一个空闲端口。'
 cleanup() {
-  ssh -S "$control" -O cancel -L "$forward" "$host" >/dev/null 2>&1 || true
+  ssh -S "$control" -O cancel -L "$forward" "$host" 9>&- >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -80,4 +91,4 @@ elif sys.argv[1] == "18032" and h.get("experiment") == "output-asr-live" and not
 else:
     print("unknown")
 ' "$remote_port" "$trial" 2>/dev/null) || fail '请检查语音服务版本和就绪状态。'
-"$binary" --port "$port" --remote-port "$remote_port" --backend "$backend" "$@"
+"$binary" --port "$port" --remote-port "$remote_port" --backend "$backend" "$@" 9>&-

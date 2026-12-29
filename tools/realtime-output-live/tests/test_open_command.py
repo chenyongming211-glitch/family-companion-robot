@@ -47,7 +47,13 @@ class LauncherTests(unittest.TestCase):
         shutil.copyfile(Path(__file__).resolve().parents[1] / "open.command", self.script)
         self.archive = repo / "artifacts/xiaoman-candidate-5829af1/mac/OutputLive.app"
         self.binary = self.archive / "Contents/MacOS/OutputLive"
-        stub(self.binary, "archive", 'exit "${APP_STATUS:-0}"')
+        stub(self.binary, "archive", '''
+if [[ $WAIT_FOR_EXIT == 1 ]]; then
+  echo running
+  read -r -t 15 || exit 1
+fi
+exit "${APP_STATUS:-0}"
+''')
         stub(repo / ".superpowers/realtime-output-live/OutputLive.app/Contents/MacOS/OutputLive", "dev")
         stub(bin_dir / "codesign", "sign", 'exit "${SIGN_STATUS:-0}"')
         stub(bin_dir / "shasum", "hash", 'echo "$DIGEST  $3"')
@@ -96,6 +102,24 @@ exit "${CURL_STATUS:-0}"
             port = str(occupied.getsockname()[1])
             self.launch("--trial", OUTPUT_LIVE_LOCAL_PORT=port)
             self.assertEqual(self.events, ["sign", "hash"])
+
+    def test_concurrent_launch_cannot_share_or_cancel_forward(self):
+        self.existing_master()
+        first_log = self.log.with_name("first")
+        env = dict(self.env, LOG=str(first_log), WAIT_FOR_EXIT="1")
+        with subprocess.Popen(["/bin/bash", str(self.script), "--trial"], cwd=self.log.parent,
+                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as first:
+            try:
+                self.assertEqual(first.stdout.readline(), "running\n")
+                self.launch("--trial")
+                self.assertEqual(self.events, ["sign", "hash"])
+                self.assertNotIn("-O cancel", first_log.read_text())
+            finally:
+                first.communicate("\n", timeout=10)
+        self.assertEqual(first.returncode, 0)
+        self.assertEqual(first_log.read_text().count("-O cancel"), 1)
+        self.launch("--trial", success=True)
+        self.assertEqual(self.events, ["sign", "hash", "forward", "curl", "archive", "cancel"])
 
     def test_leave_existing_file_alone(self):
         self.master.write_text("unrelated")
@@ -153,7 +177,7 @@ exit "${CURL_STATUS:-0}"
 
     def test_bad_ports(self):
         for key in ("OUTPUT_LIVE_LOCAL_PORT", "OUTPUT_LIVE_REMOTE_PORT"):
-            for port in ("018040", "010240", "1023", "65536", "18446744073709569656", "18040x"):
+            for port in ("02000", "018040", "010240", "1023", "65536", "18446744073709569656", "18040x"):
                 with self.subTest(key=key, port=port):
                     self.launch("--trial", **{key: port})
                     self.assertEqual(self.events, [])
