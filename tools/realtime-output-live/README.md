@@ -14,7 +14,7 @@
 
 ## Mac 单题检查（家庭试用，默认关闭）
 
-[候选包与验收表](../../docs/verification/2026-12-26-xiaoman-candidate.md)列出了 Mac 依赖、对照算式与录放验收项。普通 `open.command` 会重新编译当前源码。验收本机已归档的 `5829af1` 时，请先确认目标试用服务已开放，再从仓库根目录执行 `./tools/realtime-output-live/open.command --trial`。详见[归档版启动条件](../../docs/verification/2026-12-26-xiaoman-candidate.md#验收-mac-归档包)。当前正式服务的旧版本会被试用入口拒绝。
+[候选包与验收表](../../docs/verification/2026-12-26-xiaoman-candidate.md)列出了 Mac 依赖、对照算式与录放验收项。普通 `open.command` 会重新编译当前源码。验收本机已归档的 `5829af1` 时，请先确认目标试用服务已开放，再从仓库根目录执行 `./tools/realtime-output-live/open.command --trial`。详见[归档版启动条件](../../docs/verification/2026-12-26-xiaoman-candidate.md#验收-mac-归档包)。旧版本或关闭了作业、提醒任一功能的服务都会被试用入口拒绝。若提示功能未启用，请先核对云端开关。匿名检查通过后仍需在应用中验证当前 Mac 的权限。
 
 在云端隔离的 Go 实例登记一台原生 Mac，核对该次客户端认证事件中的设备号与服务端登记一致。给这个实例指定 `--homework-device <已登记的 mac_native 设备号>`。只传设备号，不打印或复制设备凭据、登记文件或模型密钥。测试设备号、未登记的号及仅内存模式不能开启。使用同一份登记和私有记录目录。建议使用单独的客户端配置名，防止在不同服务器间混用设备身份。
 
