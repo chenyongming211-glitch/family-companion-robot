@@ -4,6 +4,8 @@ Pass HOST_NETNS_INODE from the host before isolation. Bind inputs read-only.
 Usage: python3 -I xiaoman_candidate_smoke.py VOICE MANAGEMENT IDENTITY BUILD
 """
 
+import base64
+import hashlib
 import http.client
 import json
 import os
@@ -45,7 +47,7 @@ def check_isolation():
             probe.bind((HOST, port))
 
 
-def request(path, expected, headers=None, data=None, endpoint=VOICE):
+def request(path, expected, headers=None, data=None, endpoint=VOICE, method="GET"):
     with closing(http.client.HTTPConnection(HOST, endpoint if isinstance(endpoint, int) else None,
                                             timeout=2)) as conn:
         if isinstance(endpoint, Path):
@@ -57,7 +59,7 @@ def request(path, expected, headers=None, data=None, endpoint=VOICE):
         if data is not None:
             body = json.dumps(data).encode()
             fields["Content-Type"] = "application/json"
-        conn.request("GET" if body is None else "POST", path, body, fields)
+        conn.request(method if body is None else "POST", path, body, fields)
         with conn.getresponse() as response:
             require(response.status == expected)
             if expected in (200, 201, 401):
@@ -103,6 +105,59 @@ def pair(device):
     device_id = device["X-Device-ID"]
     reply = request("/pair", 200, device, {"device_id": device_id, "client_version": "smoke"})
     require(reply["device_id"] == device_id and isinstance(reply["ticket"], str) and reply["ticket"])
+    return reply["ticket"]
+
+
+def check_live(ticket, expected):
+    key = base64.b64encode(os.urandom(16)).decode()
+    headers = {"Authorization": "Bearer " + ticket, "Connection": "Upgrade", "Upgrade": "websocket",
+               "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": key}
+    with closing(http.client.HTTPConnection(HOST, VOICE, timeout=15)) as conn:
+        conn.request("GET", "/live", headers=headers)
+        with conn.getresponse() as response:
+            require(response.status == expected)
+            if expected == 101:
+                challenge = (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()
+                accept = base64.b64encode(hashlib.sha1(challenge).digest()).decode()
+                require(response.headers["Sec-WebSocket-Accept"] == accept)
+                require(response.headers["Upgrade"].lower() == "websocket")
+                require(response.headers["Connection"].lower() == "upgrade")
+                # HTTP treats 101 as bodyless. Read the header parser's buffered stream
+                # so even a ready frame sent in the same packet fails this check.
+                require(response.fp.read(1) == b"")
+
+
+def offline_session(records, device, ticket):
+    global stage
+    before = set(records.glob("*/session.json"))
+    stage = "Mac live upgrade and silent close"
+    check_live(ticket, 101)
+    stage = "Mac live release"
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        health = request("/healthz", 200)
+        if health["ready"] is True and health["active_sessions"] == 0 and health["busy"] is False:
+            break
+        time.sleep(0.05)
+    else:
+        raise RuntimeError
+    stage = "Mac consumed ticket"
+    check_live(ticket, 403)
+    stage = "Mac failed session record"
+    manifest, = set(records.glob("*/session.json")) - before
+    info = json.loads(manifest.read_text())
+    require(info["device_id"] == device["X-Device-ID"] and info["client_type"] == "mac_native")
+    require(info["end_reason"] == "session_error" and info["ended_at"])
+    session = info["session_id"]
+    require(len(session) == 32 and manifest.parent.name.endswith("-" + session))
+    stage = "Mac upstream connection record"
+    audit, = manifest.parent.glob("native_session-*.json")
+    attempt = json.loads(audit.read_text())
+    require(attempt["stage"] == "native_session" and attempt["session_id"] == session)
+    require(attempt["state"] == "connection_outcome_unknown")
+    for method in ("GET", "DELETE"):
+        stage = "Mac failed session homework " + method
+        request("/homework", 403, {**device, "X-Session-ID": session}, method=method)
 
 
 def smoke(root, voice, management, identity, build):
@@ -116,7 +171,7 @@ def smoke(root, voice, management, identity, build):
     records.mkdir()
     static.mkdir()
     (static / "index.html").write_text("<title>smoke</title>")
-    # NewVision validates the hostname at startup. No live session or upload is made.
+    # NewVision validates the hostname at startup. The private network has only loopback.
     env.write_text("DASHSCOPE_API_KEY=synthetic\nQWEN_REALTIME_URL=wss://dashscope.aliyuncs.com\n")
     stage = "management init"
     subprocess.run([management, "init", "--config", config, "--device-id", "dev_" + "a" * 32],
@@ -145,7 +200,7 @@ def smoke(root, voice, management, identity, build):
                     first, second = enroll(), enroll()
                     require(first["X-Device-ID"] != second["X-Device-ID"])
                 stage = phase + " pairing"
-                pair(first)
+                original = pair(first)
                 pair(second)
                 stage = phase + " Mac reminders"
                 if enabled:
@@ -158,6 +213,15 @@ def smoke(root, voice, management, identity, build):
                 stage = phase + " private tablet routes without binding"
                 for path in ("/tablet/homework", "/tablet/reminders"):
                     request(path, 403 if enabled else 404, endpoint=control)
+                if enabled:
+                    stage = "Mac replacement ticket"
+                    replacement = pair(first)
+                    require(replacement != original)
+                    stage = "Mac superseded ticket"
+                    check_live(original, 403)
+                    offline_session(records, first, replacement)
+                    stage = "Mac reconnect pairing"
+                    offline_session(records, first, pair(first))
                 stage = phase + " voice shutdown"
             require(not control.exists())
         stage = "management shutdown"
@@ -182,4 +246,4 @@ if __name__ == "__main__":
             stage = "cleanup"
     except (Exception, KeyboardInterrupt):
         sys.exit("FAIL " + stage)
-    print("PASS management auth, voice health, Mac pairing, Mac and private tablet routes off/on/off")
+    print("PASS management auth, voice health, Mac pairing, offline live and reconnect, Mac and private tablet routes off/on/off")
